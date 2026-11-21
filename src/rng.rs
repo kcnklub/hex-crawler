@@ -13,6 +13,15 @@ pub trait Rng {
             xs.swap(i, j);
         }
     }
+
+    /// `None` on an empty slice, so no caller can reach `below(0)`.
+    fn choose<'a, T>(&mut self, xs: &'a [T]) -> Option<&'a T> {
+        if xs.is_empty() {
+            None
+        } else {
+            Some(&xs[self.below(xs.len() as u32) as usize])
+        }
+    }
 }
 
 #[cfg(test)]
@@ -67,5 +76,11 @@ mod tests {
         let mut sorted = ys.clone();
         sorted.sort();
         assert_eq!(sorted, (0..20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn choose_returns_none_on_empty_and_an_element_otherwise() {
+        assert_eq!(Script(vec![]).choose::<u8>(&[]), None);
+        assert_eq!(Script(vec![4]).choose(&[10, 20, 30]), Some(&20));
     }
 }

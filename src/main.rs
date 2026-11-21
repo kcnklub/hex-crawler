@@ -1,6 +1,7 @@
 mod game;
 mod hex;
 mod hud;
+mod map;
 mod render;
 mod rng;
 mod view;

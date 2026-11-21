@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::{Add, Sub};
 
 const SQRT3: f32 = 1.732_050_8;
 
@@ -42,6 +43,25 @@ impl Hex {
     /// Odd-row offset coordinates, which make hand-authored rectangular rooms easy to write.
     pub fn from_offset(col: i32, row: i32) -> Hex {
         Hex::new(col - (row - (row & 1)) / 2, row)
+    }
+
+    /// `turns` sixths of a turn about the origin, via cube (q, r, s) -> (-r, -s, -q).
+    pub fn rotate(self, turns: u8) -> Hex {
+        (0..turns % 6).fold(self, |h, _| Hex::new(-h.r, h.q + h.r))
+    }
+}
+
+impl Add for Hex {
+    type Output = Hex;
+    fn add(self, o: Hex) -> Hex {
+        Hex::new(self.q + o.q, self.r + o.r)
+    }
+}
+
+impl Sub for Hex {
+    type Output = Hex;
+    fn sub(self, o: Hex) -> Hex {
+        Hex::new(self.q - o.q, self.r - o.r)
     }
 }
 
@@ -201,6 +221,29 @@ mod tests {
         assert_eq!(Hex::new(0, 0).distance(Hex::new(3, 0)), 3);
         assert_eq!(Hex::new(0, 0).distance(Hex::new(2, -3)), 3);
         assert_eq!(Hex::new(-1, 2).distance(Hex::new(2, -1)), 3);
+    }
+
+    #[test]
+    fn rotation_turns_about_the_origin_and_six_turns_is_identity() {
+        let origin = Hex::new(0, 0);
+        let ring: HashSet<Hex> = origin.neighbors().into_iter().collect();
+        let turned: HashSet<Hex> = ring.iter().map(|h| h.rotate(1)).collect();
+        assert_eq!(turned, ring);
+        for q in -4..4 {
+            for r in -4..4 {
+                let h = Hex::new(q, r);
+                assert_eq!(h.rotate(6), h);
+                assert_eq!(h.rotate(2).rotate(3), h.rotate(5));
+                assert_eq!(h.rotate(1).distance(origin), h.distance(origin));
+                if h != origin {
+                    assert_ne!(h.rotate(1), h);
+                }
+                for n in h.neighbors() {
+                    assert_eq!(n.rotate(1).distance(h.rotate(1)), 1);
+                }
+                assert_eq!((h + Hex::new(3, -2)) - Hex::new(3, -2), h);
+            }
+        }
     }
 
     #[test]

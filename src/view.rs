@@ -19,7 +19,7 @@ const Z_FAR: f32 = 400.0;
 /// At zoom 1.0 the board's bounding sphere fills this fraction of the stage's short side.
 const FILL: f32 = 0.92;
 /// Magnification over the fit distance: 1 fits the whole board from any angle. The framed
-/// start view is already 1.2..1.9, so 8 lets the player get about 4x closer than that.
+/// start view is at most about 2, so 8 lets the player get about 4x closer than that.
 const ZOOM_RANGE: (f32, f32) = (0.6, 8.0);
 const PITCH_RANGE: (f32, f32) = (12.0 * std::f32::consts::PI / 180.0, 85.0 * std::f32::consts::PI / 180.0);
 const DEFAULT_PITCH: f32 = 55.0 * std::f32::consts::PI / 180.0;
@@ -355,7 +355,8 @@ mod tests {
     use super::*;
     use crate::game::{Kind, Unit};
     use crate::hex::Cell;
-    use crate::rng::doubles::Zero;
+    use crate::map;
+    use crate::rng::doubles::{Lcg, Zero};
 
     const SCREENS: [(f32, f32); 5] = [
         (1280.0, 800.0),
@@ -588,6 +589,33 @@ mod tests {
                 }
             }
             assert!((hi - lo) > 0.8 * c.stage.w, "{w}x{h}: spans {} of {}", hi - lo, c.stage.w);
+        }
+    }
+
+    /// The fixture is wide, so the test above checks horizontal tightness. Generated maps can
+    /// be tall, so here the tight axis is whichever one the stage runs out of first.
+    #[test]
+    fn framed_camera_fits_generated_maps_tightly_and_leaves_room_to_zoom() {
+        for seed in 0..30 {
+            let board = map::generate(&mut Lcg(seed));
+            let f = Framing::of(&board);
+            for (w, h) in SCREENS {
+                let c = canvas(w, h);
+                let cam = OrbitCamera::framed(&f, &board, c);
+                assert!(cam.zoom * 3.5 < ZOOM_RANGE.1, "seed {seed} {w}x{h}: framed at zoom {}", cam.zoom);
+                let view = cam.view(&f, c);
+                let (mut lo, mut hi) = (vec2(f32::MAX, f32::MAX), vec2(f32::MIN, f32::MIN));
+                for (hx, _) in board.cells() {
+                    for k in 0..6 {
+                        let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
+                        assert!(c.stage.contains(p), "seed {seed} {w}x{h} {p:?} not in {:?}", c.stage);
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                }
+                let span = (hi - lo) / vec2(c.stage.w, c.stage.h);
+                assert!(span.max_element() > 0.8, "seed {seed} {w}x{h}: spans {span:?} of the stage");
+            }
         }
     }
 
