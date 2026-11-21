@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::{Add, Sub};
 
@@ -41,6 +42,7 @@ impl Hex {
     }
 
     /// Odd-row offset coordinates, which make hand-authored rectangular rooms easy to write.
+    #[cfg(test)]
     pub fn from_offset(col: i32, row: i32) -> Hex {
         Hex::new(col - (row - (row & 1)) / 2, row)
     }
@@ -100,6 +102,13 @@ pub struct Board {
     cells: BTreeMap<Hex, Cell>,
 }
 
+/// Where each side starts: distinct open hexes in one walkable area.
+#[derive(Debug)]
+pub struct Deployment {
+    pub explorers: Vec<Hex>,
+    pub drones: Vec<Hex>,
+}
+
 impl Board {
     /// Later entries for the same hex win.
     pub fn new(cells: impl IntoIterator<Item = (Hex, Cell)>) -> Board {
@@ -116,7 +125,41 @@ impl Board {
         self.cells.iter().map(|(&h, &c)| (h, c))
     }
 
-    /// Three rooms joined into a loop by corridors.
+    /// Start positions, with no RNG because the map is already random. Explorers cluster at
+    /// one end of the board's longest walk; drones spread out, each placed as far by walking
+    /// distance from every unit so far as the board allows.
+    ///
+    /// Panics if the open area holding the first open hex has fewer than `explorers + drones`
+    /// hexes. `map::generate` guarantees far more.
+    pub fn deployment(&self, explorers: usize, drones: usize) -> Deployment {
+        let none = HashSet::new();
+        let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
+        let farthest = |dist: &HashMap<Hex, u32>| {
+            let best = open.iter().filter(|h| dist.contains_key(h)).max_by_key(|&&h| (dist[&h], Reverse(h)));
+            *best.expect("a board with open floor")
+        };
+        let end = farthest(&self.walk_distances(&[open[0]], u32::MAX, &none));
+        let from_end = self.walk_distances(&[end], u32::MAX, &none);
+        let mut nearest: Vec<Hex> = open.iter().copied().filter(|h| from_end.contains_key(h)).collect();
+        nearest.sort_by_key(|h| (from_end[h], *h));
+        assert!(nearest.len() >= explorers + drones, "{} open hexes cannot fit {explorers} + {drones} units", nearest.len());
+        nearest.truncate(explorers);
+
+        let mut dist = self.walk_distances(&nearest, u32::MAX, &none);
+        let mut placed = Vec::new();
+        for _ in 0..drones {
+            let d = farthest(&dist);
+            for (h, n) in self.walk_distances(&[d], u32::MAX, &none) {
+                dist.entry(h).and_modify(|old| *old = (*old).min(n));
+            }
+            placed.push(d);
+        }
+        Deployment { explorers: nearest, drones: placed }
+    }
+
+    /// Three rooms joined into a loop by corridors. A fixed fixture, so view and HUD tests
+    /// assert against known geometry rather than whatever the catalogue produces.
+    #[cfg(test)]
     pub fn dungeon() -> Board {
         let mut floor = Vec::new();
         let mut rect = |col0: i32, row0: i32, w: i32, h: i32| {
@@ -143,14 +186,15 @@ impl Board {
 
     /// Hexes reachable from `from` in at most `max_steps` steps, not counting `from` itself.
     pub fn reachable(&self, from: Hex, max_steps: u32, blocked: &HashSet<Hex>) -> HashSet<Hex> {
-        let mut out: HashSet<Hex> = self.bfs(from, max_steps, blocked).into_keys().collect();
+        let mut out: HashSet<Hex> = self.walk_distances(&[from], max_steps, blocked).into_keys().collect();
         out.remove(&from);
         out
     }
 
-    fn bfs(&self, from: Hex, max_steps: u32, blocked: &HashSet<Hex>) -> HashMap<Hex, u32> {
-        let mut dist = HashMap::from([(from, 0)]);
-        let mut queue = VecDeque::from([from]);
+    /// Steps from the nearest of `from`, which count as reached even when blocked.
+    fn walk_distances(&self, from: &[Hex], max_steps: u32, blocked: &HashSet<Hex>) -> HashMap<Hex, u32> {
+        let mut dist: HashMap<Hex, u32> = from.iter().map(|&h| (h, 0)).collect();
+        let mut queue: VecDeque<Hex> = from.iter().copied().collect();
         while let Some(cur) = queue.pop_front() {
             let d = dist[&cur];
             if d == max_steps {
@@ -177,7 +221,7 @@ impl Board {
     ) -> Hex {
         // Walking distance is measured from the target, so the target's own (occupied) hex
         // must be allowed as the BFS origin.
-        let to_target = self.bfs(target, u32::MAX, blocked);
+        let to_target = self.walk_distances(&[target], u32::MAX, blocked);
         let score = |h: Hex| {
             (
                 to_target.get(&h).copied().unwrap_or(u32::MAX),
@@ -297,15 +341,5 @@ mod tests {
         }));
         let got = board.reachable(Hex::new(0, 0), 5, &HashSet::new());
         assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
-    }
-
-    #[test]
-    fn dungeon_is_one_connected_area_of_playable_size() {
-        let board = Board::dungeon();
-        let n = board.cells().count();
-        assert!((60..=120).contains(&n), "{n} hexes");
-        let (start, _) = board.cells().next().unwrap();
-        let reached = board.reachable(start, u32::MAX, &HashSet::new());
-        assert_eq!(reached.len() + 1, n);
     }
 }

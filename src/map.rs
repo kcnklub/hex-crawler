@@ -319,4 +319,26 @@ mod tests {
             BOARDS[..SEEDS].iter().map(|b| b.cells().map(|(h, c)| (h, c.terrain)).collect()).collect();
         assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
     }
+
+    /// A drone moves 2 and zaps only when adjacent, so one that starts 4 or more steps from
+    /// every explorer cannot zap on its first activation. The first drone sits at the far end:
+    /// 7 or more steps means one explorer move (3) plus one drone move (2) cannot bring it into
+    /// contact. Over 200 seeds the closest drone was 4 steps away and the first drone 8.
+    #[test]
+    fn generated_maps_deploy_both_sides_apart_on_open_floor() {
+        let none = HashSet::new();
+        for board in BOARDS.iter() {
+            let d = board.deployment(4, 4);
+            let spawns: Vec<Hex> = d.explorers.iter().chain(&d.drones).copied().collect();
+            assert_eq!(spawns.iter().collect::<HashSet<_>>().len(), 8, "{d:?}");
+            assert!(spawns.iter().all(|&h| board.terrain(h) == Some(Terrain::Open)), "{d:?}");
+            let everywhere = board.reachable(d.explorers[0], u32::MAX, &none);
+            assert!(spawns[1..].iter().all(|h| everywhere.contains(h)), "{d:?}");
+            for &e in &d.explorers {
+                let near = board.reachable(e, 3, &none);
+                assert!(d.drones.iter().all(|z| !near.contains(z)), "a drone starts within 3 of {e:?}");
+                assert!(!board.reachable(e, 6, &none).contains(&d.drones[0]), "first drone within 6 of {e:?}");
+            }
+        }
+    }
 }
