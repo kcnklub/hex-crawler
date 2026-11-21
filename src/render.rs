@@ -274,7 +274,7 @@ fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
     }
     let help = [
         "Click a die (or 1-4), then a green hex to move or a gold-outlined drone to attack. Space ends the activation.",
-        "Camera: right-drag orbit, middle-drag pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
+        "Camera: right-drag orbit, middle-drag or WASD pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
     ];
     for (line, at) in help.iter().zip(hud.help) {
         draw_text(line, at.x, at.y, 18.0 * s, GRAY);

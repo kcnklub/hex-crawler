@@ -29,6 +29,9 @@ const DRAG_RAD_PER_PX: f32 = 0.006;
 const KEY_ORBIT_RAD_PER_S: f32 = 1.6;
 const WHEEL_ZOOM_PER_NOTCH: f32 = 1.15;
 const KEY_ZOOM_PER_S: f32 = 1.5;
+/// Held-key pan speed, in window heights per second measured at the orbit target. Scaling by
+/// view size (not world units) makes the board slide at the same on-screen rate at any zoom.
+const KEY_PAN_SCREENS_PER_S: f32 = 0.8;
 
 /// World position of a hex centre (on the tile top, y = 0). The only hex -> world mapping.
 pub fn world_of(h: Hex) -> Vec3 {
@@ -100,6 +103,9 @@ pub struct CameraInput {
     pub wheel: f32,
     /// Held zoom keys: +1 in, -1 out.
     pub key_zoom: f32,
+    /// Held pan keys, the way the view travels: x = right(+)/left(-), y = down(+)/up(-),
+    /// each in -1..=1. Same axes as `key_orbit`.
+    pub key_pan: Vec2,
 }
 
 /// Orbit state. Fields are private: `apply` is the only mutator, so the invariants
@@ -162,6 +168,16 @@ impl OrbitCamera {
             if let (Some(a), Some(b)) = (before, self.view(f, c).floor_point(input.cursor)) {
                 self.pan += vec2(a.x - b.x, a.z - b.z);
             }
+        }
+        // Key pan is a velocity, not an anchor: a floor translation in the camera's frame, sized by
+        // this frame's final yaw and zoom. Translations commute with the anchored steps above.
+        if input.key_pan != Vec2::ZERO {
+            let (s, c_) = self.yaw.sin_cos();
+            let right = vec2(c_, -s);
+            let back = vec2(s, c_); // screen-down on the floor: from the target toward the eye
+            let dir = input.key_pan.clamp_length_max(1.0);
+            let speed = KEY_PAN_SCREENS_PER_S * 2.0 * (FOVY / 2.0).tan() * Self::fit_distance(f, &c) / self.zoom;
+            self.pan += (right * dir.x + back * dir.y) * speed * dt;
         }
         self.pan = self.pan.clamp(-f.half_extents, f.half_extents);
     }
@@ -609,6 +625,7 @@ mod tests {
                     orbit_drag_px: vec2(3e4, -1e6),
                     wheel: 1e3,
                     key_zoom: 1.0,
+                    key_pan: vec2(1.0, -1.0),
                     ..Default::default()
                 };
                 cam.apply(&wild, 10.0, &f, c);
@@ -677,5 +694,96 @@ mod tests {
         cam.apply(&CameraInput { orbit_drag_px: vec2(60.0, 0.0), ..Default::default() }, 0.016, &f, c);
         let x1 = cam.view(&f, c).project(front).unwrap().x;
         assert!(x1 > x0, "{x0} -> {x1}");
+    }
+
+    /// Where the pre-move orbit target lands on screen after holding `key_pan` for `dt`.
+    fn old_target_after(cam: OrbitCamera, key_pan: Vec2, dt: f32, f: &Framing, c: Canvas) -> Vec2 {
+        let target = f.centre + vec3(cam.pan.x, 0.0, cam.pan.y);
+        let mut moved = cam;
+        moved.apply(&CameraInput { cursor: c.stage.center(), key_pan, ..Default::default() }, dt, f, c);
+        moved.view(f, c).project(target).unwrap() - c.stage.center()
+    }
+
+    #[test]
+    fn wasd_moves_the_view_toward_its_screen_direction_at_every_yaw() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        for yaw in 0..16 {
+            for pitch in [PITCH_RANGE.0, DEFAULT_PITCH, PITCH_RANGE.1] {
+                let cam = OrbitCamera::posed(yaw as f32 * std::f32::consts::TAU / 16.0 + 0.05, pitch, 2.0);
+                // The view moving toward screen-up carries the old centre down the screen, etc.
+                for (key, board_goes) in [(vec2(0.0, -1.0), vec2(0.0, 1.0)), (vec2(0.0, 1.0), vec2(0.0, -1.0)),
+                                          (vec2(1.0, 0.0), vec2(-1.0, 0.0)), (vec2(-1.0, 0.0), vec2(1.0, 0.0))] {
+                    let d = old_target_after(cam, key, 0.05, &f, c);
+                    assert!(d.length() > 5.0, "yaw {yaw} pitch {pitch} key {key}: barely moved {d}");
+                    assert!(d.normalize().dot(board_goes) > 0.999, "yaw {yaw} pitch {pitch} key {key}: {d}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sideways_key_pan_slides_the_board_a_fixed_fraction_of_the_window_per_second_at_any_zoom() {
+        let f = Framing::of(&Board::dungeon());
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            for zoom in [ZOOM_RANGE.0, 1.0, 3.0, ZOOM_RANGE.1] {
+                for pitch in [PITCH_RANGE.0, DEFAULT_PITCH, PITCH_RANGE.1] {
+                    let cam = OrbitCamera::posed(1.3, pitch, zoom);
+                    let px = old_target_after(cam, vec2(1.0, 0.0), 0.02, &f, c).length();
+                    let want = KEY_PAN_SCREENS_PER_S * h * 0.02;
+                    assert!((px - want).abs() < 0.02 * want, "{w}x{h} zoom {zoom}: {px} px, want {want}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diagonal_key_pan_is_no_faster_than_one_key() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        let cam = OrbitCamera::posed(0.7, PITCH_RANGE.1, 2.0);
+        let one = cam_pan_after(cam, vec2(1.0, 0.0), &f, c);
+        let both = cam_pan_after(cam, vec2(1.0, -1.0), &f, c);
+        assert!((one.length() - both.length()).abs() < 1e-4, "{one} vs {both}");
+    }
+
+    fn cam_pan_after(cam: OrbitCamera, key_pan: Vec2, f: &Framing, c: Canvas) -> Vec2 {
+        let mut moved = cam;
+        moved.apply(&CameraInput { key_pan, ..Default::default() }, 0.05, f, c);
+        moved.pan - cam.pan
+    }
+
+    #[test]
+    fn a_held_pan_key_adds_its_slide_on_top_of_a_middle_drag_and_wheel_zoom() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        let start = OrbitCamera { yaw: 4.0, pitch: 0.5, zoom: 2.5, ..OrbitCamera::default() };
+        let grab = c.stage.center() + vec2(-40.0, 30.0);
+        let to = grab + vec2(70.0, -25.0);
+        let mouse = CameraInput { cursor: to, pan_drag_px: to - grab, wheel: 1.0, ..Default::default() };
+        let (mut both, mut then_key) = (start, start);
+        both.apply(&CameraInput { key_pan: vec2(1.0, -1.0), ..mouse }, 0.016, &f, c);
+        then_key.apply(&mouse, 0.016, &f, c);
+        then_key.apply(&CameraInput { key_pan: vec2(1.0, -1.0), ..Default::default() }, 0.016, &f, c);
+        assert_eq!(both.zoom, then_key.zoom);
+        assert!(both.pan.distance(then_key.pan) < 1e-4, "{both:?} vs {then_key:?}");
+    }
+
+    #[test]
+    fn held_pan_key_slides_along_the_world_box_edge() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        let mut cam = OrbitCamera::posed(std::f32::consts::FRAC_PI_4 * 3.0, DEFAULT_PITCH, 2.0);
+        for _ in 0..600 {
+            cam.apply(&CameraInput { key_pan: vec2(0.0, -1.0), ..Default::default() }, 0.016, &f, c);
+        }
+        assert!((cam.pan.abs() - f.half_extents).abs().max_element() < 1e-4, "{:?} vs {:?}", cam.pan, f.half_extents);
+
+        let mut cam = OrbitCamera { pan: vec2(-f.half_extents.x, 0.0), ..OrbitCamera::posed(0.5, DEFAULT_PITCH, 2.0) };
+        let before = cam.pan;
+        cam.apply(&CameraInput { key_pan: vec2(0.0, -1.0), ..Default::default() }, 0.1, &f, c);
+        assert_eq!(cam.pan.x, before.x, "pinned on the bound axis");
+        assert_ne!(cam.pan.y, before.y, "W still moves the free axis");
     }
 }

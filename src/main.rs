@@ -27,7 +27,7 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Right-drag orbits, middle-drag pans, wheel zooms, arrows orbit, `-`/`=` zoom.
+/// Right-drag orbits, middle-drag pans, wheel zooms, arrows orbit, WASD pans, `-`/`=` zoom.
 /// Pure device reads, no policy.
 fn read_camera_input(cursor: Vec2, last_cursor: Vec2) -> CameraInput {
     let axis = |neg: KeyCode, pos: KeyCode| is_key_down(pos) as i8 as f32 - is_key_down(neg) as i8 as f32;
@@ -39,6 +39,7 @@ fn read_camera_input(cursor: Vec2, last_cursor: Vec2) -> CameraInput {
         key_orbit: vec2(axis(KeyCode::Left, KeyCode::Right), axis(KeyCode::Up, KeyCode::Down)),
         wheel: mouse_wheel().1,
         key_zoom: axis(KeyCode::Minus, KeyCode::Equal),
+        key_pan: vec2(axis(KeyCode::A, KeyCode::D), axis(KeyCode::W, KeyCode::S)),
     }
 }
 
