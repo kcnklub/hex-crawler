@@ -1,0 +1,681 @@
+//! Pure 3D view math: world mapping, orbit camera, projection, picking.
+//! Depends on `macroquad::math` types only, so every test here runs without a window.
+
+use std::collections::HashSet;
+
+use macroquad::camera::Camera;
+use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
+use macroquad::prelude::RenderPass;
+
+use crate::game::{Game, UnitId};
+use crate::hex::{Board, Hex};
+
+/// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
+pub const HEX_R: f32 = 1.0;
+/// Unit sphere radius; the sphere rests on the tile top.
+pub const SPHERE_R: f32 = 0.55;
+
+const FOVY: f32 = 40.0 * std::f32::consts::PI / 180.0;
+const Z_NEAR: f32 = 0.5;
+const Z_FAR: f32 = 400.0;
+/// At zoom 1.0 the board's bounding sphere fills this fraction of the stage's short side.
+const FILL: f32 = 0.92;
+/// Magnification over the fit distance: 1 fits the whole board from any angle. The framed
+/// start view is already 1.2..1.9, so 8 lets the player get about 4x closer than that.
+const ZOOM_RANGE: (f32, f32) = (0.6, 8.0);
+const PITCH_RANGE: (f32, f32) = (12.0 * std::f32::consts::PI / 180.0, 85.0 * std::f32::consts::PI / 180.0);
+const DEFAULT_PITCH: f32 = 55.0 * std::f32::consts::PI / 180.0;
+const DRAG_RAD_PER_PX: f32 = 0.006;
+const KEY_ORBIT_RAD_PER_S: f32 = 1.6;
+const WHEEL_ZOOM_PER_NOTCH: f32 = 1.15;
+const KEY_ZOOM_PER_S: f32 = 1.5;
+
+/// World position of a hex centre (on the tile top, y = 0). The only hex -> world mapping.
+pub fn world_of(h: Hex) -> Vec3 {
+    let (x, z) = h.to_pixel(HEX_R);
+    vec3(x, 0.0, z)
+}
+
+/// Inverse of `world_of` on the ground plane. The only world -> hex mapping.
+pub fn hex_at(p: Vec3) -> Hex {
+    Hex::from_pixel(p.x, p.z, HEX_R)
+}
+
+/// Where a unit's sphere is. Drawing and picking both call this; neither knows the radius.
+pub fn unit_sphere(h: Hex) -> (Vec3, f32) {
+    (world_of(h) + vec3(0.0, SPHERE_R, 0.0), SPHERE_R)
+}
+
+/// Corner `k` (0..6) of the hex at `centre`. Same orientation as macroquad's 6-sided cylinder
+/// (vertex 0 on +Z), which is pointy-top in `Hex::to_pixel` space.
+pub fn hex_corner(centre: Vec3, k: usize, r: f32) -> Vec3 {
+    let a = k as f32 * std::f32::consts::FRAC_PI_3;
+    centre + vec3(a.sin() * r, 0.0, a.cos() * r)
+}
+
+/// Orbit target, bounding sphere and pan limits of the floor. Derived from the board each frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Framing {
+    pub centre: Vec3,
+    pub radius: f32,
+    /// Half size (x, z) of the box around the floor's hex centres; pan stays inside it.
+    pub half_extents: Vec2,
+}
+
+impl Framing {
+    pub fn of(board: &Board) -> Framing {
+        let pts: Vec<Vec3> = board.floor.iter().map(|&h| world_of(h)).collect();
+        let (mut lo, mut hi) = (vec3(f32::MAX, 0.0, f32::MAX), vec3(f32::MIN, 0.0, f32::MIN));
+        for p in &pts {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        let centre = (lo + hi) / 2.0;
+        let radius = pts.iter().map(|p| p.distance(centre)).fold(0.0, f32::max) + HEX_R;
+        let half_extents = vec2(hi.x - lo.x, hi.z - lo.z) / 2.0;
+        Framing { centre, radius, half_extents }
+    }
+}
+
+/// Live window size plus the part of it left free by the HUD ("stage").
+/// The 3D picture is centred on the stage, so the board never hides under the side panel.
+#[derive(Clone, Copy, Debug)]
+pub struct Canvas {
+    pub size: Vec2,
+    pub stage: Rect,
+}
+
+/// Raw per-frame camera input, already gathered from devices by the shell.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CameraInput {
+    /// Cursor this frame. Zoom keeps the floor point under it fixed.
+    pub cursor: Vec2,
+    /// Cursor movement in pixels while the orbit button is held, else zero.
+    pub orbit_drag_px: Vec2,
+    /// Cursor movement in pixels while the pan button is held, else zero.
+    pub pan_drag_px: Vec2,
+    /// Held arrow keys: x = right(+)/left(-), y = down(+)/up(-), each in -1..=1.
+    pub key_orbit: Vec2,
+    /// Wheel notches, positive = away from the user (zoom in).
+    pub wheel: f32,
+    /// Held zoom keys: +1 in, -1 out.
+    pub key_zoom: f32,
+}
+
+/// Orbit state. Fields are private: `apply` is the only mutator, so the invariants
+/// (pitch, zoom and pan in range, yaw wrapped) cannot be broken from outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbitCamera {
+    yaw: f32,
+    pitch: f32,
+    /// Magnification over the "whole board fits from any angle" distance.
+    zoom: f32,
+    /// Orbit target offset (x, z) from the floor centre.
+    pan: Vec2,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        OrbitCamera {
+            yaw: 0.0,
+            pitch: DEFAULT_PITCH,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
+impl OrbitCamera {
+    pub fn yaw(&self) -> f32 {
+        self.yaw
+    }
+    pub fn pitch(&self) -> f32 {
+        self.pitch
+    }
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn apply(&mut self, input: &CameraInput, dt: f32, f: &Framing, c: Canvas) {
+        // Grab semantics: dragging right swings the camera left so the board follows the hand;
+        // dragging down raises the camera.
+        let yaw_delta = -input.orbit_drag_px.x * DRAG_RAD_PER_PX - input.key_orbit.x * KEY_ORBIT_RAD_PER_S * dt;
+        let pitch_delta = input.orbit_drag_px.y * DRAG_RAD_PER_PX + input.key_orbit.y * KEY_ORBIT_RAD_PER_S * dt;
+        self.yaw = (self.yaw + yaw_delta).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + pitch_delta).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+
+        // Pan and zoom translate the eye and target together, so shifting the target by the
+        // floor-point error puts the anchored floor point back under the cursor exactly.
+        if input.pan_drag_px != Vec2::ZERO {
+            let v = self.view(f, c);
+            if let (Some(grabbed), Some(now)) =
+                (v.floor_point(input.cursor - input.pan_drag_px), v.floor_point(input.cursor))
+            {
+                self.pan += vec2(grabbed.x - now.x, grabbed.z - now.z);
+            }
+        }
+        let zoom_factor =
+            WHEEL_ZOOM_PER_NOTCH.powf(input.wheel.clamp(-3.0, 3.0)) * (input.key_zoom * KEY_ZOOM_PER_S * dt).exp();
+        if zoom_factor != 1.0 {
+            let before = self.view(f, c).floor_point(input.cursor);
+            self.zoom = (self.zoom * zoom_factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+            if let (Some(a), Some(b)) = (before, self.view(f, c).floor_point(input.cursor)) {
+                self.pan += vec2(a.x - b.x, a.z - b.z);
+            }
+        }
+        self.pan = self.pan.clamp(-f.half_extents, f.half_extents);
+    }
+
+    /// Distance at zoom 1.0: the board's bounding sphere spans `FILL` of the stage's short side.
+    fn fit_distance(f: &Framing, c: &Canvas) -> f32 {
+        let short = c.stage.w.min(c.stage.h).max(1.0);
+        f.radius * c.size.y.max(1.0) / ((FOVY / 2.0).tan() * FILL * short)
+    }
+
+    /// The default angle at the tightest zoom that still shows the whole floor inside the stage.
+    /// Used at startup and for the reset key; later resizes keep the zoom ratio.
+    pub fn framed(f: &Framing, floor: &HashSet<Hex>, c: Canvas) -> OrbitCamera {
+        let at = |zoom: f32| OrbitCamera { zoom, ..OrbitCamera::default() };
+        let fits = |zoom: f32| {
+            let view = at(zoom).view(f, c);
+            floor.iter().all(|&h| {
+                (0..6).all(|k| view.project(hex_corner(world_of(h), k, HEX_R)).is_some_and(|p| c.stage.contains(p)))
+            })
+        };
+        let (mut lo, mut hi) = (1.0, ZOOM_RANGE.1); // zoom 1 always fits
+        if fits(hi) {
+            return at(hi);
+        }
+        for _ in 0..16 {
+            let mid = (lo + hi) / 2.0;
+            if fits(mid) { lo = mid } else { hi = mid }
+        }
+        at(lo)
+    }
+
+    pub fn view(&self, f: &Framing, c: Canvas) -> View {
+        let target = f.centre + vec3(self.pan.x, 0.0, self.pan.y);
+        let dist = Self::fit_distance(f, &c) / self.zoom;
+        let dir = vec3(
+            self.pitch.cos() * self.yaw.sin(),
+            self.pitch.sin(),
+            self.pitch.cos() * self.yaw.cos(),
+        );
+        let eye = target + dir * dist;
+        let aspect = c.size.x.max(1.0) / c.size.y.max(1.0);
+        let proj = Mat4::perspective_rh_gl(FOVY, aspect, Z_NEAR, Z_FAR);
+        let look = Mat4::look_at_rh(eye, target, Vec3::Y);
+        // Slide the picture so the orbit target lands on the stage centre. Pre-multiplying a
+        // clip-space translation adds shift * w to x/y, i.e. a constant NDC shift at any depth.
+        let sc = c.stage.center();
+        let shift = vec3(sc.x / c.size.x * 2.0 - 1.0, 1.0 - sc.y / c.size.y * 2.0, 0.0);
+        let view_proj = Mat4::from_translation(shift) * proj * look;
+        View {
+            eye,
+            view_proj,
+            inv: view_proj.as_dmat4().inverse(),
+            canvas: c,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Ray {
+    pub origin: Vec3,
+    pub dir: Vec3,
+}
+
+/// What the cursor is aiming at on the board. `Hex` is always an empty floor hex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Unit(UnitId),
+    Hex(Hex),
+}
+
+/// One frame's camera: the single matrix used both to render (via `Camera`) and to unproject.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub eye: Vec3,
+    view_proj: Mat4,
+    /// f64 so unprojected floor points stay within 1e-3 of where they render at any zoom.
+    inv: DMat4,
+    canvas: Canvas,
+}
+
+impl Camera for View {
+    fn matrix(&self) -> Mat4 {
+        self.view_proj
+    }
+    fn depth_enabled(&self) -> bool {
+        true
+    }
+    fn render_pass(&self) -> Option<RenderPass> {
+        None
+    }
+    fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+}
+
+impl View {
+    /// World -> window pixels (logical, y down, same space as `mouse_position`).
+    /// `None` for points behind the eye or nearer than the near plane, which zooming in
+    /// close makes reachable for parts of the board.
+    pub fn project(&self, p: Vec3) -> Option<Vec2> {
+        let clip = self.view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+        if clip.w <= Z_NEAR {
+            return None;
+        }
+        let ndc = vec2(clip.x / clip.w, clip.y / clip.w);
+        Some(vec2(
+            (ndc.x + 1.0) / 2.0 * self.canvas.size.x,
+            (1.0 - ndc.y) / 2.0 * self.canvas.size.y,
+        ))
+    }
+
+    /// Window pixel -> world ray through the near and far planes.
+    pub fn ray_at(&self, px: Vec2) -> Ray {
+        let x = px.x as f64 / self.canvas.size.x as f64 * 2.0 - 1.0;
+        let y = 1.0 - px.y as f64 / self.canvas.size.y as f64 * 2.0;
+        let near = self.inv.project_point3(DVec3::new(x, y, -1.0));
+        let far = self.inv.project_point3(DVec3::new(x, y, 1.0));
+        Ray {
+            origin: near.as_vec3(),
+            dir: (far - near).normalize().as_vec3(),
+        }
+    }
+
+    /// Where the ray under `px` meets the y = 0 plane, if it points at it.
+    pub fn floor_point(&self, px: Vec2) -> Option<Vec3> {
+        let ray = self.ray_at(px);
+        ray_ground(&ray).map(|t| ray.origin + ray.dir * t)
+    }
+
+    /// Spheres first, then the ground plane; the nearest hit wins. A ground hit on an
+    /// occupied hex resolves to that unit, so a drone is clickable across its whole tile.
+    pub fn pick(&self, px: Vec2, game: &Game) -> Option<Pick> {
+        let ray = self.ray_at(px);
+        let sphere_hit = game
+            .units
+            .iter()
+            .filter_map(|u| {
+                let (c, r) = unit_sphere(u.pos);
+                ray_sphere(&ray, c, r).map(|t| (t, u.id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
+        match (sphere_hit, ground_hit) {
+            (Some((_, id)), _) => Some(Pick::Unit(id)),
+            (None, Some(h)) if game.board.floor.contains(&h) => Some(match game.unit_at(h) {
+                Some(u) => Pick::Unit(u.id),
+                None => Pick::Hex(h),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Nearest non-negative hit distance along the ray, if any.
+fn ray_sphere(ray: &Ray, c: Vec3, r: f32) -> Option<f32> {
+    let oc = ray.origin - c;
+    let b = oc.dot(ray.dir);
+    let disc = b * b - (oc.dot(oc) - r * r);
+    if disc < 0.0 {
+        return None;
+    }
+    let t = -b - disc.sqrt();
+    (t >= 0.0).then_some(t)
+}
+
+/// Distance to the y = 0 plane, if the ray points at it.
+fn ray_ground(ray: &Ray) -> Option<f32> {
+    if ray.dir.y.abs() < 1e-6 {
+        return None;
+    }
+    let t = -ray.origin.y / ray.dir.y;
+    (t >= 0.0).then_some(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{Kind, Rng, Unit};
+
+    struct Zero;
+    impl Rng for Zero {
+        fn below(&mut self, _: u32) -> u32 {
+            0
+        }
+    }
+
+    const SCREENS: [(f32, f32); 5] = [
+        (1280.0, 800.0),
+        (1920.0, 1000.0),
+        (800.0, 600.0),
+        (600.0, 900.0),
+        (2560.0, 1300.0),
+    ];
+
+    /// A HUD-shaped stage: top bar, bottom tray and a right panel taken out of the window.
+    fn canvas(w: f32, h: f32) -> Canvas {
+        Canvas {
+            size: vec2(w, h),
+            stage: Rect::new(0.0, 0.09 * h, 0.7 * w, 0.75 * h),
+        }
+    }
+
+    fn on_window(p: Vec2, c: &Canvas) -> bool {
+        Rect::new(0.0, 0.0, c.size.x, c.size.y).contains(p)
+    }
+
+    fn cameras() -> Vec<OrbitCamera> {
+        let mut v = vec![OrbitCamera::default()];
+        for yaw in 0..8 {
+            for pitch in [0.0, 0.5, 1.0] {
+                for zoom in [ZOOM_RANGE.0, 1.0, 2.0, ZOOM_RANGE.1] {
+                    let (lo, hi) = PITCH_RANGE;
+                    v.push(OrbitCamera {
+                        yaw: yaw as f32 * std::f32::consts::FRAC_PI_4 + 0.1,
+                        pitch: lo + (hi - lo) * pitch,
+                        zoom,
+                        pan: Vec2::ZERO,
+                    });
+                }
+            }
+        }
+        v.push(OrbitCamera { zoom: 3.0, pan: vec2(-6.0, 2.0), ..OrbitCamera::default() });
+        v
+    }
+
+    /// The dungeon with no units. `Game::with_units` recurses forever on an empty unit list,
+    /// so build with two units and drop them.
+    fn bare_game() -> Game {
+        let mut g = game_with(vec![
+            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(2, Kind::Drone, Hex::from_offset(12, 1)),
+        ]);
+        g.units.clear();
+        g
+    }
+
+    fn game_with(units: Vec<Unit>) -> Game {
+        Game::with_units(Board::dungeon(), units, &mut Zero)
+    }
+
+    #[test]
+    fn hex_corners_match_cylinder_orientation() {
+        let c = world_of(Hex::new(2, 1));
+        let h = Hex::new(2, 1);
+        for k in 0..6 {
+            assert_eq!(hex_at(hex_corner(c, k, 0.97 * HEX_R)), h, "corner {k}");
+            // Edge midpoints sit between corners; just past the edge is the neighbour.
+            let mid = (hex_corner(c, k, HEX_R) + hex_corner(c, k + 1, HEX_R)) / 2.0;
+            let inside = c + (mid - c) * 0.97;
+            let outside = c + (mid - c) * 1.05;
+            assert_eq!(hex_at(inside), h);
+            assert_ne!(hex_at(outside), h);
+        }
+    }
+
+    #[test]
+    fn every_visible_hex_centre_and_offset_click_round_trips_at_every_angle_and_size() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        let mut checked = 0;
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            for cam in cameras() {
+                let view = cam.view(&f, c);
+                for &hx in &game.board.floor {
+                    let centre = world_of(hx);
+                    // A point well inside the tile but off-centre (0.6 of the radius, any corner).
+                    for p in [centre, hex_corner(centre, 1, 0.6 * HEX_R)] {
+                        let Some(px) = view.project(p).filter(|px| on_window(*px, &c)) else { continue };
+                        assert_eq!(view.pick(px, &game), Some(Pick::Hex(hx)), "{cam:?} {w}x{h} {hx:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20_000, "{checked}");
+    }
+
+    #[test]
+    fn zoomed_in_close_parts_of_the_floor_are_behind_the_eye_and_do_not_project() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        let c = canvas(1280.0, 800.0);
+        let cam = OrbitCamera { pitch: PITCH_RANGE.0, zoom: ZOOM_RANGE.1, ..OrbitCamera::default() };
+        let view = cam.view(&f, c);
+        let behind = game.board.floor.iter().filter(|&&h| view.project(world_of(h)).is_none()).count();
+        assert!(behind > 0, "max zoom at low pitch should put the eye inside the board");
+        let ray = view.ray_at(c.stage.center());
+        assert_eq!(view.project(ray.origin - ray.dir * 3.0), None);
+    }
+
+    #[test]
+    fn max_zoom_shows_a_tile_about_four_times_larger_than_the_framed_view() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            let tile_px = |cam: OrbitCamera| {
+                let view = cam.view(&f, c);
+                let centre = vec3(f.centre.x, 0.0, f.centre.z);
+                let a = view.project(centre).unwrap();
+                let b = view.project(centre + vec3(HEX_R, 0.0, 0.0)).unwrap();
+                a.distance(b)
+            };
+            let framed = OrbitCamera::framed(&f, &game.board.floor, c);
+            let mut close = framed;
+            for _ in 0..100 {
+                close.apply(&CameraInput { cursor: c.stage.center(), wheel: 1.0, ..Default::default() }, 0.016, &f, c);
+            }
+            let ratio = tile_px(close) / tile_px(framed);
+            assert!(ratio > 3.5, "{w}x{h}: only {ratio:.2}x (framed zoom {:.2})", framed.zoom());
+        }
+    }
+
+    #[test]
+    fn spheres_win_over_the_ground_behind_them() {
+        // Explorer at the south edge of the west room; hex behind it (further from the camera,
+        // lower z) is a floor hex the sphere hides at a low pitch.
+        let front = Hex::from_offset(2, 3);
+        let game = game_with(vec![Unit::new(1, Kind::Explorer, front)]);
+        let f = Framing::of(&game.board);
+        let cam = OrbitCamera { pitch: PITCH_RANGE.0 + 0.1, ..OrbitCamera::default() };
+        let view = cam.view(&f, canvas(1280.0, 800.0));
+        let (c, r) = unit_sphere(front);
+        let aim = view.project(c + vec3(0.0, 0.7 * r, 0.0)).unwrap();
+        let ground = hex_at(view.floor_point(aim).unwrap());
+        assert_ne!(ground, front, "the bare ground at that pixel is a different hex");
+        assert!(game.board.floor.contains(&ground));
+        assert_eq!(view.pick(aim, &game), Some(Pick::Unit(1)));
+    }
+
+    #[test]
+    fn occupied_tile_resolves_to_its_unit_even_off_the_sphere() {
+        let h = Hex::from_offset(2, 2);
+        let game = game_with(vec![Unit::new(7, Kind::Drone, h)]);
+        let f = Framing::of(&game.board);
+        let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
+        let corner = view.project(hex_corner(world_of(h), 3, 0.85 * HEX_R)).unwrap();
+        assert_eq!(view.pick(corner, &game), Some(Pick::Unit(7)));
+    }
+
+    #[test]
+    fn void_and_below_horizon_clicks_pick_nothing() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        let cam = OrbitCamera { pitch: PITCH_RANGE.0, ..OrbitCamera::default() };
+        let view = cam.view(&f, canvas(1280.0, 800.0));
+        assert_eq!(view.pick(vec2(5.0, 5.0), &game), None, "sky");
+        let far = view.project(world_of(Hex::from_offset(22, 6))).unwrap();
+        assert_eq!(view.pick(far, &game), None, "beyond the floor");
+    }
+
+    #[test]
+    fn orbit_target_lands_on_stage_centre() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            for cam in cameras() {
+                let target = f.centre + vec3(cam.pan.x, 0.0, cam.pan.y);
+                let p = cam.view(&f, c).project(target).unwrap();
+                assert!(p.distance(c.stage.center()) < 0.5, "{p:?} vs {:?}", c.stage.center());
+            }
+        }
+    }
+
+    #[test]
+    fn whole_board_is_inside_the_stage_at_zoom_one_from_any_angle() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            for cam in cameras() {
+                let view = OrbitCamera { zoom: 1.0, pan: Vec2::ZERO, ..cam }.view(&f, c);
+                for &hx in &game.board.floor {
+                    for k in 0..6 {
+                        let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
+                        assert!(c.stage.contains(p), "{cam:?} {w}x{h} {p:?} not in {:?}", c.stage);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn framed_camera_fits_the_floor_tightly_at_every_window_size() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            let cam = OrbitCamera::framed(&f, &game.board.floor, c);
+            let view = cam.view(&f, c);
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for &hx in &game.board.floor {
+                for k in 0..6 {
+                    let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
+                    assert!(c.stage.contains(p), "{w}x{h} {p:?} not in {:?}", c.stage);
+                    lo = lo.min(p.x);
+                    hi = hi.max(p.x);
+                }
+            }
+            assert!((hi - lo) > 0.8 * c.stage.w, "{w}x{h}: spans {} of {}", hi - lo, c.stage.w);
+        }
+    }
+
+    #[test]
+    fn camera_input_respects_limits_and_signs() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        let mut cam = OrbitCamera::default();
+        let before = cam;
+        let apply = |cam: &mut OrbitCamera, input: CameraInput| cam.apply(&input, 0.016, &f, c);
+        apply(&mut cam, CameraInput { cursor: vec2(400.0, 300.0), ..Default::default() });
+        assert_eq!(cam, before, "no input is a no-op");
+
+        apply(&mut cam, CameraInput { orbit_drag_px: vec2(100.0, 0.0), ..Default::default() });
+        assert!(cam.yaw() > std::f32::consts::PI, "drag right wraps to a negative yaw delta");
+        apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, 100.0), ..Default::default() });
+        assert!(cam.pitch() > before.pitch());
+        apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, 1e6), ..Default::default() });
+        assert_eq!(cam.pitch(), PITCH_RANGE.1);
+        apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, -1e6), ..Default::default() });
+        assert_eq!(cam.pitch(), PITCH_RANGE.0);
+
+        for _ in 0..100 {
+            apply(&mut cam, CameraInput { wheel: 1.0, ..Default::default() });
+        }
+        assert_eq!(cam.zoom(), ZOOM_RANGE.1);
+        for _ in 0..100 {
+            apply(&mut cam, CameraInput { wheel: -1.0, ..Default::default() });
+        }
+        assert_eq!(cam.zoom(), ZOOM_RANGE.0);
+    }
+
+    #[test]
+    fn pan_and_zoom_stay_clamped_under_absurd_input() {
+        let f = Framing::of(&Board::dungeon());
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            for start in cameras() {
+                let mut cam = start;
+                let wild = CameraInput {
+                    cursor: vec2(1.0, 0.1 * h),
+                    pan_drag_px: vec2(-1e5, 1e5),
+                    orbit_drag_px: vec2(3e4, -1e6),
+                    wheel: 1e3,
+                    key_zoom: 1.0,
+                    ..Default::default()
+                };
+                cam.apply(&wild, 10.0, &f, c);
+                assert!((ZOOM_RANGE.0..=ZOOM_RANGE.1).contains(&cam.zoom()), "{cam:?}");
+                assert!((PITCH_RANGE.0..=PITCH_RANGE.1).contains(&cam.pitch()), "{cam:?}");
+                assert!(cam.pan.abs().cmple(f.half_extents).all(), "{cam:?} vs {:?}", f.half_extents);
+            }
+        }
+        let c = canvas(1280.0, 800.0);
+        for drag in [vec2(150.0, 0.0), vec2(-150.0, 90.0), vec2(0.0, -120.0)] {
+            let mut cam = OrbitCamera { zoom: 3.0, ..OrbitCamera::default() };
+            for _ in 0..200 {
+                let cursor = c.stage.center();
+                cam.apply(&CameraInput { cursor, pan_drag_px: drag, ..Default::default() }, 0.016, &f, c);
+                let edge = c.stage.point() + vec2(5.0, 5.0);
+                cam.apply(&CameraInput { cursor: edge, wheel: 1.0, ..Default::default() }, 0.016, &f, c);
+            }
+            assert!(cam.pan.abs().cmple(f.half_extents + 1e-4).all(), "{drag:?}: {:?} vs {:?}", cam.pan, f.half_extents);
+            assert!(cam.pan.abs().max_element() > 0.99 * f.half_extents.min_element(), "the drag reached a bound");
+        }
+    }
+
+    #[test]
+    fn wheel_zoom_keeps_the_floor_point_under_the_cursor() {
+        let f = Framing::of(&Board::dungeon());
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            let s = c.stage;
+            for start in [OrbitCamera::default(), OrbitCamera { yaw: 2.1, pitch: 0.45, zoom: 2.0, ..OrbitCamera::default() }] {
+                for cursor in [s.center(), s.center() + vec2(-0.2 * s.w, 0.1 * s.h), s.center() + vec2(0.15 * s.w, -0.15 * s.h)] {
+                    for wheel in [1.0, -1.0, 3.0] {
+                        let mut cam = start;
+                        let before = cam.view(&f, c).floor_point(cursor).unwrap();
+                        cam.apply(&CameraInput { cursor, wheel, ..Default::default() }, 0.016, &f, c);
+                        assert_ne!(cam.zoom(), start.zoom());
+                        let after = cam.view(&f, c).floor_point(cursor).unwrap();
+                        assert!(before.distance(after) < 1e-3, "{w}x{h} {cursor:?} {before} -> {after}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn middle_drag_keeps_the_grabbed_floor_point_under_the_cursor() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        for start in [OrbitCamera::default(), OrbitCamera { yaw: 4.0, pitch: 0.5, zoom: 2.5, ..OrbitCamera::default() }] {
+            let mut cam = start;
+            let grab = c.stage.center() + vec2(-40.0, 30.0);
+            let to = grab + vec2(70.0, -25.0);
+            let grabbed = cam.view(&f, c).floor_point(grab).unwrap();
+            cam.apply(&CameraInput { cursor: to, pan_drag_px: to - grab, ..Default::default() }, 0.016, &f, c);
+            let under = cam.view(&f, c).floor_point(to).unwrap();
+            assert!(grabbed.distance(under) < 1e-3, "{grabbed} vs {under}");
+        }
+    }
+
+    #[test]
+    fn drag_right_moves_the_board_right_on_screen() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        let front = world_of(Hex::from_offset(7, 11)); // a near-edge hex
+        let mut cam = OrbitCamera::default();
+        let x0 = cam.view(&f, c).project(front).unwrap().x;
+        cam.apply(&CameraInput { orbit_drag_px: vec2(60.0, 0.0), ..Default::default() }, 0.016, &f, c);
+        let x1 = cam.view(&f, c).project(front).unwrap().x;
+        assert!(x1 > x0, "{x0} -> {x1}");
+    }
+}

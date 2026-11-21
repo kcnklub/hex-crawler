@@ -1,5 +1,6 @@
 mod game;
 mod hex;
+mod view;
 
 use std::collections::HashSet;
 
