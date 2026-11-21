@@ -14,6 +14,8 @@ pub struct HudLayout {
     pub scale: f32,
     pub top_bar: Rect,
     pub side_panel: Rect,
+    /// Bottom strip holding the dice, End button and help lines.
+    pub tray: Rect,
     pub dice: [Rect; 4],
     pub end_button: Rect,
     /// Baselines of the two help lines (game controls, camera controls), under the dice.
@@ -39,11 +41,13 @@ impl HudLayout {
         let end_x = dice[3].right() + 24.0 * s;
         let panel_w = (365.0 * s).min(0.4 * screen.x);
         let panel_top = top_bar.h + m;
+        let tray = Rect::new(0.0, dice_y - m, screen.x, screen.y - dice_y + m);
         HudLayout {
             screen,
             scale: s,
             top_bar,
-            side_panel: Rect::new(screen.x - panel_w - m, panel_top, panel_w, dice_y - panel_top),
+            side_panel: Rect::new(screen.x - panel_w - m, panel_top, panel_w, tray.y - m - panel_top),
+            tray,
             dice,
             end_button: Rect::new(end_x, dice_y + 10.0 * s, 190.0 * s, 44.0 * s),
             help: [vec2(20.0 * s, screen.y - 30.0 * s), vec2(20.0 * s, screen.y - 10.0 * s)],
@@ -53,7 +57,7 @@ impl HudLayout {
     /// The part of the window left for the 3D picture: between the bars, left of the panel.
     pub fn canvas(&self) -> Canvas {
         let top = self.top_bar.bottom();
-        let bottom = self.dice[0].y - 10.0 * self.scale;
+        let bottom = self.tray.y;
         Canvas {
             size: self.screen,
             stage: Rect::new(0.0, top, self.side_panel.x, (bottom - top).max(1.0)),
@@ -70,7 +74,7 @@ impl HudLayout {
                 return Some(HudHit::EndButton);
             }
         }
-        (self.top_bar.contains(mouse) || self.side_panel.contains(mouse)).then_some(HudHit::Chrome)
+        [self.top_bar, self.side_panel, self.tray].iter().any(|r| r.contains(mouse)).then_some(HudHit::Chrome)
     }
 }
 
@@ -181,6 +185,10 @@ mod tests {
             }
             let c = l.canvas();
             assert!(c.stage.right() <= l.side_panel.x && c.stage.y >= l.top_bar.bottom());
+            assert!(c.stage.bottom() <= l.tray.y && l.side_panel.bottom() <= l.tray.y);
+            for r in l.dice.iter().chain([&l.end_button]) {
+                assert!(l.tray.contains(r.point()) && l.tray.contains(vec2(r.right(), r.bottom())), "{w}x{h} {r:?}");
+            }
             assert!(c.stage.w > 0.35 * w && c.stage.h > 0.35 * h, "{w}x{h} stage {:?}", c.stage);
         }
     }
@@ -197,6 +205,8 @@ mod tests {
             let e = hud.end_button.center();
             assert_eq!(Aim::resolve(e, &hud, &view, &game).click(), Some(Command::EndActivation));
             assert_eq!(Aim::resolve(hud.side_panel.center(), &hud, &view, &game).click(), None);
+            let tray_gap = vec2(hud.end_button.right() + 20.0, hud.tray.center().y);
+            assert_eq!(Aim::resolve(tray_gap, &hud, &view, &game), Aim::Hud(HudHit::Chrome));
         }
         game.phase = Phase::Victory;
         let hud = HudLayout::new(vec2(1280.0, 800.0));
@@ -212,7 +222,7 @@ mod tests {
             for yaw in [0.0, 1.0, 2.5, 4.0, 5.5] {
                 let mut game = explorer_turn();
                 let hud = HudLayout::new(vec2(w, h));
-                let mut cam = OrbitCamera::framed(&f, &game.board.floor, hud.canvas());
+                let mut cam = OrbitCamera::default(); // zoom 1 keeps the whole board on stage at any yaw
                 let orbit = CameraInput { orbit_drag_px: vec2(-yaw / 0.006, 0.0), ..Default::default() };
                 cam.apply(&orbit, 0.0, &f, hud.canvas());
                 let view = cam.view(&f, hud.canvas());

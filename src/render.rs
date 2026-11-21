@@ -207,7 +207,7 @@ pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim) {
 fn draw_initiative(game: &Game, hud: &HudLayout) {
     let s = hud.scale;
     let bar = hud.top_bar;
-    // Opaque because the board renders full-window and the bar swallows clicks.
+    // Bars are opaque because the board renders full-window and bars swallow clicks.
     draw_rectangle(bar.x, bar.y, bar.w, bar.h, PANEL);
     draw_text(format!("Round {}", game.round.number), 20.0 * s, 42.0 * s, 26.0 * s, WHITE);
     let mut x = 130.0 * s;
@@ -256,6 +256,8 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
 
 fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
     let s = hud.scale;
+    let t = hud.tray;
+    draw_rectangle(t.x, t.y, t.w, t.h, PANEL);
     if let Phase::ExplorerActivation { dice, selected_die, .. } = &game.phase {
         for (i, d) in dice.iter().enumerate() {
             draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
