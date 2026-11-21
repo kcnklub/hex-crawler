@@ -1,0 +1,315 @@
+//! Immediate-mode drawing. No decisions live here: positions come from `view`, rects from `hud`,
+//! rules from `game`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
+
+use std::collections::HashSet;
+use std::f32::consts::{PI, TAU};
+
+use macroquad::models::{Mesh, Vertex, draw_mesh};
+use macroquad::prelude::*;
+
+use crate::game::{Game, Kind, Phase, UnitId, stats};
+use crate::hex::Hex;
+use crate::hud::{Aim, HudHit, HudLayout};
+use crate::view::{HEX_R, Pick, View, unit_sphere, world_of};
+
+const TILE_DEPTH: f32 = 0.25;
+const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
+const HINT_Y: f32 = INLAY_LIFT + 0.012; // every flat overlay sits at or above this
+
+const FLOOR: Color = Color::new(0.20, 0.21, 0.25, 1.0);
+const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
+const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
+const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
+const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
+const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
+const SHADOW: Color = Color::new(0.0, 0.0, 0.0, 0.35);
+const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
+pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
+
+pub fn kind_color(kind: Kind) -> Color {
+    match kind {
+        Kind::Explorer => EXPLORER,
+        Kind::Drone => DRONE,
+    }
+}
+
+/// A unit sphere with world-fixed Lambert light baked into vertex colours (macroquad has no
+/// lighting, so a flat `draw_sphere` would read as a disc). Built once, drawn per unit.
+pub struct SphereMesh {
+    /// Unit-sphere position and light intensity per vertex.
+    verts: Vec<(Vec3, f32)>,
+    indices: Vec<u16>,
+}
+
+impl SphereMesh {
+    pub fn new(rings: u16, slices: u16) -> SphereMesh {
+        let light = vec3(-0.4, 0.8, 0.45).normalize();
+        let mut verts = Vec::new();
+        for i in 0..=rings {
+            let lat = PI * i as f32 / rings as f32 - PI / 2.0;
+            for j in 0..slices {
+                let lon = TAU * j as f32 / slices as f32;
+                let n = vec3(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
+                verts.push((n, 0.40 + 0.60 * n.dot(light).max(0.0)));
+            }
+        }
+        let mut indices = Vec::new();
+        for i in 0..rings {
+            for j in 0..slices {
+                let a = i * slices + j;
+                let b = i * slices + (j + 1) % slices;
+                let (c, d) = (a + slices, b + slices);
+                indices.extend([a, b, d, a, d, c]);
+            }
+        }
+        SphereMesh { verts, indices }
+    }
+
+    pub fn draw(&self, centre: Vec3, radius: f32, tint: Color) {
+        let vertices = self
+            .verts
+            .iter()
+            .map(|&(n, l)| {
+                let c = Color::new(tint.r * l, tint.g * l, tint.b * l, 1.0);
+                Vertex::new2(centre + n * radius, Vec2::ZERO, c)
+            })
+            .collect();
+        draw_mesh(&Mesh { vertices, indices: self.indices.clone(), texture: None });
+    }
+}
+
+/// Flat annulus on the y = `y` plane: a hex ring (`sides == 6`, corners as `hex_corner`) or a
+/// round one. Triangles, so it has real thickness (GL lines are 1px).
+fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: Color) {
+    let at = |k: usize, r: f32| {
+        let a = k as f32 * TAU / sides as f32;
+        centre + vec3(a.sin() * r, y - centre.y, a.cos() * r)
+    };
+    let mut vertices = Vec::new();
+    let mut indices: Vec<u16> = Vec::new();
+    for k in 0..sides {
+        vertices.push(Vertex::new2(at(k, r_out), Vec2::ZERO, color));
+        vertices.push(Vertex::new2(at(k, r_in), Vec2::ZERO, color));
+        let (o0, i0) = (2 * k as u16, 2 * k as u16 + 1);
+        let (o1, i1) = ((2 * ((k + 1) % sides)) as u16, (2 * ((k + 1) % sides)) as u16 + 1);
+        indices.extend([o0, i0, i1, o0, i1, o1]);
+    }
+    draw_mesh(&Mesh { vertices, indices, texture: None });
+}
+
+fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
+    draw_cylinder_ex(
+        vec3(centre.x, y, centre.z),
+        r,
+        r,
+        0.004,
+        None,
+        color,
+        DrawCylinderParams { sides: 20, ..Default::default() },
+    );
+}
+
+/// Pass 1, under `set_camera(view)`. Opaque first (tiles, spheres), translucent last
+/// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
+pub fn draw_world(
+    game: &Game,
+    spheres: &SphereMesh,
+    moves: &HashSet<Hex>,
+    attacks: &[UnitId],
+    hover: Option<Pick>,
+) {
+    let hex = DrawCylinderParams { sides: 6, ..Default::default() };
+    for &h in &game.board.floor {
+        let c = world_of(h);
+        draw_cylinder_ex(c - vec3(0.0, TILE_DEPTH, 0.0), 0.97 * HEX_R, 0.97 * HEX_R, TILE_DEPTH, None, FLOOR_EDGE, hex.clone());
+        draw_cylinder_ex(c, 0.90 * HEX_R, 0.90 * HEX_R, INLAY_LIFT, None, FLOOR, hex.clone());
+    }
+    for u in &game.units {
+        let (c, r) = unit_sphere(u.pos);
+        spheres.draw(c, r, kind_color(u.kind));
+    }
+
+    // Translucent pass.
+    for &h in moves {
+        draw_cylinder_ex(world_of(h) + vec3(0.0, INLAY_LIFT, 0.0), 0.78 * HEX_R, 0.78 * HEX_R, 0.01, None, MOVE_HINT, hex.clone());
+    }
+    let active = game.active_unit();
+    for u in &game.units {
+        let g = world_of(u.pos);
+        flat_disc(g, 0.5 * HEX_R, HINT_Y, SHADOW);
+        if attacks.contains(&u.id) {
+            flat_ring(g, 0.80 * HEX_R, 0.93 * HEX_R, 6, HINT_Y + 0.005, ATTACK_HINT);
+        }
+        if active == Some(u.id) {
+            flat_ring(g, 0.64 * HEX_R, 0.72 * HEX_R, 24, HINT_Y + 0.005, WHITE);
+        }
+    }
+    let hovered = match hover {
+        Some(Pick::Hex(h)) => Some(h),
+        Some(Pick::Unit(id)) => game.unit(id).map(|u| u.pos),
+        None => None,
+    };
+    if let Some(h) = hovered {
+        flat_ring(world_of(h), 0.93 * HEX_R, 0.99 * HEX_R, 6, HINT_Y + 0.01, Color::new(1.0, 1.0, 1.0, 0.6));
+    }
+}
+
+/// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
+/// far to near so closer units paint over farther ones.
+pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
+    let s = hud.scale;
+    let mut plates: Vec<_> = game
+        .units
+        .iter()
+        .filter_map(|u| {
+            let (c, r) = unit_sphere(u.pos);
+            let top = view.project(c + vec3(0.0, r, 0.0))?;
+            Some((view.eye.distance(c), top, u))
+        })
+        .collect();
+    plates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, top, u) in plates {
+        let label = short_label(u.kind, u.id);
+        let size = (18.0 * s).round() as u16;
+        let dims = measure_text(&label, None, size, 1.0);
+        let max = stats(u.kind).max_hp;
+        let pip_w = 7.0 * s;
+        let w = dims.width.max(max as f32 * pip_w) + 8.0 * s;
+        let h = dims.height + 5.0 * s + 8.0 * s;
+        let (x, y) = (top.x - w / 2.0, top.y - h - 4.0 * s);
+        draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
+        draw_text(&label, top.x - dims.width / 2.0, y + 4.0 * s + dims.height, size as f32, WHITE);
+        let start = top.x - max as f32 * pip_w / 2.0;
+        for i in 0..max {
+            let color = if i < u.hp { GREEN } else { Color::new(0.3, 0.1, 0.1, 1.0) };
+            draw_rectangle(start + i as f32 * pip_w, y + h - 7.0 * s, pip_w - 2.0 * s, 5.0 * s, color);
+        }
+    }
+}
+
+fn short_label(kind: Kind, id: UnitId) -> String {
+    match kind {
+        Kind::Explorer => format!("E{id}"),
+        Kind::Drone => format!("D{id}"),
+    }
+}
+
+/// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
+pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim) {
+    draw_initiative(game, hud);
+    draw_side_panel(game, hud);
+    draw_controls(game, hud, aim);
+    if matches!(game.phase, Phase::Victory | Phase::Defeat) {
+        draw_banner(game, hud);
+    }
+}
+
+fn draw_initiative(game: &Game, hud: &HudLayout) {
+    let s = hud.scale;
+    let bar = hud.top_bar;
+    // Opaque because the board renders full-window and the bar swallows clicks.
+    draw_rectangle(bar.x, bar.y, bar.w, bar.h, PANEL);
+    draw_text(format!("Round {}", game.round.number), 20.0 * s, 42.0 * s, 26.0 * s, WHITE);
+    let mut x = 130.0 * s;
+    for (i, &id) in game.round.order.iter().enumerate() {
+        let Some(u) = game.unit(id) else { continue };
+        let rect = Rect::new(x, 15.0 * s, 52.0 * s, 44.0 * s);
+        let mut color = kind_color(u.kind);
+        if i < game.round.index {
+            color.a = 0.35;
+        }
+        draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
+        if game.active_unit() == Some(id) {
+            draw_rectangle_lines(rect.x - 3.0 * s, rect.y - 3.0 * s, rect.w + 6.0 * s, rect.h + 6.0 * s, 4.0 * s, WHITE);
+        }
+        draw_text(short_label(u.kind, id), rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
+        x += 62.0 * s;
+    }
+}
+
+fn draw_side_panel(game: &Game, hud: &HudLayout) {
+    let s = hud.scale;
+    let p = hud.side_panel;
+    let x = p.x + 14.0 * s;
+    draw_rectangle(p.x, p.y, p.w, p.h, PANEL);
+    draw_text("Log", x, p.y + 28.0 * s, 24.0 * s, WHITE);
+    for (i, line) in game.log.iter().rev().take(6).rev().enumerate() {
+        draw_text(line, x, p.y + (60.0 + i as f32 * 24.0) * s, 18.0 * s, LIGHTGRAY);
+    }
+    let status = match &game.phase {
+        Phase::ExplorerActivation { unit, .. } => format!("{}'s activation", game.unit(*unit).unwrap().label()),
+        Phase::EnemyActivation { unit, .. } => format!("{} is acting...", game.unit(*unit).unwrap().label()),
+        Phase::Victory => "VICTORY! Press R to play again".into(),
+        Phase::Defeat => "DEFEAT. Press R to try again".into(),
+    };
+    draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
+    let rules = [
+        "Move: any die, up to 3 hexes",
+        "Attack: die 3+ vs adjacent drone",
+        "  1 damage, 2 on a 6",
+        "Drones: move 2, hit on 4+",
+    ];
+    for (i, line) in rules.iter().enumerate() {
+        draw_text(line, x, p.y + (290.0 + i as f32 * 22.0) * s, 18.0 * s, GRAY);
+    }
+}
+
+fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
+    let s = hud.scale;
+    if let Phase::ExplorerActivation { dice, selected_die, .. } = &game.phase {
+        for (i, d) in dice.iter().enumerate() {
+            draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
+        }
+        let b = hud.end_button;
+        let fill = if aim == Aim::Hud(HudHit::EndButton) {
+            Color::new(0.45, 0.30, 0.20, 1.0)
+        } else {
+            Color::new(0.35, 0.22, 0.15, 1.0)
+        };
+        draw_rectangle(b.x, b.y, b.w, b.h, fill);
+        draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0 * s, ORANGE);
+        draw_text("End Activation", b.x + 18.0 * s, b.y + 29.0 * s, 26.0 * s, WHITE);
+    }
+    let help = [
+        "Click a die (or 1-4), then a green hex to move or a gold-outlined drone to attack. Space ends the activation.",
+        "Camera: right-drag orbit, middle-drag pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
+    ];
+    for (line, at) in help.iter().zip(hud.help) {
+        draw_text(line, at.x, at.y, 18.0 * s, GRAY);
+    }
+}
+
+fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {
+    let (face, pip) = if spent { (GRAY, DARKGRAY) } else { (WHITE, BLACK) };
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, face);
+    if selected {
+        draw_rectangle_lines(rect.x - 3.0 * s, rect.y - 3.0 * s, rect.w + 6.0 * s, rect.h + 6.0 * s, 4.0 * s, ATTACK_HINT);
+    }
+    let c = rect.center();
+    let o = rect.w * 0.27;
+    let pips: &[(f32, f32)] = match value {
+        1 => &[(0.0, 0.0)],
+        2 => &[(-1.0, -1.0), (1.0, 1.0)],
+        3 => &[(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)],
+        4 => &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)],
+        5 => &[(-1.0, -1.0), (1.0, -1.0), (0.0, 0.0), (-1.0, 1.0), (1.0, 1.0)],
+        _ => &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0)],
+    };
+    for (dx, dy) in pips {
+        draw_circle(c.x + dx * o, c.y + dy * o, rect.w * 0.08, pip);
+    }
+}
+
+/// The outcome over the stage centre; the panel status line alone is easy to miss in 3D.
+fn draw_banner(game: &Game, hud: &HudLayout) {
+    let s = hud.scale;
+    let (title, color) = if game.phase == Phase::Victory { ("VICTORY", GREEN) } else { ("DEFEAT", RED) };
+    let centre = hud.canvas().stage.center();
+    let lines = [(title, (64.0 * s) as u16, color), ("Press R to play again", (24.0 * s) as u16, WHITE)];
+    let w = lines.iter().map(|(t, size, _)| measure_text(t, None, *size, 1.0).width).fold(0.0, f32::max) + 48.0 * s;
+    draw_rectangle(centre.x - w / 2.0, centre.y - 70.0 * s, w, 120.0 * s, Color::new(0.0, 0.0, 0.0, 0.7));
+    for ((text, size, color), y) in lines.into_iter().zip([0.0, 36.0 * s]) {
+        let d = measure_text(text, None, size, 1.0);
+        draw_text(text, centre.x - d.width / 2.0, centre.y + y, size as f32, color);
+    }
+}

@@ -126,16 +126,6 @@ impl Default for OrbitCamera {
 }
 
 impl OrbitCamera {
-    pub fn yaw(&self) -> f32 {
-        self.yaw
-    }
-    pub fn pitch(&self) -> f32 {
-        self.pitch
-    }
-    pub fn zoom(&self) -> f32 {
-        self.zoom
-    }
-
     pub fn apply(&mut self, input: &CameraInput, dt: f32, f: &Framing, c: Canvas) {
         // Grab semantics: dragging right swings the camera left so the board follows the hand;
         // dragging down raises the camera.
@@ -472,7 +462,7 @@ mod tests {
                 close.apply(&CameraInput { cursor: c.stage.center(), wheel: 1.0, ..Default::default() }, 0.016, &f, c);
             }
             let ratio = tile_px(close) / tile_px(framed);
-            assert!(ratio > 3.5, "{w}x{h}: only {ratio:.2}x (framed zoom {:.2})", framed.zoom());
+            assert!(ratio > 3.5, "{w}x{h}: only {ratio:.2}x (framed zoom {:.2})", framed.zoom);
         }
     }
 
@@ -578,22 +568,22 @@ mod tests {
         assert_eq!(cam, before, "no input is a no-op");
 
         apply(&mut cam, CameraInput { orbit_drag_px: vec2(100.0, 0.0), ..Default::default() });
-        assert!(cam.yaw() > std::f32::consts::PI, "drag right wraps to a negative yaw delta");
+        assert!(cam.yaw > std::f32::consts::PI, "drag right wraps to a negative yaw delta");
         apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, 100.0), ..Default::default() });
-        assert!(cam.pitch() > before.pitch());
+        assert!(cam.pitch > before.pitch);
         apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, 1e6), ..Default::default() });
-        assert_eq!(cam.pitch(), PITCH_RANGE.1);
+        assert_eq!(cam.pitch, PITCH_RANGE.1);
         apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, -1e6), ..Default::default() });
-        assert_eq!(cam.pitch(), PITCH_RANGE.0);
+        assert_eq!(cam.pitch, PITCH_RANGE.0);
 
         for _ in 0..100 {
             apply(&mut cam, CameraInput { wheel: 1.0, ..Default::default() });
         }
-        assert_eq!(cam.zoom(), ZOOM_RANGE.1);
+        assert_eq!(cam.zoom, ZOOM_RANGE.1);
         for _ in 0..100 {
             apply(&mut cam, CameraInput { wheel: -1.0, ..Default::default() });
         }
-        assert_eq!(cam.zoom(), ZOOM_RANGE.0);
+        assert_eq!(cam.zoom, ZOOM_RANGE.0);
     }
 
     #[test]
@@ -612,8 +602,8 @@ mod tests {
                     ..Default::default()
                 };
                 cam.apply(&wild, 10.0, &f, c);
-                assert!((ZOOM_RANGE.0..=ZOOM_RANGE.1).contains(&cam.zoom()), "{cam:?}");
-                assert!((PITCH_RANGE.0..=PITCH_RANGE.1).contains(&cam.pitch()), "{cam:?}");
+                assert!((ZOOM_RANGE.0..=ZOOM_RANGE.1).contains(&cam.zoom), "{cam:?}");
+                assert!((PITCH_RANGE.0..=PITCH_RANGE.1).contains(&cam.pitch), "{cam:?}");
                 assert!(cam.pan.abs().cmple(f.half_extents).all(), "{cam:?} vs {:?}", f.half_extents);
             }
         }
@@ -643,7 +633,7 @@ mod tests {
                         let mut cam = start;
                         let before = cam.view(&f, c).floor_point(cursor).unwrap();
                         cam.apply(&CameraInput { cursor, wheel, ..Default::default() }, 0.016, &f, c);
-                        assert_ne!(cam.zoom(), start.zoom());
+                        assert_ne!(cam.zoom, start.zoom);
                         let after = cam.view(&f, c).floor_point(cursor).unwrap();
                         assert!(before.distance(after) < 1e-3, "{w}x{h} {cursor:?} {before} -> {after}");
                     }
