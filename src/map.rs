@@ -22,73 +22,80 @@ const CATALOGUE: &[Piece] = &[
     ]},
     Piece { name: "Gantry", art: &[
         r".   .   .",
-        r"",
+        r" / \ / \ /",
         r"  .   .   .",
     ]},
     Piece { name: "Causeway", art: &[
         r".   .   .   .",
-        r"",
+        r"     / \ /",
         r"  .   .   .   .",
     ]},
     Piece { name: "Rampart", art: &[
         r"#   #   #",
         r"",
-        r"  .   .   .",
+        r"  . | . | .",
         r"",
         r"    .   .",
     ]},
     Piece { name: "Doorway", art: &[
         r"    .   .   .",
-        r"",
+        r"     / \ / \",
         r"  #   .   .   #",
     ]},
     Piece { name: "Stair", art: &[
-        r".   .",
+        r". | .",
         r"",
-        r"  .   .   .",
+        r"  . | .   .",
         r"",
-        r"    .   .   #",
+        r"    . | .   #",
     ]},
     Piece { name: "Wedge", art: &[
         r".   .   .",
         r"",
         r"  .   .",
-        r"",
+        r"   / \",
         r"    .",
     ]},
     Piece { name: "Bastion", art: &[
         r"    #   .",
         r"",
-        r"  .   .   .",
-        r"",
+        r"  . | .   .",
+        r"     \ /",
         r"    .   .   #",
     ]},
     Piece { name: "Bulwark", art: &[
         r".   .   .   #",
-        r"",
+        r" / \ / \",
         r"  .   .   #",
     ]},
     Piece { name: "Cloister", art: &[
         r"    .   .",
-        r"",
-        r"  .   .   .",
+        r"     / \",
+        r"  . | . | .",
         r"",
         r"    #   #",
     ]},
     Piece { name: "Spur", art: &[
         r"#",
         r"",
-        r"  .   .",
-        r"",
-        r"    .   .",
-        r"",
-        r"      .   .",
+        r"  . | .",
+        r"     \",
+        r"    . | .",
+        r"       \",
+        r"      . | .",
     ]},
     Piece { name: "Gatehouse", art: &[
         r"    .   .",
-        r"",
-        r"  #   .   .   #",
-        r"",
+        r"       \",
+        r"  #   . | .   #",
+        r"       /",
+        r"    .   .",
+    ]},
+    Piece { name: "Redoubt", art: &[
+        r"    .   .",
+        r"     / \",
+        r"  . | . | .",
+        r"     \ /",
         r"    .   .",
     ]},
 ];
@@ -379,8 +386,14 @@ mod tests {
             }
             assert_eq!(matching_pieces(&shape), vec![p.name], "{} is congruent to another piece", p.name);
         }
-        let total: usize = CATALOGUE.iter().map(|p| p.shape().cells.len()).sum();
-        let largest = CATALOGUE.iter().map(|p| p.shape().cells.len()).max().unwrap();
+        let shapes: Vec<Shape> = CATALOGUE.iter().map(|p| p.shape()).collect();
+        assert!(shapes.iter().filter(|s| !s.cover.is_empty()).count() * 3 >= CATALOGUE.len() * 2, "most pieces carry cover");
+        assert!(
+            shapes.iter().any(|s| s.open().any(|h| h.neighbors().iter().all(|&n| s.cover.contains(&Edge::between(h, n))))),
+            "some hex is covered on all six sides"
+        );
+        let total: usize = shapes.iter().map(|s| s.cells.len()).sum();
+        let largest = shapes.iter().map(|s| s.cells.len()).max().unwrap();
         assert!(total > TARGET_HEXES + largest, "the box holds only {total} hexes");
     }
 
@@ -408,9 +421,7 @@ mod tests {
                 by_piece.entry(c.piece).or_insert(Shape { cells: vec![], cover: vec![] }).cells.push((h, c.terrain));
             }
             for e in board.cover_edges() {
-                let [a, b] = e.hexes().map(|h| piece_of[&h]);
-                assert_eq!(a, b, "cover {e:?} spans a seam");
-                by_piece.get_mut(&a).unwrap().cover.push(e);
+                by_piece.get_mut(&piece_of[&e.hexes()[0]]).unwrap().cover.push(e);
             }
             let mut used = HashSet::new();
             for shape in by_piece.values() {
@@ -418,6 +429,21 @@ mod tests {
                 assert!(used.insert(name), "{name} used twice");
             }
         }
+    }
+
+    #[test]
+    fn generated_maps_carry_cover_between_open_hexes_of_one_piece() {
+        let mut with_cover = 0;
+        for board in BOARDS.iter() {
+            let cells: BTreeMap<Hex, Cell> = board.cells().collect();
+            for e in board.cover_edges() {
+                let [a, b] = e.hexes().map(|h| cells[&h]);
+                assert!(a.terrain == Terrain::Open && b.terrain == Terrain::Open, "cover {e:?} faces a blocked hex");
+                assert_eq!(a.piece, b.piece, "cover {e:?} spans a seam");
+            }
+            with_cover += usize::from(board.cover_edges().next().is_some());
+        }
+        assert!(with_cover > BOARDS.len() * 9 / 10, "only {with_cover} of {} boards carry cover", BOARDS.len());
     }
 
     #[test]
