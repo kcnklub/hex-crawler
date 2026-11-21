@@ -531,7 +531,7 @@ mod tests {
         game.board = Board::new(game.board.cells().map(|(h, c)| {
             let terrain = if h == blocked { Terrain::Blocked } else { c.terrain };
             (h, Cell { terrain, ..c })
-        }));
+        }), []);
         let f = Framing::of(&game.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
         assert_eq!(view.pick(view.project(world_of(blocked)).unwrap(), &game), None);

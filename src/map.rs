@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::hex::{Board, Cell, Hex, Terrain};
+use crate::hex::{Board, Cell, Edge, Hex, Terrain};
 use crate::rng::Rng;
 
 const TARGET_HEXES: usize = 64;
@@ -93,40 +93,104 @@ const CATALOGUE: &[Piece] = &[
     ]},
 ];
 
+/// One piece's hexes and cover in some frame. Both vectors stay sorted, so shapes with the same
+/// layout compare equal: placement dedup, congruence, replay and variety all see cover.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Shape {
+    cells: Vec<(Hex, Terrain)>,
+    /// Both hexes of every edge are Open cells of this shape, so cover never sits on a seam.
+    cover: Vec<Edge>,
+}
+
+const ORIGIN: Hex = Hex::new(0, 0);
+
+impl Shape {
+    /// Rotate `turns` sixths about the origin, then translate by `shift`.
+    fn moved(&self, turns: u8, shift: Hex) -> Shape {
+        let f = |h: Hex| h.rotate(turns) + shift;
+        let mut cells: Vec<(Hex, Terrain)> = self.cells.iter().map(|&(h, t)| (f(h), t)).collect();
+        let mut cover: Vec<Edge> = self
+            .cover
+            .iter()
+            .map(|e| {
+                let [a, b] = e.hexes();
+                Edge::between(f(a), f(b))
+            })
+            .collect();
+        cells.sort();
+        cover.sort();
+        Shape { cells, cover }
+    }
+
+    fn open(&self) -> impl Iterator<Item = Hex> + '_ {
+        self.cells.iter().filter(|&&(_, t)| t == Terrain::Open).map(|&(h, _)| h)
+    }
+}
+
 impl Piece {
-    /// Line `l`, column `x` is the doubled axial point `((x - l) / 2, l)`: twice a hex centre
-    /// when both coordinates are even. A hex step is 4 columns by 2 lines, about square in a
-    /// terminal, so the art is a faithful picture. Panics, naming the piece, on a glyph
-    /// anywhere else.
-    fn cells(&self) -> Vec<(Hex, Terrain)> {
-        let mut out = Vec::new();
+    /// Line `l`, column `x` is the doubled axial point `(sq, sr) = ((x - l) / 2, l)`: twice a
+    /// hex centre, or the sum of the two hexes either side of a border. A hex step is 4 columns
+    /// by 2 lines, about square in a terminal, so the art is a faithful picture. The parity of
+    /// `(sq, sr)` says what sits there, and the glyph must match it:
+    ///
+    ///   (even, even)  hex            `.` Open, `#` Blocked
+    ///   (odd,  even)  E/W border     `|`
+    ///   (odd,  odd)   NE/SW border   `\`
+    ///   (even, odd)   NW/SE border   `/`
+    ///
+    /// A cover glyph is the barricade seen from above, so a `/` where a `\` belongs panics
+    /// instead of naming a border the picture does not show. Cover must stand between two Open
+    /// hexes of the piece. Panics, naming the piece, on any violation.
+    fn shape(&self) -> Shape {
+        let name = self.name;
+        let (mut cells, mut cover) = (BTreeMap::new(), Vec::new());
         for (l, line) in self.art.iter().enumerate() {
             for (x, ch) in line.chars().enumerate() {
                 if ch == ' ' {
                     continue;
                 }
                 let (x, l) = (x as i32, l as i32);
-                assert!((x - l).rem_euclid(2) == 0, "{}: line {l} column {x} is between sites", self.name);
+                assert!((x - l).rem_euclid(2) == 0, "{name}: line {l} column {x} is between sites");
                 let (sq, sr) = ((x - l) / 2, l);
-                let terrain = match (sq.rem_euclid(2), sr.rem_euclid(2), ch) {
-                    (0, 0, '.') => Terrain::Open,
-                    (0, 0, '#') => Terrain::Blocked,
-                    _ => panic!("{}: {ch:?} at line {l} column {x} is not a hex", self.name),
-                };
-                out.push((Hex::new(sq / 2, sr / 2), terrain));
+                let pair = |a: Hex, step: Hex| Edge::between(a, a + step);
+                match (sq.rem_euclid(2), sr.rem_euclid(2), ch) {
+                    (0, 0, '.') => {
+                        cells.insert(Hex::new(sq / 2, sr / 2), Terrain::Open);
+                    }
+                    (0, 0, '#') => {
+                        cells.insert(Hex::new(sq / 2, sr / 2), Terrain::Blocked);
+                    }
+                    (1, 0, '|') => cover.push(pair(Hex::new((sq - 1) / 2, sr / 2), Hex::new(1, 0))),
+                    (1, 1, '\\') => cover.push(pair(Hex::new((sq - 1) / 2, (sr + 1) / 2), Hex::new(1, -1))),
+                    (0, 1, '/') => cover.push(pair(Hex::new(sq / 2, (sr - 1) / 2), Hex::new(0, 1))),
+                    (pq, pr, _) => {
+                        let site = ["hex", "NW/SE border", "E/W border", "NE/SW border"][(2 * pq + pr) as usize];
+                        panic!("{name}: {ch:?} at line {l} column {x} does not fit a {site}")
+                    }
+                }
             }
         }
-        out
+        for e in &cover {
+            for h in e.hexes() {
+                assert!(cells.get(&h) == Some(&Terrain::Open), "{name}: cover {e:?} faces {h:?}, not an open hex of the piece");
+            }
+        }
+        cover.sort();
+        Shape { cells: cells.into_iter().collect(), cover }
     }
 }
 
 pub fn generate(rng: &mut impl Rng) -> Board {
-    Board::new(assemble(rng).into_iter().enumerate().flat_map(|(i, cells)| {
-        cells.into_iter().map(move |(h, terrain)| (h, Cell { terrain, piece: i as u8 }))
-    }))
+    let placed = assemble(rng);
+    let cells = placed
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| s.cells.iter().map(move |&(h, terrain)| (h, Cell { terrain, piece: i as u8 })));
+    let cover = placed.iter().flat_map(|s| s.cover.iter().copied());
+    Board::new(cells, cover)
 }
 
-fn assemble(rng: &mut impl Rng) -> Vec<Vec<(Hex, Terrain)>> {
+fn assemble(rng: &mut impl Rng) -> Vec<Shape> {
     let mut order: Vec<usize> = (0..CATALOGUE.len()).collect();
     rng.shuffle(&mut order);
     let mut map: BTreeMap<Hex, Terrain> = BTreeMap::new();
@@ -135,22 +199,21 @@ fn assemble(rng: &mut impl Rng) -> Vec<Vec<(Hex, Terrain)>> {
         if map.len() >= TARGET_HEXES {
             break;
         }
-        let cells = CATALOGUE[i].cells();
+        let shape = CATALOGUE[i].shape();
         let spot = if map.is_empty() {
-            let turns = rng.below(6) as u8;
-            Some(cells.iter().map(|&(h, t)| (h.rotate(turns), t)).collect())
+            Some(shape.moved(rng.below(6) as u8, ORIGIN))
         } else {
-            rng.choose(&placements(&cells, &map)).cloned()
+            rng.choose(&placements(&shape, &map)).cloned()
         };
         if let Some(spot) = spot {
-            map.extend(spot.iter().copied());
+            map.extend(spot.cells.iter().copied());
             placed.push(spot);
         }
     }
     placed
 }
 
-fn placements(piece: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> Vec<Vec<(Hex, Terrain)>> {
+fn placements(piece: &Shape, map: &BTreeMap<Hex, Terrain>) -> Vec<Shape> {
     let frontier: BTreeSet<Hex> = map
         .iter()
         .filter(|&(_, &t)| t == Terrain::Open)
@@ -159,19 +222,14 @@ fn placements(piece: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> Vec<Vec
         .collect();
     let mut out = BTreeSet::new();
     for turns in 0..6 {
-        let rotated: Vec<(Hex, Terrain)> = piece.iter().map(|&(h, t)| (h.rotate(turns), t)).collect();
-        let shifts: BTreeSet<Hex> = rotated
-            .iter()
-            .filter(|&&(_, t)| t == Terrain::Open)
-            .flat_map(|&(anchor, _)| frontier.iter().map(move |&f| f - anchor))
-            .collect();
+        let rotated = piece.moved(turns, ORIGIN);
+        let shifts: BTreeSet<Hex> = rotated.open().flat_map(|anchor| frontier.iter().map(move |&f| f - anchor)).collect();
         for shift in shifts {
-            if rotated.iter().any(|&(h, _)| map.contains_key(&(h + shift))) {
+            if rotated.cells.iter().any(|&(h, _)| map.contains_key(&(h + shift))) {
                 continue;
             }
-            let mut cand: Vec<(Hex, Terrain)> = rotated.iter().map(|&(h, t)| (h + shift, t)).collect();
+            let cand = rotated.moved(0, shift);
             if seam_width(&cand, map) >= MIN_SEAM {
-                cand.sort();
                 out.insert(cand);
             }
         }
@@ -179,9 +237,9 @@ fn placements(piece: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> Vec<Vec
     out.into_iter().collect()
 }
 
-fn seam_width(cand: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> usize {
+fn seam_width(cand: &Shape, map: &BTreeMap<Hex, Terrain>) -> usize {
     let (mut map_side, mut piece_side) = (BTreeSet::new(), BTreeSet::new());
-    for &(h, _) in cand.iter().filter(|&&(_, t)| t == Terrain::Open) {
+    for h in cand.open() {
         for n in h.neighbors() {
             if map.get(&n) == Some(&Terrain::Open) {
                 map_side.insert(n);
@@ -227,19 +285,81 @@ mod tests {
         cells.into_iter().filter(|(_, t)| *t == Terrain::Open).map(|&(h, _)| h).collect()
     }
 
-    fn normalised(mut cells: Vec<(Hex, Terrain)>) -> Vec<(Hex, Terrain)> {
-        cells.sort();
-        let base = cells[0].0;
-        cells.iter().map(|&(h, t)| (h - base, t)).collect()
+    fn normalised(s: &Shape) -> Shape {
+        let base = s.cells.iter().map(|&(h, _)| h).min().unwrap();
+        s.moved(0, ORIGIN - base)
     }
 
-    fn matching_pieces(cells: &[(Hex, Terrain)]) -> Vec<&'static str> {
-        let want = normalised(cells.to_vec());
+    fn matching_pieces(s: &Shape) -> Vec<&'static str> {
+        let want = normalised(s);
         CATALOGUE
             .iter()
-            .filter(|p| (0..6).any(|t| normalised(p.cells().iter().map(|&(h, k)| (h.rotate(t), k)).collect()) == want))
+            .filter(|p| (0..6).any(|t| normalised(&p.shape().moved(t, ORIGIN)) == want))
             .map(|p| p.name)
             .collect()
+    }
+
+    fn art(art: &'static [&'static str]) -> Shape {
+        Piece { name: "test", art }.shape()
+    }
+
+    const RING: &[&str] = &[
+        r"    .   .",
+        r"     / \",
+        r"  . | . | .",
+        r"     \ /",
+        r"    .   .",
+    ];
+
+    #[test]
+    fn each_cover_glyph_names_the_border_it_pictures() {
+        let h = Hex::new;
+        assert_eq!(art(&[r". | ."]).cover, [Edge::between(h(0, 0), h(1, 0))]);
+        assert_eq!(art(&[r"    .", r"   \", r"  ."]).cover, [Edge::between(h(0, 1), h(1, 0))]);
+        assert_eq!(art(&[r".", r" /", r"  ."]).cover, [Edge::between(h(0, 0), h(0, 1))]);
+    }
+
+    #[test]
+    fn a_ringed_hex_has_cover_on_all_six_sides() {
+        let ring = art(RING);
+        let centre = Hex::new(1, 1);
+        let mut want: Vec<Edge> = centre.neighbors().map(|n| Edge::between(centre, n)).into();
+        want.sort();
+        assert_eq!(ring.cover, want);
+        assert_eq!(ring.cells.len(), 7);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not fit a NW/SE border")]
+    fn a_glyph_on_the_wrong_border_panics() {
+        art(&[r".", r" \", r"  ."]);
+    }
+
+    #[test]
+    #[should_panic(expected = "not an open hex of the piece")]
+    fn cover_beside_a_blocked_hex_panics() {
+        art(&[r"    .   .   .", r"", r"  # | .   .   #"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "not an open hex of the piece")]
+    fn cover_facing_outside_the_piece_panics() {
+        art(&[r". |"]);
+    }
+
+    #[test]
+    fn moving_a_shape_keeps_its_cover_between_its_own_open_hexes() {
+        for s in CATALOGUE.iter().map(|p| p.shape()).chain([art(RING)]) {
+            for t in 0..6 {
+                for shift in [ORIGIN, Hex::new(3, -2), Hex::new(-5, 7)] {
+                    let m = s.moved(t, shift);
+                    let open: BTreeSet<Hex> = m.open().collect();
+                    assert!(m.cover.iter().all(|e| e.hexes().iter().all(|h| open.contains(h))), "{m:?}");
+                    assert_eq!(m.cover.len(), s.cover.len());
+                    assert_eq!(normalised(&m.moved(6 - t, ORIGIN)), normalised(&s));
+                }
+            }
+        }
     }
 
     #[test]
@@ -247,8 +367,9 @@ mod tests {
         let mut names = HashSet::new();
         for p in CATALOGUE {
             assert!(names.insert(p.name), "{} appears twice", p.name);
-            let cells = p.cells();
-            let open = open_hexes(&cells);
+            let shape = p.shape();
+            let open: BTreeSet<Hex> = shape.open().collect();
+            let cells = &shape.cells;
             assert!((5..=8).contains(&cells.len()), "{}: {} hexes", p.name, cells.len());
             assert!(open.len() >= 4, "{}: {} open", p.name, open.len());
             for &h in &open {
@@ -256,10 +377,10 @@ mod tests {
                 rest.remove(&h);
                 assert!(connected(&rest), "{}: removing {h:?} splits its floor", p.name);
             }
-            assert_eq!(matching_pieces(&cells), vec![p.name], "{} is congruent to another piece", p.name);
+            assert_eq!(matching_pieces(&shape), vec![p.name], "{} is congruent to another piece", p.name);
         }
-        let total: usize = CATALOGUE.iter().map(|p| p.cells().len()).sum();
-        let largest = CATALOGUE.iter().map(|p| p.cells().len()).max().unwrap();
+        let total: usize = CATALOGUE.iter().map(|p| p.shape().cells.len()).sum();
+        let largest = CATALOGUE.iter().map(|p| p.shape().cells.len()).max().unwrap();
         assert!(total > TARGET_HEXES + largest, "the box holds only {total} hexes");
     }
 
@@ -281,13 +402,19 @@ mod tests {
     #[test]
     fn pieces_are_used_at_most_once_and_never_overlap() {
         for board in BOARDS.iter() {
-            let mut by_piece: BTreeMap<u8, Vec<(Hex, Terrain)>> = BTreeMap::new();
+            let piece_of: BTreeMap<Hex, u8> = board.cells().map(|(h, c)| (h, c.piece)).collect();
+            let mut by_piece: BTreeMap<u8, Shape> = BTreeMap::new();
             for (h, c) in board.cells() {
-                by_piece.entry(c.piece).or_default().push((h, c.terrain));
+                by_piece.entry(c.piece).or_insert(Shape { cells: vec![], cover: vec![] }).cells.push((h, c.terrain));
+            }
+            for e in board.cover_edges() {
+                let [a, b] = e.hexes().map(|h| piece_of[&h]);
+                assert_eq!(a, b, "cover {e:?} spans a seam");
+                by_piece.get_mut(&a).unwrap().cover.push(e);
             }
             let mut used = HashSet::new();
-            for cells in by_piece.values() {
-                let [name] = matching_pieces(cells)[..] else { panic!("{cells:?} is no whole piece") };
+            for shape in by_piece.values() {
+                let [name] = matching_pieces(shape)[..] else { panic!("{shape:?} is no whole piece") };
                 assert!(used.insert(name), "{name} used twice");
             }
         }
@@ -297,12 +424,15 @@ mod tests {
     fn same_seed_same_board() {
         let again = generate(&mut Lcg(42));
         assert_eq!(BOARDS[42].cells().collect::<Vec<_>>(), again.cells().collect::<Vec<_>>());
+        assert_eq!(BOARDS[42].cover_edges().collect::<Vec<_>>(), again.cover_edges().collect::<Vec<_>>());
     }
 
     #[test]
     fn distinct_seeds_give_many_distinct_boards() {
-        let layouts: BTreeSet<Vec<(Hex, Terrain)>> =
-            BOARDS[..SEEDS].iter().map(|b| b.cells().map(|(h, c)| (h, c.terrain)).collect()).collect();
+        let layouts: BTreeSet<Shape> = BOARDS[..SEEDS]
+            .iter()
+            .map(|b| Shape { cells: b.cells().map(|(h, c)| (h, c.terrain)).collect(), cover: b.cover_edges().collect() })
+            .collect();
         assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
     }
 

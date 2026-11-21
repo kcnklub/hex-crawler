@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::{Add, Sub};
 
 const SQRT3: f32 = 1.732_050_8;
@@ -91,10 +91,32 @@ pub struct Cell {
     pub piece: u8,
 }
 
-/// BTreeMap, not HashMap: generation and deployment walk the board and must replay from a
-/// seed, and HashMap order differs per process.
+/// The border between two neighbouring hexes. The fields are private and `between` sorts, so
+/// each physical border has exactly one value, and moving an edge is moving its two hexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Edge {
+    lo: Hex,
+    hi: Hex,
+}
+
+impl Edge {
+    /// Panics unless `a` and `b` are neighbours.
+    pub fn between(a: Hex, b: Hex) -> Edge {
+        assert_eq!(a.distance(b), 1, "{a:?} and {b:?} share no border");
+        Edge { lo: a.min(b), hi: a.max(b) }
+    }
+
+    pub fn hexes(self) -> [Hex; 2] {
+        [self.lo, self.hi]
+    }
+}
+
+/// BTree containers, not hash ones: generation and deployment walk the board and must replay
+/// from a seed, and hash order differs per process.
 pub struct Board {
     cells: BTreeMap<Hex, Cell>,
+    /// Low barricades on hex borders. They never block or slow movement.
+    cover: BTreeSet<Edge>,
 }
 
 /// Where each side starts: distinct open hexes in one walkable area.
@@ -105,9 +127,17 @@ pub struct Deployment {
 }
 
 impl Board {
-    /// Later entries for the same hex win.
-    pub fn new(cells: impl IntoIterator<Item = (Hex, Cell)>) -> Board {
-        Board { cells: cells.into_iter().collect() }
+    /// Later cell entries for the same hex win. Panics unless every cover edge separates two
+    /// Open cells: cover facing void or a blocked hex protects nobody.
+    pub fn new(cells: impl IntoIterator<Item = (Hex, Cell)>, cover: impl IntoIterator<Item = Edge>) -> Board {
+        let cells: BTreeMap<Hex, Cell> = cells.into_iter().collect();
+        let cover: BTreeSet<Edge> = cover.into_iter().collect();
+        for e in &cover {
+            for h in e.hexes() {
+                assert!(cells.get(&h).is_some_and(|c| c.terrain == Terrain::Open), "cover {e:?} faces {h:?}");
+            }
+        }
+        Board { cells, cover }
     }
 
     pub fn terrain(&self, hex: Hex) -> Option<Terrain> {
@@ -117,6 +147,18 @@ impl Board {
     /// Every board hex, blocked hexes included, in `Hex` order.
     pub fn cells(&self) -> impl Iterator<Item = (Hex, Cell)> + '_ {
         self.cells.iter().map(|(&h, &c)| (h, c))
+    }
+
+    /// Every cover edge once, in `Edge` order.
+    pub fn cover_edges(&self) -> impl Iterator<Item = Edge> + '_ {
+        self.cover.iter().copied()
+    }
+
+    /// Whether cover stands on the border between neighbours `a` and `b`. Panics unless they
+    /// are neighbours. Test-only until a rule reads cover.
+    #[cfg(test)]
+    pub fn cover_between(&self, a: Hex, b: Hex) -> bool {
+        self.cover.contains(&Edge::between(a, b))
     }
 
     /// Panics if the open area holding the first open hex has fewer than `explorers + drones`
@@ -164,7 +206,7 @@ impl Board {
         rect(8, 8, 7, 4); // south room
         rect(2, 5, 1, 5); // corridor west -> south
         rect(3, 9, 5, 1);
-        Board::new(floor.into_iter().map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })))
+        Board::new(floor.into_iter().map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })), [])
     }
 
     fn walkable(&self, hex: Hex, blocked: &HashSet<Hex>) -> bool {
@@ -233,8 +275,12 @@ impl Board {
 mod tests {
     use super::*;
 
+    fn line_cells(len: i32) -> impl Iterator<Item = (Hex, Cell)> {
+        (0..len).map(|q| (Hex::new(q, 0), Cell { terrain: Terrain::Open, piece: 0 }))
+    }
+
     fn line_board(len: i32) -> Board {
-        Board::new((0..len).map(|q| (Hex::new(q, 0), Cell { terrain: Terrain::Open, piece: 0 })))
+        Board::new(line_cells(len), [])
     }
 
     #[test]
@@ -324,8 +370,54 @@ mod tests {
         let board = Board::new((0..6).map(|q| {
             let terrain = if q == 2 { Terrain::Blocked } else { Terrain::Open };
             (Hex::new(q, 0), Cell { terrain, piece: 0 })
-        }));
+        }), []);
         let got = board.reachable(Hex::new(0, 0), 5, &HashSet::new());
         assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
+    }
+
+    #[test]
+    fn an_edge_is_the_same_from_either_side() {
+        for q in -2..3 {
+            for r in -2..3 {
+                let h = Hex::new(q, r);
+                for n in h.neighbors() {
+                    assert_eq!(Edge::between(h, n), Edge::between(n, h));
+                    assert_eq!(Edge::between(h, n).hexes(), if h < n { [h, n] } else { [n, h] });
+                }
+                let sides: HashSet<Edge> = h.neighbors().map(|n| Edge::between(h, n)).into_iter().collect();
+                assert_eq!(sides.len(), 6);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "share no border")]
+    fn an_edge_needs_neighbours() {
+        Edge::between(Hex::new(0, 0), Hex::new(2, 0));
+    }
+
+    #[test]
+    fn cover_stands_between_hexes_but_never_blocks_movement() {
+        let h = Hex::new;
+        let board = Board::new(line_cells(6), [Edge::between(h(1, 0), h(2, 0)), Edge::between(h(3, 0), h(4, 0))]);
+        let none = HashSet::new();
+        assert_eq!(board.reachable(h(0, 0), 5, &none), line_board(6).reachable(h(0, 0), 5, &none));
+        assert_eq!(board.step_toward(h(0, 0), h(5, 0), 5, &none), h(5, 0));
+        assert!(board.cover_between(h(2, 0), h(1, 0)));
+        assert!(!board.cover_between(h(2, 0), h(3, 0)));
+    }
+
+    #[test]
+    #[should_panic(expected = "faces")]
+    fn cover_facing_void_is_rejected() {
+        Board::new(line_cells(6), [Edge::between(Hex::new(5, 0), Hex::new(6, 0))]);
+    }
+
+    #[test]
+    #[should_panic(expected = "faces")]
+    fn cover_facing_a_blocked_hex_is_rejected() {
+        let mut cells: Vec<(Hex, Cell)> = line_cells(3).collect();
+        cells[2].1.terrain = Terrain::Blocked;
+        Board::new(cells, [Edge::between(Hex::new(1, 0), Hex::new(2, 0))]);
     }
 }

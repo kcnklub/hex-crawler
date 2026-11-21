@@ -439,7 +439,7 @@ mod tests {
     use crate::rng::doubles::{Lcg, Script};
 
     fn line_board(len: i32) -> Board {
-        Board::new((0..len).map(|q| (h(q), Cell { terrain: Terrain::Open, piece: 0 })))
+        Board::new((0..len).map(|q| (h(q), Cell { terrain: Terrain::Open, piece: 0 })), [])
     }
 
     fn h(q: i32) -> Hex {
