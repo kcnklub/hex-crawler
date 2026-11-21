@@ -2,12 +2,14 @@ mod game;
 mod hex;
 mod hud;
 mod render;
+mod rng;
 mod view;
 
-use game::{Game, Phase, Rng};
+use game::{Game, Phase};
 use hud::{Aim, Command, HudLayout};
 use macroquad::prelude::*;
 use render::{SKY, SphereMesh, draw_hud, draw_nameplates, draw_world};
+use rng::Rng;
 use view::{CameraInput, Framing, OrbitCamera};
 
 struct MacroRng;

@@ -1,15 +1,7 @@
 use std::collections::HashSet;
 
 use crate::hex::{Board, Hex};
-
-pub trait Rng {
-    /// Uniform integer in `0..n`.
-    fn below(&mut self, n: u32) -> u32;
-
-    fn d6(&mut self) -> u8 {
-        self.below(6) as u8 + 1
-    }
-}
+use crate::rng::Rng;
 
 pub type UnitId = u32;
 
@@ -188,10 +180,7 @@ impl Game {
 
     fn start_round(&mut self, rng: &mut impl Rng) {
         let mut order: Vec<UnitId> = self.units.iter().map(|u| u.id).collect();
-        for i in (1..order.len()).rev() {
-            let j = rng.below(i as u32 + 1) as usize;
-            order.swap(i, j);
-        }
+        rng.shuffle(&mut order);
         self.round = Round {
             number: self.round.number + 1,
             order,
@@ -443,19 +432,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Replays scripted `below` results; d6 faces are therefore `value + 1`.
-    struct Script(Vec<u32>);
-
-    impl Rng for Script {
-        fn below(&mut self, n: u32) -> u32 {
-            if self.0.is_empty() {
-                0
-            } else {
-                self.0.remove(0) % n
-            }
-        }
-    }
+    use crate::rng::doubles::Script;
 
     fn line_board(len: i32) -> Board {
         Board {

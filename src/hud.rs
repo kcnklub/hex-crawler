@@ -2,8 +2,9 @@
 
 use macroquad::math::{Rect, Vec2, vec2};
 
-use crate::game::{Game, Phase, Rng, UnitId};
+use crate::game::{Game, Phase, UnitId};
 use crate::hex::Hex;
+use crate::rng::Rng;
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size. Drawing and hit-testing
@@ -136,14 +137,8 @@ mod tests {
     use crate::game::{Die, Kind, Unit, stats};
     use macroquad::math::vec3;
     use crate::hex::Board;
+    use crate::rng::doubles::Zero;
     use crate::view::{CameraInput, Framing, OrbitCamera, unit_sphere, world_of};
-
-    struct Zero;
-    impl Rng for Zero {
-        fn below(&mut self, _: u32) -> u32 {
-            0
-        }
-    }
 
     const SIZES: [(f32, f32); 6] = [
         (1280.0, 800.0),

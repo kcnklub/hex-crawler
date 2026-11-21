@@ -355,14 +355,8 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Kind, Rng, Unit};
-
-    struct Zero;
-    impl Rng for Zero {
-        fn below(&mut self, _: u32) -> u32 {
-            0
-        }
-    }
+    use crate::game::{Kind, Unit};
+    use crate::rng::doubles::Zero;
 
     const SCREENS: [(f32, f32); 5] = [
         (1280.0, 800.0),
