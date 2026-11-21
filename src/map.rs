@@ -265,6 +265,7 @@ mod tests {
     use super::*;
     use crate::game::{Kind, stats};
     use crate::rng::doubles::{Lcg, Script, Zero};
+    use crate::view::wall_span;
 
     const SEEDS: usize = 200;
 
@@ -321,9 +322,19 @@ mod tests {
     #[test]
     fn each_cover_glyph_names_the_border_it_pictures() {
         let h = Hex::new;
-        assert_eq!(art(&[r". | ."]).cover, [Edge::between(h(0, 0), h(1, 0))]);
-        assert_eq!(art(&[r"    .", r"   \", r"  ."]).cover, [Edge::between(h(0, 1), h(1, 0))]);
-        assert_eq!(art(&[r".", r" /", r"  ."]).cover, [Edge::between(h(0, 0), h(0, 1))]);
+        let bar = art(&[r". | ."]).cover;
+        let back = art(&[r"    .", r"   \", r"  ."]).cover;
+        let slash = art(&[r".", r" /", r"  ."]).cover;
+        assert_eq!(bar, [Edge::between(h(0, 0), h(1, 0))]);
+        assert_eq!(back, [Edge::between(h(0, 1), h(1, 0))]);
+        assert_eq!(slash, [Edge::between(h(0, 0), h(0, 1))]);
+        let run = |e: Edge| {
+            let (from, to) = wall_span(e);
+            to - from
+        };
+        assert!(run(bar[0]).x.abs() < 1e-5, "`|` stands upright in the art");
+        assert!(run(back[0]).x * run(back[0]).z > 0.0, "`\\` falls left to right, art down being world +z");
+        assert!(run(slash[0]).x * run(slash[0]).z < 0.0, "`/` rises left to right");
     }
 
     #[test]

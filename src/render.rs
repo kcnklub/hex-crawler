@@ -10,7 +10,7 @@ use macroquad::prelude::*;
 use crate::game::{Game, Kind, Phase, UnitId, stats};
 use crate::hex::{Hex, Terrain};
 use crate::hud::{Aim, HudHit, HudLayout};
-use crate::view::{HEX_R, Pick, View, unit_sphere, world_of};
+use crate::view::{HEX_R, Pick, View, unit_sphere, wall_span, world_of};
 
 const TILE_DEPTH: f32 = 0.25;
 const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
@@ -26,6 +26,14 @@ const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
 const BLOCK: Color = Color::new(0.42, 0.37, 0.31, 1.0);
 const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
 const BLOCK_HEIGHT: f32 = 0.30;
+const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
+const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
+/// About half a block and well under a sphere's centre, so it reads as a barricade and the
+/// units behind it stay visible.
+const WALL_HEIGHT: f32 = 0.16;
+/// Straddles the tile gap. The inner face sits about 0.82 * HEX_R from the centre, clear of
+/// the sphere, the move hint and the active ring.
+const WALL_THICK: f32 = 0.10 * HEX_R;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
@@ -105,6 +113,29 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
     draw_mesh(&Mesh { vertices, indices, texture: None });
 }
 
+/// A low box standing on the tile tops from `from` to `to`: darker sides under a lighter cap,
+/// as the block prism does, since macroquad has no lighting.
+fn draw_wall(from: Vec3, to: Vec3) {
+    let along = (to - from).normalize();
+    let across = vec3(-along.z, 0.0, along.x) * (WALL_THICK / 2.0);
+    // Overrun each end so walls meeting at a corner overlap instead of leaving a notch. The
+    // overlapping caps share a colour and height, so their z-fight is invisible.
+    let (p, q) = (from - along * WALL_THICK / 2.0, to + along * WALL_THICK / 2.0);
+    let footprint = [p - across, p + across, q + across, q - across];
+    let up = vec3(0.0, WALL_HEIGHT, 0.0);
+    let vertex = |at: Vec3, color: Color| Vertex::new2(at, Vec2::ZERO, color);
+    let mut vertices: Vec<Vertex> = footprint.iter().map(|&c| vertex(c, WALL)).collect();
+    vertices.extend(footprint.iter().map(|&c| vertex(c + up, WALL)));
+    vertices.extend(footprint.iter().map(|&c| vertex(c + up, WALL_TOP)));
+    let mut indices: Vec<u16> = Vec::new();
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        indices.extend([i, j, 4 + j, i, 4 + j, 4 + i]);
+    }
+    indices.extend([8, 9, 10, 8, 10, 11]);
+    draw_mesh(&Mesh { vertices, indices, texture: None });
+}
+
 fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     draw_cylinder_ex(
         vec3(centre.x, y, centre.z),
@@ -117,7 +148,7 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     );
 }
 
-/// Pass 1, under `set_camera(view)`. Opaque first (tiles, spheres), translucent last
+/// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, spheres), translucent last
 /// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
 pub fn draw_world(
     game: &Game,
@@ -138,6 +169,10 @@ pub fn draw_world(
             draw_cylinder_ex(base, 0.62 * HEX_R, 0.62 * HEX_R, BLOCK_HEIGHT, None, BLOCK, hex.clone());
             draw_cylinder_ex(base + vec3(0.0, BLOCK_HEIGHT, 0.0), 0.62 * HEX_R, 0.62 * HEX_R, 0.01, None, BLOCK_TOP, hex.clone());
         }
+    }
+    for e in game.board.cover_edges() {
+        let (from, to) = wall_span(e);
+        draw_wall(from, to);
     }
     for u in &game.units {
         let (c, r) = unit_sphere(u.pos);

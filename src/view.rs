@@ -6,7 +6,7 @@ use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
 use crate::game::{Game, UnitId};
-use crate::hex::{Board, Hex, Terrain};
+use crate::hex::{Board, Edge, Hex, Terrain};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
 pub const HEX_R: f32 = 1.0;
@@ -51,6 +51,17 @@ pub fn unit_sphere(h: Hex) -> (Vec3, f32) {
 pub fn hex_corner(centre: Vec3, k: usize, r: f32) -> Vec3 {
     let a = k as f32 * std::f32::consts::FRAC_PI_3;
     centre + vec3(a.sin() * r, 0.0, a.cos() * r)
+}
+
+/// World endpoints (on y = 0) of the border `e`: the two corners its hexes share. Derived from
+/// the centres, so no direction-to-corner table exists: a regular hexagon's side equals its
+/// circumradius, so the border is `HEX_R` long, centred between the centres and perpendicular
+/// to the line joining them.
+pub fn wall_span(e: Edge) -> (Vec3, Vec3) {
+    let [a, b] = e.hexes().map(world_of);
+    let mid = (a + b) / 2.0;
+    let along = vec3(-(b - a).z, 0.0, (b - a).x).normalize() * (HEX_R / 2.0);
+    (mid - along, mid + along)
 }
 
 /// Orbit target, bounding sphere and pan limits of the floor. Derived from the board each frame.
@@ -423,6 +434,19 @@ mod tests {
             let outside = c + (mid - c) * 1.05;
             assert_eq!(hex_at(inside), h);
             assert_ne!(hex_at(outside), h);
+        }
+    }
+
+    #[test]
+    fn wall_span_runs_between_the_two_shared_corners() {
+        let h = Hex::new(2, 1);
+        let near = |p: Vec3, of: Hex| (0..6).any(|k| hex_corner(world_of(of), k, HEX_R).distance(p) < 1e-5);
+        for n in h.neighbors() {
+            let (from, to) = wall_span(Edge::between(h, n));
+            for end in [from, to] {
+                assert!(near(end, h) && near(end, n), "{end:?} is not a corner {h:?} and {n:?} share");
+            }
+            assert!((from.distance(to) - HEX_R).abs() < 1e-5, "both ends on one corner");
         }
     }
 
