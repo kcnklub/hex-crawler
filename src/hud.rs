@@ -194,7 +194,7 @@ mod tests {
         let f = Framing::of(&game.board);
         for (w, h) in SIZES {
             let hud = HudLayout::new(vec2(w, h));
-            let view = OrbitCamera::framed(&f, &game.board.floor, hud.canvas()).view(&f, hud.canvas());
+            let view = OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas());
             let d2 = hud.dice[2].center();
             assert_eq!(Aim::resolve(d2, &hud, &view, &game).click(), Some(Command::SelectDie(2)));
             let e = hud.end_button.center();
@@ -248,7 +248,7 @@ mod tests {
         let f = Framing::of(&game.board);
         let hud = HudLayout::new(vec2(1280.0, 800.0));
         let c = hud.canvas();
-        let mut cam = OrbitCamera::framed(&f, &game.board.floor, c);
+        let mut cam = OrbitCamera::framed(&f, &game.board, c);
         let toward = cam.view(&f, c).project(world_of(target)).unwrap();
         for _ in 0..12 {
             cam.apply(&CameraInput { cursor: toward, wheel: 1.0, ..Default::default() }, 0.016, &f, c);

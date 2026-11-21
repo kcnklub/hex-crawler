@@ -119,7 +119,7 @@ pub fn draw_world(
     hover: Option<Pick>,
 ) {
     let hex = DrawCylinderParams { sides: 6, ..Default::default() };
-    for &h in &game.board.floor {
+    for (h, _) in game.board.cells() {
         let c = world_of(h);
         draw_cylinder_ex(c - vec3(0.0, TILE_DEPTH, 0.0), 0.97 * HEX_R, 0.97 * HEX_R, TILE_DEPTH, None, FLOOR_EDGE, hex.clone());
         draw_cylinder_ex(c, 0.90 * HEX_R, 0.90 * HEX_R, INLAY_LIFT, None, FLOOR, hex.clone());

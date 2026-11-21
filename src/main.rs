@@ -83,7 +83,7 @@ async fn main() {
     loop {
         let hud = HudLayout::new(vec2(screen_width(), screen_height()));
         let framing = Framing::of(&game.board);
-        let framed = || OrbitCamera::framed(&framing, &game.board.floor, hud.canvas());
+        let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
         let cam = camera.get_or_insert_with(framed);
         let cursor: Vec2 = mouse_position().into();
         if probe.is_none() {

@@ -1,14 +1,12 @@
 //! Pure 3D view math: world mapping, orbit camera, projection, picking.
 //! Depends on `macroquad::math` types only, so every test here runs without a window.
 
-use std::collections::HashSet;
-
 use macroquad::camera::Camera;
 use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
 use crate::game::{Game, UnitId};
-use crate::hex::{Board, Hex};
+use crate::hex::{Board, Hex, Terrain};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
 pub const HEX_R: f32 = 1.0;
@@ -67,7 +65,7 @@ pub struct Framing {
 
 impl Framing {
     pub fn of(board: &Board) -> Framing {
-        let pts: Vec<Vec3> = board.floor.iter().map(|&h| world_of(h)).collect();
+        let pts: Vec<Vec3> = board.cells().map(|(h, _)| world_of(h)).collect();
         let (mut lo, mut hi) = (vec3(f32::MAX, 0.0, f32::MAX), vec3(f32::MIN, 0.0, f32::MIN));
         for p in &pts {
             lo = lo.min(*p);
@@ -190,11 +188,11 @@ impl OrbitCamera {
 
     /// The default angle at the tightest zoom that still shows the whole floor inside the stage.
     /// Used at startup and for the reset key; later resizes keep the zoom ratio.
-    pub fn framed(f: &Framing, floor: &HashSet<Hex>, c: Canvas) -> OrbitCamera {
+    pub fn framed(f: &Framing, board: &Board, c: Canvas) -> OrbitCamera {
         let at = |zoom: f32| OrbitCamera { zoom, ..OrbitCamera::default() };
         let fits = |zoom: f32| {
             let view = at(zoom).view(f, c);
-            floor.iter().all(|&h| {
+            board.cells().all(|(h, _)| {
                 (0..6).all(|k| view.project(hex_corner(world_of(h), k, HEX_R)).is_some_and(|p| c.stage.contains(p)))
             })
         };
@@ -241,7 +239,7 @@ pub struct Ray {
     pub dir: Vec3,
 }
 
-/// What the cursor is aiming at on the board. `Hex` is always an empty floor hex.
+/// What the cursor is aiming at on the board. `Hex` is always an empty open hex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Unit(UnitId),
@@ -322,7 +320,7 @@ impl View {
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
         match (sphere_hit, ground_hit) {
             (Some((_, id)), _) => Some(Pick::Unit(id)),
-            (None, Some(h)) if game.board.floor.contains(&h) => Some(match game.unit_at(h) {
+            (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(match game.unit_at(h) {
                 Some(u) => Pick::Unit(u.id),
                 None => Pick::Hex(h),
             }),
@@ -356,6 +354,7 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::game::{Kind, Unit};
+    use crate::hex::Cell;
     use crate::rng::doubles::Zero;
 
     const SCREENS: [(f32, f32); 5] = [
@@ -436,7 +435,7 @@ mod tests {
             let c = canvas(w, h);
             for cam in cameras() {
                 let view = cam.view(&f, c);
-                for &hx in &game.board.floor {
+                for (hx, _) in game.board.cells() {
                     let centre = world_of(hx);
                     // A point well inside the tile but off-centre (0.6 of the radius, any corner).
                     for p in [centre, hex_corner(centre, 1, 0.6 * HEX_R)] {
@@ -457,7 +456,7 @@ mod tests {
         let c = canvas(1280.0, 800.0);
         let cam = OrbitCamera { pitch: PITCH_RANGE.0, zoom: ZOOM_RANGE.1, ..OrbitCamera::default() };
         let view = cam.view(&f, c);
-        let behind = game.board.floor.iter().filter(|&&h| view.project(world_of(h)).is_none()).count();
+        let behind = game.board.cells().filter(|&(h, _)| view.project(world_of(h)).is_none()).count();
         assert!(behind > 0, "max zoom at low pitch should put the eye inside the board");
         let ray = view.ray_at(c.stage.center());
         assert_eq!(view.project(ray.origin - ray.dir * 3.0), None);
@@ -476,7 +475,7 @@ mod tests {
                 let b = view.project(centre + vec3(HEX_R, 0.0, 0.0)).unwrap();
                 a.distance(b)
             };
-            let framed = OrbitCamera::framed(&f, &game.board.floor, c);
+            let framed = OrbitCamera::framed(&f, &game.board, c);
             let mut close = framed;
             for _ in 0..100 {
                 close.apply(&CameraInput { cursor: c.stage.center(), wheel: 1.0, ..Default::default() }, 0.016, &f, c);
@@ -499,7 +498,7 @@ mod tests {
         let aim = view.project(c + vec3(0.0, 0.7 * r, 0.0)).unwrap();
         let ground = hex_at(view.floor_point(aim).unwrap());
         assert_ne!(ground, front, "the bare ground at that pixel is a different hex");
-        assert!(game.board.floor.contains(&ground));
+        assert_eq!(game.board.terrain(ground), Some(Terrain::Open));
         assert_eq!(view.pick(aim, &game), Some(Pick::Unit(1)));
     }
 
@@ -525,6 +524,21 @@ mod tests {
     }
 
     #[test]
+    fn clicking_cover_picks_nothing_and_its_open_neighbour_still_picks() {
+        let cover = Hex::from_offset(2, 2);
+        let open = Hex::from_offset(3, 2);
+        let mut game = bare_game();
+        game.board = Board::new(game.board.cells().map(|(h, c)| {
+            let terrain = if h == cover { Terrain::Cover } else { c.terrain };
+            (h, Cell { terrain, ..c })
+        }));
+        let f = Framing::of(&game.board);
+        let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
+        assert_eq!(view.pick(view.project(world_of(cover)).unwrap(), &game), None);
+        assert_eq!(view.pick(view.project(world_of(open)).unwrap(), &game), Some(Pick::Hex(open)));
+    }
+
+    #[test]
     fn orbit_target_lands_on_stage_centre() {
         let game = bare_game();
         let f = Framing::of(&game.board);
@@ -546,7 +560,7 @@ mod tests {
             let c = canvas(w, h);
             for cam in cameras() {
                 let view = OrbitCamera { zoom: 1.0, pan: Vec2::ZERO, ..cam }.view(&f, c);
-                for &hx in &game.board.floor {
+                for (hx, _) in game.board.cells() {
                     for k in 0..6 {
                         let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
                         assert!(c.stage.contains(p), "{cam:?} {w}x{h} {p:?} not in {:?}", c.stage);
@@ -562,10 +576,10 @@ mod tests {
         let f = Framing::of(&game.board);
         for (w, h) in SCREENS {
             let c = canvas(w, h);
-            let cam = OrbitCamera::framed(&f, &game.board.floor, c);
+            let cam = OrbitCamera::framed(&f, &game.board, c);
             let view = cam.view(&f, c);
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-            for &hx in &game.board.floor {
+            for (hx, _) in game.board.cells() {
                 for k in 0..6 {
                     let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
                     assert!(c.stage.contains(p), "{w}x{h} {p:?} not in {:?}", c.stage);

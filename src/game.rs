@@ -432,12 +432,11 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hex::{Cell, Terrain};
     use crate::rng::doubles::Script;
 
     fn line_board(len: i32) -> Board {
-        Board {
-            floor: (0..len).map(|q| Hex::new(q, 0)).collect(),
-        }
+        Board::new((0..len).map(|q| (h(q), Cell { terrain: Terrain::Open, piece: 0 })))
     }
 
     fn h(q: i32) -> Hex {
@@ -468,7 +467,7 @@ mod tests {
         assert_eq!((count(Kind::Explorer), count(Kind::Drone)), (4, 4));
         let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
         assert_eq!(spots.len(), 8);
-        assert!(spots.iter().all(|p| game.board.floor.contains(p)));
+        assert!(spots.iter().all(|&p| game.board.terrain(p) == Some(Terrain::Open)));
     }
 
     #[test]

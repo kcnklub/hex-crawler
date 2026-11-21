@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const SQRT3: f32 = 1.732_050_8;
 
@@ -57,18 +57,52 @@ fn cube_round(fq: f32, fr: f32) -> Hex {
     Hex::new(q as i32, r as i32)
 }
 
+/// What stands on a board hex. A hex absent from the board is void.
+///
+/// Cover is part of the board surface, so it is framed and drawn like a tile, but nothing
+/// can stand on it or walk through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Terrain {
+    Open,
+    Cover,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cell {
+    pub terrain: Terrain,
+    /// Which placed piece this hex came from, in placement order. Drawing only.
+    pub piece: u8,
+}
+
+/// BTreeMap, not HashMap: generation and deployment walk the board and must replay from a
+/// seed, and HashMap order differs per process.
 pub struct Board {
-    pub floor: HashSet<Hex>,
+    cells: BTreeMap<Hex, Cell>,
 }
 
 impl Board {
+    /// Later entries for the same hex win.
+    pub fn new(cells: impl IntoIterator<Item = (Hex, Cell)>) -> Board {
+        Board { cells: cells.into_iter().collect() }
+    }
+
+    /// `None` for void.
+    pub fn terrain(&self, hex: Hex) -> Option<Terrain> {
+        self.cells.get(&hex).map(|c| c.terrain)
+    }
+
+    /// Every board hex, cover included, in `Hex` order.
+    pub fn cells(&self) -> impl Iterator<Item = (Hex, Cell)> + '_ {
+        self.cells.iter().map(|(&h, &c)| (h, c))
+    }
+
     /// Three rooms joined into a loop by corridors.
     pub fn dungeon() -> Board {
-        let mut floor = HashSet::new();
+        let mut floor = Vec::new();
         let mut rect = |col0: i32, row0: i32, w: i32, h: i32| {
             for row in row0..row0 + h {
                 for col in col0..col0 + w {
-                    floor.insert(Hex::from_offset(col, row));
+                    floor.push(Hex::from_offset(col, row));
                 }
             }
         };
@@ -79,11 +113,12 @@ impl Board {
         rect(8, 8, 7, 4); // south room
         rect(2, 5, 1, 5); // corridor west -> south
         rect(3, 9, 5, 1);
-        Board { floor }
+        Board::new(floor.into_iter().map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })))
     }
 
+    /// The one place movement legality is decided.
     fn walkable(&self, hex: Hex, blocked: &HashSet<Hex>) -> bool {
-        self.floor.contains(&hex) && !blocked.contains(&hex)
+        self.terrain(hex) == Some(Terrain::Open) && !blocked.contains(&hex)
     }
 
     /// Hexes reachable from `from` in at most `max_steps` steps, not counting `from` itself.
@@ -149,9 +184,7 @@ mod tests {
     use super::*;
 
     fn line_board(len: i32) -> Board {
-        Board {
-            floor: (0..len).map(|q| Hex::new(q, 0)).collect(),
-        }
+        Board::new((0..len).map(|q| (Hex::new(q, 0), Cell { terrain: Terrain::Open, piece: 0 })))
     }
 
     #[test]
@@ -214,15 +247,22 @@ mod tests {
     }
 
     #[test]
+    fn cover_blocks_movement_like_a_wall() {
+        let board = Board::new((0..6).map(|q| {
+            let terrain = if q == 2 { Terrain::Cover } else { Terrain::Open };
+            (Hex::new(q, 0), Cell { terrain, piece: 0 })
+        }));
+        let got = board.reachable(Hex::new(0, 0), 5, &HashSet::new());
+        assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
+    }
+
+    #[test]
     fn dungeon_is_one_connected_area_of_playable_size() {
         let board = Board::dungeon();
-        assert!(
-            (60..=120).contains(&board.floor.len()),
-            "{} hexes",
-            board.floor.len()
-        );
-        let start = *board.floor.iter().next().unwrap();
+        let n = board.cells().count();
+        assert!((60..=120).contains(&n), "{n} hexes");
+        let (start, _) = board.cells().next().unwrap();
         let reached = board.reachable(start, u32::MAX, &HashSet::new());
-        assert_eq!(reached.len() + 1, board.floor.len());
+        assert_eq!(reached.len() + 1, n);
     }
 }
