@@ -524,17 +524,17 @@ mod tests {
     }
 
     #[test]
-    fn clicking_cover_picks_nothing_and_its_open_neighbour_still_picks() {
-        let cover = Hex::from_offset(2, 2);
+    fn clicking_a_blocked_hex_picks_nothing_and_its_open_neighbour_still_picks() {
+        let blocked = Hex::from_offset(2, 2);
         let open = Hex::from_offset(3, 2);
         let mut game = bare_game();
         game.board = Board::new(game.board.cells().map(|(h, c)| {
-            let terrain = if h == cover { Terrain::Cover } else { c.terrain };
+            let terrain = if h == blocked { Terrain::Blocked } else { c.terrain };
             (h, Cell { terrain, ..c })
         }));
         let f = Framing::of(&game.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
-        assert_eq!(view.pick(view.project(world_of(cover)).unwrap(), &game), None);
+        assert_eq!(view.pick(view.project(world_of(blocked)).unwrap(), &game), None);
         assert_eq!(view.pick(view.project(world_of(open)).unwrap(), &game), Some(Pick::Hex(open)));
     }
 

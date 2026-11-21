@@ -80,7 +80,7 @@ impl Piece {
                 let terrain = match ch {
                     ' ' => continue,
                     '.' => Terrain::Open,
-                    '#' => Terrain::Cover,
+                    '#' => Terrain::Blocked,
                     _ => panic!("{}: {ch:?} at line {r} column {c}", self.name),
                 };
                 let (c, r) = (c as i32, r as i32);

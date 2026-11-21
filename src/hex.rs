@@ -82,7 +82,7 @@ fn cube_round(fq: f32, fr: f32) -> Hex {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Terrain {
     Open,
-    Cover,
+    Blocked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,7 +114,7 @@ impl Board {
         self.cells.get(&hex).map(|c| c.terrain)
     }
 
-    /// Every board hex, cover included, in `Hex` order.
+    /// Every board hex, blocked hexes included, in `Hex` order.
     pub fn cells(&self) -> impl Iterator<Item = (Hex, Cell)> + '_ {
         self.cells.iter().map(|(&h, &c)| (h, c))
     }
@@ -320,9 +320,9 @@ mod tests {
     }
 
     #[test]
-    fn cover_blocks_movement_like_a_wall() {
+    fn blocked_hexes_stop_movement() {
         let board = Board::new((0..6).map(|q| {
-            let terrain = if q == 2 { Terrain::Cover } else { Terrain::Open };
+            let terrain = if q == 2 { Terrain::Blocked } else { Terrain::Open };
             (Hex::new(q, 0), Cell { terrain, piece: 0 })
         }));
         let got = board.reachable(Hex::new(0, 0), 5, &HashSet::new());

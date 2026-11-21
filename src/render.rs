@@ -23,9 +23,9 @@ const PIECE_INLAYS: [Color; 4] = [
     Color::new(0.25, 0.24, 0.21, 1.0),
 ];
 const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
-const COVER: Color = Color::new(0.42, 0.37, 0.31, 1.0);
-const COVER_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
-const COVER_HEIGHT: f32 = 0.30;
+const BLOCK: Color = Color::new(0.42, 0.37, 0.31, 1.0);
+const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
+const BLOCK_HEIGHT: f32 = 0.30;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
@@ -132,11 +132,11 @@ pub fn draw_world(
         let inlay = PIECE_INLAYS[cell.piece as usize % PIECE_INLAYS.len()];
         draw_cylinder_ex(c - vec3(0.0, TILE_DEPTH, 0.0), 0.97 * HEX_R, 0.97 * HEX_R, TILE_DEPTH, None, FLOOR_EDGE, hex.clone());
         draw_cylinder_ex(c, 0.90 * HEX_R, 0.90 * HEX_R, INLAY_LIFT, None, inlay, hex.clone());
-        if cell.terrain == Terrain::Cover {
+        if cell.terrain == Terrain::Blocked {
             // macroquad has no lighting: a lighter cap over darker sides reads as a solid block.
             let base = c + vec3(0.0, INLAY_LIFT, 0.0);
-            draw_cylinder_ex(base, 0.62 * HEX_R, 0.62 * HEX_R, COVER_HEIGHT, None, COVER, hex.clone());
-            draw_cylinder_ex(base + vec3(0.0, COVER_HEIGHT, 0.0), 0.62 * HEX_R, 0.62 * HEX_R, 0.01, None, COVER_TOP, hex.clone());
+            draw_cylinder_ex(base, 0.62 * HEX_R, 0.62 * HEX_R, BLOCK_HEIGHT, None, BLOCK, hex.clone());
+            draw_cylinder_ex(base + vec3(0.0, BLOCK_HEIGHT, 0.0), 0.62 * HEX_R, 0.62 * HEX_R, 0.01, None, BLOCK_TOP, hex.clone());
         }
     }
     for u in &game.units {
