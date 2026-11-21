@@ -91,8 +91,7 @@ pub struct Cell {
     pub piece: u8,
 }
 
-/// The border between two neighbouring hexes. The fields are private and `between` sorts, so
-/// each physical border has exactly one value, and moving an edge is moving its two hexes.
+/// The border between two neighbouring hexes. Each physical border has exactly one value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Edge {
     lo: Hex,
@@ -111,11 +110,8 @@ impl Edge {
     }
 }
 
-/// BTree containers, not hash ones: generation and deployment walk the board and must replay
-/// from a seed, and hash order differs per process.
 pub struct Board {
     cells: BTreeMap<Hex, Cell>,
-    /// Low barricades on hex borders. They never block or slow movement.
     cover: BTreeSet<Edge>,
 }
 
@@ -128,7 +124,7 @@ pub struct Deployment {
 
 impl Board {
     /// Later cell entries for the same hex win. Panics unless every cover edge separates two
-    /// Open cells: cover facing void or a blocked hex protects nobody.
+    /// Open cells.
     pub fn new(cells: impl IntoIterator<Item = (Hex, Cell)>, cover: impl IntoIterator<Item = Edge>) -> Board {
         let cells: BTreeMap<Hex, Cell> = cells.into_iter().collect();
         let cover: BTreeSet<Edge> = cover.into_iter().collect();
@@ -154,8 +150,6 @@ impl Board {
         self.cover.iter().copied()
     }
 
-    /// Whether cover stands on the border between neighbours `a` and `b`. Panics unless they
-    /// are neighbours. Test-only until a rule reads cover.
     #[cfg(test)]
     pub fn cover_between(&self, a: Hex, b: Hex) -> bool {
         self.cover.contains(&Edge::between(a, b))

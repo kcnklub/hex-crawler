@@ -28,11 +28,7 @@ const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
 const BLOCK_HEIGHT: f32 = 0.30;
 const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
 const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
-/// About half a block and well under a sphere's centre, so it reads as a barricade and the
-/// units behind it stay visible.
 const WALL_HEIGHT: f32 = 0.16;
-/// Straddles the tile gap. The inner face sits about 0.82 * HEX_R from the centre, clear of
-/// the sphere, the move hint and the active ring.
 const WALL_THICK: f32 = 0.10 * HEX_R;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
@@ -113,15 +109,13 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
     draw_mesh(&Mesh { vertices, indices, texture: None });
 }
 
-/// A low box standing on the tile tops from `from` to `to`: darker sides under a lighter cap,
-/// as the block prism does, since macroquad has no lighting.
+/// Darker sides under a lighter cap, since macroquad has no lighting.
 fn draw_wall(from: Vec3, to: Vec3) {
     let along = (to - from).normalize();
     let across = vec3(-along.z, 0.0, along.x) * (WALL_THICK / 2.0);
-    // Overrun each end so walls meeting at a corner overlap instead of leaving a notch. The
-    // overlapping caps share a colour and height, so their z-fight is invisible.
-    let (p, q) = (from - along * WALL_THICK / 2.0, to + along * WALL_THICK / 2.0);
-    let footprint = [p - across, p + across, q + across, q - across];
+    let corner_overlap = along * WALL_THICK / 2.0;
+    let (start, end) = (from - corner_overlap, to + corner_overlap);
+    let footprint = [start - across, start + across, end + across, end - across];
     let up = vec3(0.0, WALL_HEIGHT, 0.0);
     let vertex = |at: Vec3, color: Color| Vertex::new2(at, Vec2::ZERO, color);
     let mut vertices: Vec<Vertex> = footprint.iter().map(|&c| vertex(c, WALL)).collect();

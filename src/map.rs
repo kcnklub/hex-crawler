@@ -12,6 +12,17 @@ struct Piece {
     art: &'static [&'static str],
 }
 
+/// Line `l`, column `x` is the doubled axial point `(sq, sr) = ((x - l) / 2, l)`: twice a
+/// hex centre, or the sum of the two hexes either side of a border. A hex step is 4 columns
+/// by 2 lines. The parity of `(sq, sr)` says what sits there, and the glyph must match it:
+///
+///   (even, even)  hex            `.` Open, `#` Blocked
+///   (odd,  even)  E/W border     `|`
+///   (odd,  odd)   NE/SW border   `\`
+///   (even, odd)   NW/SE border   `/`
+///
+/// Cover must stand between two Open hexes of the piece. Panics, naming the piece, on any
+/// violation.
 const CATALOGUE: &[Piece] = &[
     Piece { name: "Plinth", art: &[
         r"    .   .",
@@ -100,23 +111,19 @@ const CATALOGUE: &[Piece] = &[
     ]},
 ];
 
-/// One piece's hexes and cover in some frame. Both vectors stay sorted, so shapes with the same
-/// layout compare equal: placement dedup, congruence, replay and variety all see cover.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Shape {
-    cells: Vec<(Hex, Terrain)>,
-    /// Both hexes of every edge are Open cells of this shape, so cover never sits on a seam.
-    cover: Vec<Edge>,
+    cells: BTreeMap<Hex, Terrain>,
+    cover: BTreeSet<Edge>,
 }
 
 const ORIGIN: Hex = Hex::new(0, 0);
 
 impl Shape {
-    /// Rotate `turns` sixths about the origin, then translate by `shift`.
     fn moved(&self, turns: u8, shift: Hex) -> Shape {
         let f = |h: Hex| h.rotate(turns) + shift;
-        let mut cells: Vec<(Hex, Terrain)> = self.cells.iter().map(|&(h, t)| (f(h), t)).collect();
-        let mut cover: Vec<Edge> = self
+        let cells = self.cells.iter().map(|(&h, &t)| (f(h), t)).collect();
+        let cover = self
             .cover
             .iter()
             .map(|e| {
@@ -124,33 +131,18 @@ impl Shape {
                 Edge::between(f(a), f(b))
             })
             .collect();
-        cells.sort();
-        cover.sort();
         Shape { cells, cover }
     }
 
     fn open(&self) -> impl Iterator<Item = Hex> + '_ {
-        self.cells.iter().filter(|&&(_, t)| t == Terrain::Open).map(|&(h, _)| h)
+        self.cells.iter().filter(|&(_, &t)| t == Terrain::Open).map(|(&h, _)| h)
     }
 }
 
 impl Piece {
-    /// Line `l`, column `x` is the doubled axial point `(sq, sr) = ((x - l) / 2, l)`: twice a
-    /// hex centre, or the sum of the two hexes either side of a border. A hex step is 4 columns
-    /// by 2 lines, about square in a terminal, so the art is a faithful picture. The parity of
-    /// `(sq, sr)` says what sits there, and the glyph must match it:
-    ///
-    ///   (even, even)  hex            `.` Open, `#` Blocked
-    ///   (odd,  even)  E/W border     `|`
-    ///   (odd,  odd)   NE/SW border   `\`
-    ///   (even, odd)   NW/SE border   `/`
-    ///
-    /// A cover glyph is the barricade seen from above, so a `/` where a `\` belongs panics
-    /// instead of naming a border the picture does not show. Cover must stand between two Open
-    /// hexes of the piece. Panics, naming the piece, on any violation.
     fn shape(&self) -> Shape {
         let name = self.name;
-        let (mut cells, mut cover) = (BTreeMap::new(), Vec::new());
+        let (mut cells, mut cover) = (BTreeMap::new(), BTreeSet::new());
         for (l, line) in self.art.iter().enumerate() {
             for (x, ch) in line.chars().enumerate() {
                 if ch == ' ' {
@@ -167,9 +159,15 @@ impl Piece {
                     (0, 0, '#') => {
                         cells.insert(Hex::new(sq / 2, sr / 2), Terrain::Blocked);
                     }
-                    (1, 0, '|') => cover.push(pair(Hex::new((sq - 1) / 2, sr / 2), Hex::new(1, 0))),
-                    (1, 1, '\\') => cover.push(pair(Hex::new((sq - 1) / 2, (sr + 1) / 2), Hex::new(1, -1))),
-                    (0, 1, '/') => cover.push(pair(Hex::new(sq / 2, (sr - 1) / 2), Hex::new(0, 1))),
+                    (1, 0, '|') => {
+                        cover.insert(pair(Hex::new((sq - 1) / 2, sr / 2), Hex::new(1, 0)));
+                    }
+                    (1, 1, '\\') => {
+                        cover.insert(pair(Hex::new((sq - 1) / 2, (sr + 1) / 2), Hex::new(1, -1)));
+                    }
+                    (0, 1, '/') => {
+                        cover.insert(pair(Hex::new(sq / 2, (sr - 1) / 2), Hex::new(0, 1)));
+                    }
                     (pq, pr, _) => {
                         let site = ["hex", "NW/SE border", "E/W border", "NE/SW border"][(2 * pq + pr) as usize];
                         panic!("{name}: {ch:?} at line {l} column {x} does not fit a {site}")
@@ -182,8 +180,7 @@ impl Piece {
                 assert!(cells.get(&h) == Some(&Terrain::Open), "{name}: cover {e:?} faces {h:?}, not an open hex of the piece");
             }
         }
-        cover.sort();
-        Shape { cells: cells.into_iter().collect(), cover }
+        Shape { cells, cover }
     }
 }
 
@@ -192,7 +189,7 @@ pub fn generate(rng: &mut impl Rng) -> Board {
     let cells = placed
         .iter()
         .enumerate()
-        .flat_map(|(i, s)| s.cells.iter().map(move |&(h, terrain)| (h, Cell { terrain, piece: i as u8 })));
+        .flat_map(|(i, s)| s.cells.iter().map(move |(&h, &terrain)| (h, Cell { terrain, piece: i as u8 })));
     let cover = placed.iter().flat_map(|s| s.cover.iter().copied());
     Board::new(cells, cover)
 }
@@ -213,7 +210,7 @@ fn assemble(rng: &mut impl Rng) -> Vec<Shape> {
             rng.choose(&placements(&shape, &map)).cloned()
         };
         if let Some(spot) = spot {
-            map.extend(spot.cells.iter().copied());
+            map.extend(&spot.cells);
             placed.push(spot);
         }
     }
@@ -232,7 +229,7 @@ fn placements(piece: &Shape, map: &BTreeMap<Hex, Terrain>) -> Vec<Shape> {
         let rotated = piece.moved(turns, ORIGIN);
         let shifts: BTreeSet<Hex> = rotated.open().flat_map(|anchor| frontier.iter().map(move |&f| f - anchor)).collect();
         for shift in shifts {
-            if rotated.cells.iter().any(|&(h, _)| map.contains_key(&(h + shift))) {
+            if rotated.cells.keys().any(|&h| map.contains_key(&(h + shift))) {
                 continue;
             }
             let cand = rotated.moved(0, shift);
@@ -294,7 +291,7 @@ mod tests {
     }
 
     fn normalised(s: &Shape) -> Shape {
-        let base = s.cells.iter().map(|&(h, _)| h).min().unwrap();
+        let base = *s.cells.keys().next().unwrap();
         s.moved(0, ORIGIN - base)
     }
 
@@ -322,27 +319,30 @@ mod tests {
     #[test]
     fn each_cover_glyph_names_the_border_it_pictures() {
         let h = Hex::new;
-        let bar = art(&[r". | ."]).cover;
-        let back = art(&[r"    .", r"   \", r"  ."]).cover;
-        let slash = art(&[r".", r" /", r"  ."]).cover;
-        assert_eq!(bar, [Edge::between(h(0, 0), h(1, 0))]);
-        assert_eq!(back, [Edge::between(h(0, 1), h(1, 0))]);
-        assert_eq!(slash, [Edge::between(h(0, 0), h(0, 1))]);
+        let only = |a: &'static [&'static str]| -> Edge {
+            let [e] = art(a).cover.into_iter().collect::<Vec<_>>()[..] else { panic!("{a:?} is not one cover glyph") };
+            e
+        };
+        let bar = only(&[r". | ."]);
+        let back = only(&[r"    .", r"   \", r"  ."]);
+        let slash = only(&[r".", r" /", r"  ."]);
+        assert_eq!(bar, Edge::between(h(0, 0), h(1, 0)));
+        assert_eq!(back, Edge::between(h(0, 1), h(1, 0)));
+        assert_eq!(slash, Edge::between(h(0, 0), h(0, 1)));
         let run = |e: Edge| {
             let (from, to) = wall_span(e);
             to - from
         };
-        assert!(run(bar[0]).x.abs() < 1e-5, "`|` stands upright in the art");
-        assert!(run(back[0]).x * run(back[0]).z > 0.0, "`\\` falls left to right, art down being world +z");
-        assert!(run(slash[0]).x * run(slash[0]).z < 0.0, "`/` rises left to right");
+        assert!(run(bar).x.abs() < 1e-5, "`|` stands upright in the art");
+        assert!(run(back).x * run(back).z > 0.0, "`\\` falls left to right, art down being world +z");
+        assert!(run(slash).x * run(slash).z < 0.0, "`/` rises left to right");
     }
 
     #[test]
     fn a_ringed_hex_has_cover_on_all_six_sides() {
         let ring = art(RING);
         let centre = Hex::new(1, 1);
-        let mut want: Vec<Edge> = centre.neighbors().map(|n| Edge::between(centre, n)).into();
-        want.sort();
+        let want: BTreeSet<Edge> = centre.neighbors().map(|n| Edge::between(centre, n)).into();
         assert_eq!(ring.cover, want);
         assert_eq!(ring.cells.len(), 7);
     }
@@ -429,10 +429,10 @@ mod tests {
             let piece_of: BTreeMap<Hex, u8> = board.cells().map(|(h, c)| (h, c.piece)).collect();
             let mut by_piece: BTreeMap<u8, Shape> = BTreeMap::new();
             for (h, c) in board.cells() {
-                by_piece.entry(c.piece).or_insert(Shape { cells: vec![], cover: vec![] }).cells.push((h, c.terrain));
+                by_piece.entry(c.piece).or_default().cells.insert(h, c.terrain);
             }
             for e in board.cover_edges() {
-                by_piece.get_mut(&piece_of[&e.hexes()[0]]).unwrap().cover.push(e);
+                by_piece.get_mut(&piece_of[&e.hexes()[0]]).unwrap().cover.insert(e);
             }
             let mut used = HashSet::new();
             for shape in by_piece.values() {

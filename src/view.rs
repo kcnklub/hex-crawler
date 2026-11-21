@@ -53,10 +53,7 @@ pub fn hex_corner(centre: Vec3, k: usize, r: f32) -> Vec3 {
     centre + vec3(a.sin() * r, 0.0, a.cos() * r)
 }
 
-/// World endpoints (on y = 0) of the border `e`: the two corners its hexes share. Derived from
-/// the centres, so no direction-to-corner table exists: a regular hexagon's side equals its
-/// circumradius, so the border is `HEX_R` long, centred between the centres and perpendicular
-/// to the line joining them.
+/// World endpoints (on y = 0) of the border `e`: the two corners its hexes share.
 pub fn wall_span(e: Edge) -> (Vec3, Vec3) {
     let [a, b] = e.hexes().map(world_of);
     let mid = (a + b) / 2.0;
