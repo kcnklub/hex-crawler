@@ -79,10 +79,6 @@ fn cube_round(fq: f32, fr: f32) -> Hex {
     Hex::new(q as i32, r as i32)
 }
 
-/// What stands on a board hex. A hex absent from the board is void.
-///
-/// Cover is part of the board surface, so it is framed and drawn like a tile, but nothing
-/// can stand on it or walk through it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Terrain {
     Open,
@@ -92,7 +88,6 @@ pub enum Terrain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cell {
     pub terrain: Terrain,
-    /// Which placed piece this hex came from, in placement order. Drawing only.
     pub piece: u8,
 }
 
@@ -115,7 +110,6 @@ impl Board {
         Board { cells: cells.into_iter().collect() }
     }
 
-    /// `None` for void.
     pub fn terrain(&self, hex: Hex) -> Option<Terrain> {
         self.cells.get(&hex).map(|c| c.terrain)
     }
@@ -125,12 +119,8 @@ impl Board {
         self.cells.iter().map(|(&h, &c)| (h, c))
     }
 
-    /// Start positions, with no RNG because the map is already random. Explorers cluster at
-    /// one end of the board's longest walk; drones spread out, each placed as far by walking
-    /// distance from every unit so far as the board allows.
-    ///
     /// Panics if the open area holding the first open hex has fewer than `explorers + drones`
-    /// hexes. `map::generate` guarantees far more.
+    /// hexes.
     pub fn deployment(&self, explorers: usize, drones: usize) -> Deployment {
         let none = HashSet::new();
         let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
@@ -157,8 +147,6 @@ impl Board {
         Deployment { explorers: nearest, drones: placed }
     }
 
-    /// Three rooms joined into a loop by corridors. A fixed fixture, so view and HUD tests
-    /// assert against known geometry rather than whatever the catalogue produces.
     #[cfg(test)]
     pub fn dungeon() -> Board {
         let mut floor = Vec::new();
@@ -179,7 +167,6 @@ impl Board {
         Board::new(floor.into_iter().map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })))
     }
 
-    /// The one place movement legality is decided.
     fn walkable(&self, hex: Hex, blocked: &HashSet<Hex>) -> bool {
         self.terrain(hex) == Some(Terrain::Open) && !blocked.contains(&hex)
     }
@@ -191,7 +178,6 @@ impl Board {
         out
     }
 
-    /// Steps from the nearest of `from`, which count as reached even when blocked.
     fn walk_distances(&self, from: &[Hex], max_steps: u32, blocked: &HashSet<Hex>) -> HashMap<Hex, u32> {
         let mut dist: HashMap<Hex, u32> = from.iter().map(|&h| (h, 0)).collect();
         let mut queue: VecDeque<Hex> = from.iter().copied().collect();

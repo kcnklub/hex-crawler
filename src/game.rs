@@ -123,8 +123,6 @@ pub struct Game {
 }
 
 impl Game {
-    /// A fresh map and squad. Generation draws come before the initiative shuffle, so one
-    /// seed fixes both.
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
         let Deployment { explorers, drones } = board.deployment(EXPLORERS, DRONES);

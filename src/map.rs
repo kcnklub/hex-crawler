@@ -1,34 +1,17 @@
-//! Random maps assembled from a box of hand-authored pieces.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hex::{Board, Cell, Hex, Terrain};
 use crate::rng::Rng;
 
-/// Assembly stops once the map holds at least this many hexes, cover included. With 5 to 8
-/// hex pieces that is about ten pieces, leaving two or three in the box.
 const TARGET_HEXES: usize = 64;
 
-/// A new piece must touch the map through at least this many open hexes on each side of the
-/// seam. Two per side guarantees two disjoint open-open contacts, so one unit standing on a
-/// seam never cuts the map (units block movement, allies too).
 const MIN_SEAM: usize = 2;
 
-/// One physical tile in the box.
-///
-/// Art legend: `.` open floor, `#` cover, space for nothing. Line index is axial `r`.
-/// Character column `c` is doubled-width, so axial `q = (c - r) / 2` and `c - r` must be
-/// even. Columns are proportional to on-screen x, so the art looks like the board does.
-///
-/// Authoring invariants, checked by `catalogue_pieces_are_well_formed`: the art parses, 5 to
-/// 8 hexes, at least 4 open, and the open hexes stay connected after removing any one of
-/// them. With the seam rule, that last one keeps every assembled map free of one-hex necks.
 struct Piece {
     name: &'static str,
     art: &'static [&'static str],
 }
 
-/// The box. Each entry is used at most once per map, and generation shuffles it.
 const CATALOGUE: &[Piece] = &[
     Piece { name: "Plinth", art: &[
         "  . .",
@@ -90,8 +73,6 @@ const CATALOGUE: &[Piece] = &[
 ];
 
 impl Piece {
-    /// Cells in authoring coordinates. Panics with the piece name and position on malformed
-    /// art; the catalogue test parses every piece, so a typo fails `cargo test`, not the game.
     fn cells(&self) -> Vec<(Hex, Terrain)> {
         let mut out = Vec::new();
         for (r, line) in self.art.iter().enumerate() {
@@ -111,18 +92,12 @@ impl Piece {
     }
 }
 
-/// A random map assembled from the catalogue. Terminates with a valid board for every RNG,
-/// including one that always returns 0.
 pub fn generate(rng: &mut impl Rng) -> Board {
     Board::new(assemble(rng).into_iter().enumerate().flat_map(|(i, cells)| {
         cells.into_iter().map(move |(h, terrain)| (h, Cell { terrain, piece: i as u8 }))
     }))
 }
 
-/// Placed pieces in placement order, each rotated and translated onto the map.
-///
-/// One pass over the shuffled box makes "at most once" the loop's shape. Connectivity holds
-/// by induction: each piece's open hexes are connected and every seam has an open contact.
 fn assemble(rng: &mut impl Rng) -> Vec<Vec<(Hex, Terrain)>> {
     let mut order: Vec<usize> = (0..CATALOGUE.len()).collect();
     rng.shuffle(&mut order);
@@ -139,7 +114,6 @@ fn assemble(rng: &mut impl Rng) -> Vec<Vec<(Hex, Terrain)>> {
         } else {
             rng.choose(&placements(&cells, &map)).cloned()
         };
-        // A piece with no legal spot stays in the box and the next one is tried.
         if let Some(spot) = spot {
             map.extend(spot.iter().copied());
             placed.push(spot);
@@ -148,12 +122,6 @@ fn assemble(rng: &mut impl Rng) -> Vec<Vec<(Hex, Terrain)>> {
     placed
 }
 
-/// Every legal spot for `piece` against `map`, sorted and deduplicated by resulting cells.
-///
-/// Any legal spot puts some open piece hex on a frontier hex, so mapping each open hex onto
-/// each frontier hex under each turn enumerates them all. Dedup by cells, not by (turn,
-/// offset), keeps symmetric pieces from being weighted up by their symmetries; sorting makes
-/// `choose` reproducible.
 fn placements(piece: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> Vec<Vec<(Hex, Terrain)>> {
     let frontier: BTreeSet<Hex> = map
         .iter()
@@ -161,7 +129,7 @@ fn placements(piece: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> Vec<Vec
         .flat_map(|(h, _)| h.neighbors())
         .filter(|n| !map.contains_key(n))
         .collect();
-    let mut out = Vec::new();
+    let mut out = BTreeSet::new();
     for turns in 0..6 {
         let rotated: Vec<(Hex, Terrain)> = piece.iter().map(|&(h, t)| (h.rotate(turns), t)).collect();
         let shifts: BTreeSet<Hex> = rotated
@@ -176,18 +144,13 @@ fn placements(piece: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> Vec<Vec
             let mut cand: Vec<(Hex, Terrain)> = rotated.iter().map(|&(h, t)| (h + shift, t)).collect();
             if seam_width(&cand, map) >= MIN_SEAM {
                 cand.sort();
-                out.push(cand);
+                out.insert(cand);
             }
         }
     }
-    out.sort();
-    out.dedup();
-    out
+    out.into_iter().collect()
 }
 
-/// min(distinct map-side hexes, distinct piece-side hexes) over open-open adjacent pairs.
-/// Two per side implies two disjoint contacts: a contact graph with two touching hexes on
-/// each side cannot be a star.
 fn seam_width(cand: &[(Hex, Terrain)], map: &BTreeMap<Hex, Terrain>) -> usize {
     let (mut map_side, mut piece_side) = (BTreeSet::new(), BTreeSet::new());
     for &(h, _) in cand.iter().filter(|&&(_, t)| t == Terrain::Open) {
@@ -207,12 +170,11 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::game::{Kind, stats};
     use crate::rng::doubles::{Lcg, Script, Zero};
 
     const SEEDS: usize = 200;
 
-    /// Seeds `0..SEEDS` in order, then the two degenerate doubles. Shared because generation
-    /// is the slow part of this suite.
     static BOARDS: LazyLock<Vec<Board>> = LazyLock::new(|| {
         let mut out: Vec<Board> = (0..SEEDS as u64).map(|s| generate(&mut Lcg(s))).collect();
         out.push(generate(&mut Zero));
@@ -237,15 +199,12 @@ mod tests {
         cells.into_iter().filter(|(_, t)| *t == Terrain::Open).map(|&(h, _)| h).collect()
     }
 
-    /// `cells` translated so its smallest hex is the origin, sorted. Translation preserves
-    /// `Hex` order, so equal shapes normalise to equal vectors.
     fn normalised(mut cells: Vec<(Hex, Terrain)>) -> Vec<(Hex, Terrain)> {
         cells.sort();
         let base = cells[0].0;
         cells.iter().map(|&(h, t)| (h - base, t)).collect()
     }
 
-    /// Catalogue entries whose shape, under some turn, is exactly `cells`.
     fn matching_pieces(cells: &[(Hex, Terrain)]) -> Vec<&'static str> {
         let want = normalised(cells.to_vec());
         CATALOGUE
@@ -300,7 +259,6 @@ mod tests {
             }
             let mut used = HashSet::new();
             for cells in by_piece.values() {
-                // An overlap would leave the earlier piece with missing cells, matching nothing.
                 let [name] = matching_pieces(cells)[..] else { panic!("{cells:?} is no whole piece") };
                 assert!(used.insert(name), "{name} used twice");
             }
@@ -320,13 +278,12 @@ mod tests {
         assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
     }
 
-    /// A drone moves 2 and zaps only when adjacent, so one that starts 4 or more steps from
-    /// every explorer cannot zap on its first activation. The first drone sits at the far end:
-    /// 7 or more steps means one explorer move (3) plus one drone move (2) cannot bring it into
-    /// contact. Over 200 seeds the closest drone was 4 steps away and the first drone 8.
     #[test]
     fn generated_maps_deploy_both_sides_apart_on_open_floor() {
         let none = HashSet::new();
+        let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
+        let zap_reach = drone_move + 1;
+        let one_exchange = explorer_move + drone_move + 1;
         for board in BOARDS.iter() {
             let d = board.deployment(4, 4);
             let spawns: Vec<Hex> = d.explorers.iter().chain(&d.drones).copied().collect();
@@ -335,9 +292,9 @@ mod tests {
             let everywhere = board.reachable(d.explorers[0], u32::MAX, &none);
             assert!(spawns[1..].iter().all(|h| everywhere.contains(h)), "{d:?}");
             for &e in &d.explorers {
-                let near = board.reachable(e, 3, &none);
-                assert!(d.drones.iter().all(|z| !near.contains(z)), "a drone starts within 3 of {e:?}");
-                assert!(!board.reachable(e, 6, &none).contains(&d.drones[0]), "first drone within 6 of {e:?}");
+                let near = board.reachable(e, zap_reach, &none);
+                assert!(d.drones.iter().all(|z| !near.contains(z)), "a drone can zap {e:?} on its first activation");
+                assert!(!board.reachable(e, one_exchange, &none).contains(&d.drones[0]), "first drone reaches {e:?} in one exchange");
             }
         }
     }

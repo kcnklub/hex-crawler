@@ -18,8 +18,7 @@ const Z_NEAR: f32 = 0.5;
 const Z_FAR: f32 = 400.0;
 /// At zoom 1.0 the board's bounding sphere fills this fraction of the stage's short side.
 const FILL: f32 = 0.92;
-/// Magnification over the fit distance: 1 fits the whole board from any angle. The framed
-/// start view is at most about 2, so 8 lets the player get about 4x closer than that.
+/// Magnification over the fit distance: 1 fits the whole board from any angle.
 const ZOOM_RANGE: (f32, f32) = (0.6, 8.0);
 const PITCH_RANGE: (f32, f32) = (12.0 * std::f32::consts::PI / 180.0, 85.0 * std::f32::consts::PI / 180.0);
 const DEFAULT_PITCH: f32 = 55.0 * std::f32::consts::PI / 180.0;
@@ -592,8 +591,6 @@ mod tests {
         }
     }
 
-    /// The fixture is wide, so the test above checks horizontal tightness. Generated maps can
-    /// be tall, so here the tight axis is whichever one the stage runs out of first.
     #[test]
     fn framed_camera_fits_generated_maps_tightly_and_leaves_room_to_zoom() {
         for seed in 0..30 {

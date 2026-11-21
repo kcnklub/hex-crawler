@@ -1,12 +1,11 @@
 pub trait Rng {
-    /// Uniform integer in `0..n`. Callers never pass 0.
+    /// Uniform integer in `0..n`.
     fn below(&mut self, n: u32) -> u32;
 
     fn d6(&mut self) -> u8 {
         self.below(6) as u8 + 1
     }
 
-    /// Fisher-Yates from the back, the draw sequence scripted initiative tests rely on.
     fn shuffle<T>(&mut self, xs: &mut [T]) {
         for i in (1..xs.len()).rev() {
             let j = self.below(i as u32 + 1) as usize;
@@ -14,7 +13,6 @@ pub trait Rng {
         }
     }
 
-    /// `None` on an empty slice, so no caller can reach `below(0)`.
     fn choose<'a, T>(&mut self, xs: &'a [T]) -> Option<&'a T> {
         if xs.is_empty() {
             None
@@ -36,7 +34,6 @@ pub mod doubles {
         }
     }
 
-    /// Replays scripted `below` results modulo `n`, then 0 once empty; d6 faces are `value + 1`.
     pub struct Script(pub Vec<u32>);
 
     impl Rng for Script {
@@ -49,13 +46,11 @@ pub mod doubles {
         }
     }
 
-    /// Seeded LCG (Knuth's MMIX constants) for property tests over many reproducible draws.
     pub struct Lcg(pub u64);
 
     impl Rng for Lcg {
         fn below(&mut self, n: u32) -> u32 {
             self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            // The high bits of an LCG are the well-mixed ones.
             ((self.0 >> 33) % n as u64) as u32
         }
     }

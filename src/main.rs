@@ -54,8 +54,6 @@ fn parse_probe(s: &str) -> Option<OrbitCamera> {
     Some(OrbitCamera::posed(yaw.to_radians(), pitch.to_radians(), zoom))
 }
 
-/// `HEX_CRAWLER_SEED=<u64>` replays a map; pair it with `HEX_CRAWLER_PROBE` for a
-/// reproducible screenshot.
 fn parse_seed(s: &str) -> Option<u64> {
     s.trim().parse().ok()
 }
@@ -111,7 +109,7 @@ async fn main() {
         if matches!(game.phase, Phase::Victory | Phase::Defeat) {
             if is_key_pressed(KeyCode::R) {
                 game = Game::new(&mut rng);
-                camera = probe; // `None` re-frames against the new board next frame
+                camera = probe;
             }
         } else {
             let command = read_keyboard_command(&game)

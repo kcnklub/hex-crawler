@@ -16,8 +16,7 @@ const TILE_DEPTH: f32 = 0.25;
 const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
 const HINT_Y: f32 = INLAY_LIFT + 0.012; // every flat overlay sits at or above this
 
-/// Inlay shades cycled by piece, so the board reads as assembled tiles.
-const FLOOR: [Color; 4] = [
+const PIECE_INLAYS: [Color; 4] = [
     Color::new(0.20, 0.21, 0.25, 1.0),
     Color::new(0.25, 0.23, 0.27, 1.0),
     Color::new(0.18, 0.24, 0.25, 1.0),
@@ -26,8 +25,6 @@ const FLOOR: [Color; 4] = [
 const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
 const COVER: Color = Color::new(0.42, 0.37, 0.31, 1.0);
 const COVER_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
-/// Low on purpose: picking hits the ground plane, so a tall prop would send a click on its
-/// top face to the hex behind it.
 const COVER_HEIGHT: f32 = 0.30;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
@@ -132,7 +129,7 @@ pub fn draw_world(
     let hex = DrawCylinderParams { sides: 6, ..Default::default() };
     for (h, cell) in game.board.cells() {
         let c = world_of(h);
-        let inlay = FLOOR[cell.piece as usize % FLOOR.len()];
+        let inlay = PIECE_INLAYS[cell.piece as usize % PIECE_INLAYS.len()];
         draw_cylinder_ex(c - vec3(0.0, TILE_DEPTH, 0.0), 0.97 * HEX_R, 0.97 * HEX_R, TILE_DEPTH, None, FLOOR_EDGE, hex.clone());
         draw_cylinder_ex(c, 0.90 * HEX_R, 0.90 * HEX_R, INLAY_LIFT, None, inlay, hex.clone());
         if cell.terrain == Terrain::Cover {
