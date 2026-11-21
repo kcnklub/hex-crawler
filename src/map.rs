@@ -14,78 +14,106 @@ struct Piece {
 
 const CATALOGUE: &[Piece] = &[
     Piece { name: "Plinth", art: &[
-        "  . .",
-        " . # .",
-        "  . .",
+        r"    .   .",
+        r"",
+        r"  .   #   .",
+        r"",
+        r"    .   .",
     ]},
     Piece { name: "Gantry", art: &[
-        ". . .",
-        " . . .",
+        r".   .   .",
+        r"",
+        r"  .   .   .",
     ]},
     Piece { name: "Causeway", art: &[
-        ". . . .",
-        " . . . .",
+        r".   .   .   .",
+        r"",
+        r"  .   .   .   .",
     ]},
     Piece { name: "Rampart", art: &[
-        "# # #",
-        " . . .",
-        "  . .",
+        r"#   #   #",
+        r"",
+        r"  .   .   .",
+        r"",
+        r"    .   .",
     ]},
     Piece { name: "Doorway", art: &[
-        "  . . .",
-        " # . . #",
+        r"    .   .   .",
+        r"",
+        r"  #   .   .   #",
     ]},
     Piece { name: "Stair", art: &[
-        ". .",
-        " . . .",
-        "  . . #",
+        r".   .",
+        r"",
+        r"  .   .   .",
+        r"",
+        r"    .   .   #",
     ]},
     Piece { name: "Wedge", art: &[
-        ". . .",
-        " . .",
-        "  .",
+        r".   .   .",
+        r"",
+        r"  .   .",
+        r"",
+        r"    .",
     ]},
     Piece { name: "Bastion", art: &[
-        "  # .",
-        " . . .",
-        "  . . #",
+        r"    #   .",
+        r"",
+        r"  .   .   .",
+        r"",
+        r"    .   .   #",
     ]},
     Piece { name: "Bulwark", art: &[
-        ". . . #",
-        " . . #",
+        r".   .   .   #",
+        r"",
+        r"  .   .   #",
     ]},
     Piece { name: "Cloister", art: &[
-        "  . .",
-        " . . .",
-        "  # #",
+        r"    .   .",
+        r"",
+        r"  .   .   .",
+        r"",
+        r"    #   #",
     ]},
     Piece { name: "Spur", art: &[
-        "#",
-        " . .",
-        "  . .",
-        "   . .",
+        r"#",
+        r"",
+        r"  .   .",
+        r"",
+        r"    .   .",
+        r"",
+        r"      .   .",
     ]},
     Piece { name: "Gatehouse", art: &[
-        "  . .",
-        " # . . #",
-        "  . .",
+        r"    .   .",
+        r"",
+        r"  #   .   .   #",
+        r"",
+        r"    .   .",
     ]},
 ];
 
 impl Piece {
+    /// Line `l`, column `x` is the doubled axial point `((x - l) / 2, l)`: twice a hex centre
+    /// when both coordinates are even. A hex step is 4 columns by 2 lines, about square in a
+    /// terminal, so the art is a faithful picture. Panics, naming the piece, on a glyph
+    /// anywhere else.
     fn cells(&self) -> Vec<(Hex, Terrain)> {
         let mut out = Vec::new();
-        for (r, line) in self.art.iter().enumerate() {
-            for (c, ch) in line.chars().enumerate() {
-                let terrain = match ch {
-                    ' ' => continue,
-                    '.' => Terrain::Open,
-                    '#' => Terrain::Blocked,
-                    _ => panic!("{}: {ch:?} at line {r} column {c}", self.name),
+        for (l, line) in self.art.iter().enumerate() {
+            for (x, ch) in line.chars().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let (x, l) = (x as i32, l as i32);
+                assert!((x - l).rem_euclid(2) == 0, "{}: line {l} column {x} is between sites", self.name);
+                let (sq, sr) = ((x - l) / 2, l);
+                let terrain = match (sq.rem_euclid(2), sr.rem_euclid(2), ch) {
+                    (0, 0, '.') => Terrain::Open,
+                    (0, 0, '#') => Terrain::Blocked,
+                    _ => panic!("{}: {ch:?} at line {l} column {x} is not a hex", self.name),
                 };
-                let (c, r) = (c as i32, r as i32);
-                assert!((c - r).rem_euclid(2) == 0, "{}: line {r} column {c} is between hexes", self.name);
-                out.push((Hex::new((c - r) / 2, r), terrain));
+                out.push((Hex::new(sq / 2, sr / 2), terrain));
             }
         }
         out
