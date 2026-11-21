@@ -126,6 +126,16 @@ impl Default for OrbitCamera {
 }
 
 impl OrbitCamera {
+    /// A fixed pose (radians, magnification), clamped like `apply` would leave it.
+    pub fn posed(yaw: f32, pitch: f32, zoom: f32) -> OrbitCamera {
+        OrbitCamera {
+            yaw: yaw.rem_euclid(std::f32::consts::TAU),
+            pitch: pitch.clamp(PITCH_RANGE.0, PITCH_RANGE.1),
+            zoom: zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
+            pan: Vec2::ZERO,
+        }
+    }
+
     pub fn apply(&mut self, input: &CameraInput, dt: f32, f: &Framing, c: Canvas) {
         // Grab semantics: dragging right swings the camera left so the board follows the hand;
         // dragging down raises the camera.

@@ -42,6 +42,14 @@ fn read_camera_input(cursor: Vec2, last_cursor: Vec2) -> CameraInput {
     }
 }
 
+/// `HEX_CRAWLER_PROBE="yaw,pitch,zoom"` (degrees, degrees, magnification) pins the camera so a
+/// screenshot shows a known pose; synthetic input cannot reach the window to orbit it.
+fn parse_probe(s: &str) -> Option<OrbitCamera> {
+    let v: Vec<f32> = s.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let [yaw, pitch, zoom] = v[..] else { return None };
+    Some(OrbitCamera::posed(yaw.to_radians(), pitch.to_radians(), zoom))
+}
+
 /// Keyboard shortcuts exist only on the explorer's activation, like the dice they drive.
 fn read_keyboard_command(game: &Game) -> Option<Command> {
     if !matches!(game.phase, Phase::ExplorerActivation { .. }) {
@@ -66,18 +74,21 @@ async fn main() {
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
-    let mut camera: Option<OrbitCamera> = None; // framed on the first frame, when the live size is known
+    let probe = std::env::var("HEX_CRAWLER_PROBE").ok().map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
+    let mut camera = probe; // otherwise framed on the first frame, when the live size is known
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
         let hud = HudLayout::new(vec2(screen_width(), screen_height()));
         let framing = Framing::of(&game.board);
         let framed = || OrbitCamera::framed(&framing, &game.board.floor, hud.canvas());
         let cam = camera.get_or_insert_with(framed);
-        if is_key_pressed(KeyCode::Home) {
-            *cam = framed();
-        }
         let cursor: Vec2 = mouse_position().into();
-        cam.apply(&read_camera_input(cursor, last_cursor), get_frame_time(), &framing, hud.canvas());
+        if probe.is_none() {
+            if is_key_pressed(KeyCode::Home) {
+                *cam = framed();
+            }
+            cam.apply(&read_camera_input(cursor, last_cursor), get_frame_time(), &framing, hud.canvas());
+        }
         last_cursor = cursor;
         let view = cam.view(&framing, hud.canvas());
 
@@ -107,5 +118,20 @@ async fn main() {
         draw_nameplates(&game, &view, &hud);
         draw_hud(&game, &hud, aim);
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_parses_degrees_and_rejects_malformed_input() {
+        let cam = parse_probe("120, 25, 3").unwrap();
+        assert_eq!(cam, OrbitCamera::posed(120f32.to_radians(), 25f32.to_radians(), 3.0));
+        assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
+        for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
+            assert_eq!(parse_probe(bad), None, "{bad:?}");
+        }
     }
 }
