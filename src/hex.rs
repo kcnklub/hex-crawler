@@ -115,6 +115,30 @@ pub struct Board {
     cover: BTreeSet<Edge>,
 }
 
+/// What one hex means to one mover's walk. The board knows nothing of units; it sees only these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Footing {
+    Free,
+    PassOnly,
+    Wall,
+}
+
+/// Per-hex footing for one mover; hexes not listed are Free.
+#[derive(Clone, Debug, Default)]
+pub struct Traffic(HashMap<Hex, Footing>);
+
+impl FromIterator<(Hex, Footing)> for Traffic {
+    fn from_iter<I: IntoIterator<Item = (Hex, Footing)>>(iter: I) -> Traffic {
+        Traffic(iter.into_iter().collect())
+    }
+}
+
+impl Traffic {
+    pub fn footing(&self, hex: Hex) -> Footing {
+        self.0.get(&hex).copied().unwrap_or(Footing::Free)
+    }
+}
+
 /// Where each side starts: distinct open hexes in one walkable area.
 #[derive(Debug)]
 pub struct Deployment {
@@ -158,7 +182,7 @@ impl Board {
     /// Panics if the open area holding the first open hex has fewer than `explorers + drones`
     /// hexes.
     pub fn deployment(&self, explorers: usize, drones: usize) -> Deployment {
-        let none = HashSet::new();
+        let none = Traffic::default();
         let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
         let farthest = |dist: &HashMap<Hex, u32>| {
             let best = open.iter().filter(|h| dist.contains_key(h)).max_by_key(|&&h| (dist[&h], Reverse(h)));
@@ -203,18 +227,25 @@ impl Board {
         Board::new(floor.into_iter().map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })), [])
     }
 
-    fn walkable(&self, hex: Hex, blocked: &HashSet<Hex>) -> bool {
-        self.terrain(hex) == Some(Terrain::Open) && !blocked.contains(&hex)
+    fn passable(&self, hex: Hex, traffic: &Traffic) -> bool {
+        self.terrain(hex) == Some(Terrain::Open) && traffic.footing(hex) != Footing::Wall
     }
 
-    /// Hexes reachable from `from` in at most `max_steps` steps, not counting `from` itself.
-    pub fn reachable(&self, from: Hex, max_steps: u32, blocked: &HashSet<Hex>) -> HashSet<Hex> {
-        let mut out: HashSet<Hex> = self.walk_distances(&[from], max_steps, blocked).into_keys().collect();
-        out.remove(&from);
-        out
+    fn stoppable(&self, hex: Hex, traffic: &Traffic) -> bool {
+        self.terrain(hex) == Some(Terrain::Open) && traffic.footing(hex) == Footing::Free
     }
 
-    fn walk_distances(&self, from: &[Hex], max_steps: u32, blocked: &HashSet<Hex>) -> HashMap<Hex, u32> {
+    /// Hexes a mover can end on within `max_steps`, not counting `from`. The walk crosses
+    /// PassOnly hexes but never ends on them.
+    pub fn reachable(&self, from: Hex, max_steps: u32, traffic: &Traffic) -> HashSet<Hex> {
+        self.walk_distances(&[from], max_steps, traffic)
+            .into_keys()
+            .filter(|&h| h != from && self.stoppable(h, traffic))
+            .collect()
+    }
+
+    /// Origins are seeded whatever their footing: a drone's target is a Wall to it.
+    fn walk_distances(&self, from: &[Hex], max_steps: u32, traffic: &Traffic) -> HashMap<Hex, u32> {
         let mut dist: HashMap<Hex, u32> = from.iter().map(|&h| (h, 0)).collect();
         let mut queue: VecDeque<Hex> = from.iter().copied().collect();
         while let Some(cur) = queue.pop_front() {
@@ -223,7 +254,7 @@ impl Board {
                 continue;
             }
             for n in cur.neighbors() {
-                if self.walkable(n, blocked) && !dist.contains_key(&n) {
+                if self.passable(n, traffic) && !dist.contains_key(&n) {
                     dist.insert(n, d + 1);
                     queue.push_back(n);
                 }
@@ -239,11 +270,9 @@ impl Board {
         from: Hex,
         target: Hex,
         max_steps: u32,
-        blocked: &HashSet<Hex>,
+        traffic: &Traffic,
     ) -> Hex {
-        // Walking distance is measured from the target, so the target's own (occupied) hex
-        // must be allowed as the BFS origin.
-        let to_target = self.walk_distances(&[target], u32::MAX, blocked);
+        let to_target = self.walk_distances(&[target], u32::MAX, traffic);
         let score = |h: Hex| {
             (
                 to_target.get(&h).copied().unwrap_or(u32::MAX),
@@ -252,7 +281,7 @@ impl Board {
         };
         let mut best = from;
         let mut candidates: Vec<Hex> = self
-            .reachable(from, max_steps, blocked)
+            .reachable(from, max_steps, traffic)
             .into_iter()
             .collect();
         candidates.sort();
@@ -331,24 +360,32 @@ mod tests {
     #[test]
     fn reachable_respects_range() {
         let board = line_board(10);
-        let got = board.reachable(Hex::new(0, 0), 3, &HashSet::new());
+        let got = board.reachable(Hex::new(0, 0), 3, &Traffic::default());
         let want: HashSet<Hex> = (1..=3).map(|q| Hex::new(q, 0)).collect();
         assert_eq!(got, want);
     }
 
     #[test]
-    fn reachable_cannot_pass_through_blockers() {
+    fn reachable_cannot_pass_through_walls() {
         let board = line_board(10);
-        let blocked = HashSet::from([Hex::new(2, 0)]);
-        let got = board.reachable(Hex::new(0, 0), 5, &blocked);
+        let traffic = Traffic::from_iter([(Hex::new(2, 0), Footing::Wall)]);
+        let got = board.reachable(Hex::new(0, 0), 5, &traffic);
         assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
     }
 
     #[test]
-    fn step_toward_closes_distance_and_stops_short_of_occupied_target() {
+    fn reachable_passes_through_pass_only_without_stopping() {
+        let board = line_board(10);
+        let traffic = Traffic::from_iter([(Hex::new(2, 0), Footing::PassOnly)]);
+        let got = board.reachable(Hex::new(0, 0), 3, &traffic);
+        assert_eq!(got, HashSet::from([Hex::new(1, 0), Hex::new(3, 0)]));
+    }
+
+    #[test]
+    fn step_toward_closes_distance_and_stops_short_of_a_walled_target() {
         let board = line_board(10);
         let target = Hex::new(5, 0);
-        let blocked = HashSet::from([target]);
+        let blocked = Traffic::from_iter([(target, Footing::Wall)]);
         assert_eq!(
             board.step_toward(Hex::new(0, 0), target, 2, &blocked),
             Hex::new(2, 0)
@@ -365,7 +402,7 @@ mod tests {
             let terrain = if q == 2 { Terrain::Blocked } else { Terrain::Open };
             (Hex::new(q, 0), Cell { terrain, piece: 0 })
         }), []);
-        let got = board.reachable(Hex::new(0, 0), 5, &HashSet::new());
+        let got = board.reachable(Hex::new(0, 0), 5, &Traffic::default());
         assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
     }
 
@@ -394,7 +431,7 @@ mod tests {
     fn cover_stands_between_hexes_but_never_blocks_movement() {
         let h = Hex::new;
         let board = Board::new(line_cells(6), [Edge::between(h(1, 0), h(2, 0)), Edge::between(h(3, 0), h(4, 0))]);
-        let none = HashSet::new();
+        let none = Traffic::default();
         assert_eq!(board.reachable(h(0, 0), 5, &none), line_board(6).reachable(h(0, 0), 5, &none));
         assert_eq!(board.step_toward(h(0, 0), h(5, 0), 5, &none), h(5, 0));
         assert!(board.cover_between(h(2, 0), h(1, 0)));

@@ -327,7 +327,7 @@ impl View {
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
         match (sphere_hit, ground_hit) {
             (Some((_, id)), _) => Some(Pick::Unit(id)),
-            (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(match game.unit_at(h) {
+            (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(match game.stacks().get(&h).and_then(|s| s.first()) {
                 Some(u) => Pick::Unit(u.id),
                 None => Pick::Hex(h),
             }),

@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use crate::hex::{Board, Deployment, Hex};
+use crate::hex::{Board, Deployment, Footing, Hex, Traffic};
 use crate::map;
 use crate::rng::Rng;
 
@@ -12,10 +12,50 @@ pub enum Kind {
     Drone,
 }
 
+/// How much of a hex a unit takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Small,
+    Medium,
+    #[cfg_attr(not(test), expect(dead_code, reason = "no Large kind yet; tests cover it"))]
+    Large,
+}
+
+/// A hex is six shares, so "a medium and a small fit, two smalls and a medium do not" is exact
+/// integer arithmetic.
+pub const HEX_SHARES: u8 = 6;
+
+impl Size {
+    #[cfg(test)]
+    pub const ALL: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
+
+    pub const fn shares(self) -> u8 {
+        match self {
+            Size::Small => 2,
+            Size::Medium => 3,
+            Size::Large => 6,
+        }
+    }
+}
+
+/// Whether units of these sizes fit in one hex together. The only capacity rule.
+pub fn fits(sizes: impl IntoIterator<Item = Size>) -> bool {
+    sizes.into_iter().map(Size::shares).sum::<u8>() <= HEX_SHARES
+}
+
+/// Units of different sides are hostile and never share a hex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Explorers,
+    Enemies,
+}
+
 pub struct Stats {
     pub name: &'static str,
     pub max_hp: i32,
     pub move_hexes: u32,
+    pub size: Size,
+    pub side: Side,
 }
 
 pub fn stats(kind: Kind) -> Stats {
@@ -24,12 +64,29 @@ pub fn stats(kind: Kind) -> Stats {
             name: "Explorer",
             max_hp: 4,
             move_hexes: 3,
+            size: Size::Medium,
+            side: Side::Explorers,
         },
         Kind::Drone => Stats {
             name: "Spindle Drone",
             max_hp: 3,
             move_hexes: 2,
+            size: Size::Small,
+            side: Side::Enemies,
         },
+    }
+}
+
+/// How a mover of `size` and `side` may treat a hex already holding `others`. The single
+/// statement of the sharing rule.
+fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
+    let others_stats = || others.iter().map(|u| stats(u.kind));
+    if others_stats().any(|s| s.side != side) {
+        Footing::Wall
+    } else if fits(others_stats().map(|s| s.size).chain([size])) {
+        Footing::Free
+    } else {
+        Footing::PassOnly
     }
 }
 
@@ -136,7 +193,13 @@ impl Game {
         Game::with_units(board, units, rng)
     }
 
+    /// Panics unless every unit stands where the sharing rule lets it stand.
     pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Game {
+        for u in &units {
+            let others: Vec<&Unit> = units.iter().filter(|o| o.pos == u.pos && o.id != u.id).collect();
+            let s = stats(u.kind);
+            assert_eq!(footing(s.size, s.side, &others), Footing::Free, "{} cannot stand on {:?}", u.label(), u.pos);
+        }
         let mut game = Game {
             board,
             units,
@@ -156,8 +219,16 @@ impl Game {
         self.units.iter().find(|u| u.id == id)
     }
 
-    pub fn unit_at(&self, hex: Hex) -> Option<&Unit> {
-        self.units.iter().find(|u| u.pos == hex)
+    /// Units grouped by hex, each group in id order.
+    pub fn stacks(&self) -> BTreeMap<Hex, Vec<&Unit>> {
+        let mut stacks: BTreeMap<Hex, Vec<&Unit>> = BTreeMap::new();
+        for u in &self.units {
+            stacks.entry(u.pos).or_default().push(u);
+        }
+        for stack in stacks.values_mut() {
+            stack.sort_by_key(|u| u.id);
+        }
+        stacks
     }
 
     pub fn active_unit(&self) -> Option<UnitId> {
@@ -169,11 +240,16 @@ impl Game {
         }
     }
 
-    fn occupied_except(&self, id: UnitId) -> HashSet<Hex> {
-        self.units
-            .iter()
-            .filter(|u| u.id != id)
-            .map(|u| u.pos)
+    /// What every occupied hex means for `mover`'s walk.
+    fn traffic(&self, mover: UnitId) -> Traffic {
+        let s = stats(self.unit(mover).expect("a living mover").kind);
+        self.stacks()
+            .into_iter()
+            .map(|(h, mut stack)| {
+                stack.retain(|u| u.id != mover);
+                (h, footing(s.size, s.side, &stack))
+            })
+            .filter(|&(_, f)| f != Footing::Free)
             .collect()
     }
 
@@ -280,7 +356,7 @@ impl Game {
         self.board.reachable(
             unit.pos,
             stats(unit.kind).move_hexes,
-            &self.occupied_except(id),
+            &self.traffic(id),
         )
     }
 
@@ -399,12 +475,11 @@ impl Game {
                 .min_by_key(|u| (u.pos.distance(drone.pos), u.id))
                 .map(|u| u.pos);
             if let Some(target) = nearest {
-                let blocked = self.occupied_except(id);
                 let dest = self.board.step_toward(
                     drone.pos,
                     target,
                     stats(drone.kind).move_hexes,
-                    &blocked,
+                    &self.traffic(id),
                 );
                 if dest != drone.pos {
                     self.units.iter_mut().find(|u| u.id == id).unwrap().pos = dest;
@@ -622,5 +697,112 @@ mod tests {
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![3]));
         assert_eq!(game.unit(3).unwrap().pos, h(1));
         assert_eq!(game.unit(1).unwrap().hp, 3);
+    }
+
+    #[test]
+    fn fits_table_covers_every_size() {
+        use Size::{Large as L, Medium as M, Small as S};
+        assert!(Size::ALL.iter().all(|&s| fits([s])), "any one unit fits an empty hex");
+        for ok in [&[S, S, S][..], &[M, M], &[L], &[M, S], &[S, S]] {
+            assert!(fits(ok.iter().copied()), "{ok:?} should fit");
+        }
+        for over in [&[S, S, M][..], &[L, S], &[M, M, S], &[S, S, S, S]] {
+            assert!(!fits(over.iter().copied()), "{over:?} should not fit");
+        }
+    }
+
+    #[test]
+    fn footing_walls_foes_and_counts_room_among_friends() {
+        let e = |id| Unit::new(id, Kind::Explorer, h(0));
+        let d = |id| Unit::new(id, Kind::Drone, h(0));
+        let (e1, e2, d1, d2) = (e(1), e(2), d(3), d(4));
+        assert_eq!(footing(Size::Medium, Side::Explorers, &[&d1]), Footing::Wall, "a foe walls even with room");
+        assert_eq!(footing(Size::Medium, Side::Explorers, &[&e1, &e2]), Footing::PassOnly);
+        assert_eq!(footing(Size::Medium, Side::Explorers, &[&e1]), Footing::Free);
+        assert_eq!(footing(Size::Small, Side::Enemies, &[&d1, &d2]), Footing::Free);
+        assert_eq!(footing(Size::Large, Side::Enemies, &[&d1]), Footing::PassOnly);
+        assert_eq!(footing(Size::Large, Side::Enemies, &[]), Footing::Free);
+    }
+
+    #[test]
+    fn explorer_may_join_one_friend() {
+        let mut game = explorer_turn(
+            vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Explorer, h(2)), Unit::new(3, Kind::Drone, h(11))],
+            [1, 2, 3, 4],
+        );
+        game.select_die(0);
+        assert_eq!(game.try_move(h(2)), Ok(()));
+        assert_eq!(game.stacks()[&h(2)].iter().map(|u| u.id).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn explorer_passes_a_full_friend_hex_but_cannot_stop_on_it() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Explorer, h(2)),
+                Unit::new(3, Kind::Explorer, h(2)),
+                Unit::new(4, Kind::Drone, h(11)),
+            ],
+            [1, 2, 3, 4],
+        );
+        game.select_die(0);
+        assert_eq!(game.move_targets(), HashSet::from([h(1), h(3)]));
+        assert_eq!(game.try_move(h(2)), Err(ActionError::OutOfReach));
+        assert_eq!((game.unit(1).unwrap().pos, spent_count(&game)), (h(0), 0));
+    }
+
+    #[test]
+    fn explorers_cannot_enter_or_cross_a_drone_hex() {
+        let mut game = explorer_turn(
+            vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(1))],
+            [1, 2, 3, 4],
+        );
+        game.select_die(0);
+        assert!(game.move_targets().is_empty());
+    }
+
+    #[test]
+    fn three_drones_stack_and_a_fourth_flows_past_the_full_hex() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(5)),
+            Unit::new(3, Kind::Drone, h(5)),
+            Unit::new(4, Kind::Drone, h(5)),
+            Unit::new(5, Kind::Drone, h(6)),
+        ];
+        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        game.begin_activation(5, &mut Script(vec![]));
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(game.unit(5).unwrap().pos, h(4));
+        assert_eq!(game.stacks()[&h(5)].len(), 3);
+    }
+
+    #[test]
+    fn drone_joins_a_friend_beside_its_prey_and_zaps() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(1)),
+            Unit::new(3, Kind::Drone, h(3)),
+        ];
+        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        game.begin_activation(3, &mut Script(vec![]));
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![3]));
+        assert_eq!(game.unit(3).unwrap().pos, h(1));
+        assert_eq!(game.unit(1).unwrap().hp, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot stand on")]
+    fn with_units_rejects_foes_on_one_hex() {
+        let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(0))];
+        Game::with_units(line_board(3), units, &mut Script(vec![]));
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot stand on")]
+    fn with_units_rejects_an_overfull_hex() {
+        let units = (1..=3).map(|id| Unit::new(id, Kind::Explorer, h(0))).collect();
+        Game::with_units(line_board(3), units, &mut Script(vec![]));
     }
 }

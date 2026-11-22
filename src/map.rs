@@ -261,6 +261,7 @@ mod tests {
 
     use super::*;
     use crate::game::{Kind, stats};
+    use crate::hex::Traffic;
     use crate::rng::doubles::{Lcg, Script, Zero};
     use crate::view::wall_span;
 
@@ -418,7 +419,7 @@ mod tests {
             for &h in &open {
                 let mut rest = open.clone();
                 rest.remove(&h);
-                assert!(connected(&rest), "a unit on {h:?} would cut the map");
+                assert!(connected(&rest), "a hostile unit on {h:?} would cut the map");
             }
         }
     }
@@ -475,7 +476,7 @@ mod tests {
 
     #[test]
     fn generated_maps_deploy_both_sides_apart_on_open_floor() {
-        let none = HashSet::new();
+        let none = Traffic::default();
         let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
         let zap_reach = drone_move + 1;
         let one_exchange = explorer_move + drone_move + 1;
