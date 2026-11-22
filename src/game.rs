@@ -98,7 +98,9 @@ fn standoff() -> Standoff {
 }
 
 const EXPLORERS: usize = 4;
-const ENEMY_GROUPS: [usize; 1] = [4];
+const GROUP_SIZE: usize = 4;
+const MIN_GROUPS: usize = 2;
+const MAX_GROUPS: usize = 4;
 const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
@@ -199,7 +201,8 @@ pub struct Game {
 impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
-        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &ENEMY_GROUPS, standoff(), rng);
+        let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
+        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &vec![GROUP_SIZE; count], standoff(), rng);
         let explorers = explorers.into_iter().map(|h| Unit::new(0, Kind::Explorer, h));
         let drones = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
             hexes.into_iter().map(move |h| Unit::new(0, Kind::Drone, h).in_group(g))
@@ -575,20 +578,26 @@ mod tests {
     }
 
     #[test]
-    fn new_game_places_four_explorers_and_one_group_of_four_drones_on_distinct_floor() {
-        let games = (0..5).map(|s| Game::new(&mut Lcg(s))).chain([Game::new(&mut Script(vec![]))]);
+    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_drones() {
+        let games = (0..50).map(|s| Game::new(&mut Lcg(s))).chain([Game::new(&mut Script(vec![]))]);
+        let mut seen = HashSet::new();
         for game in games {
-            let count = |k| game.units.iter().filter(|u| u.kind == k).count();
-            assert_eq!((count(Kind::Explorer), count(Kind::Drone)), (4, 4));
+            let drones: Vec<&Unit> = game.units.iter().filter(|u| u.kind == Kind::Drone).collect();
+            let n = drones.len() / 4;
+            assert_eq!((game.units.len() - drones.len(), drones.len() % 4), (4, 0));
+            let groups: HashSet<Option<GroupId>> = drones.iter().map(|u| u.group).collect();
+            assert_eq!(groups, (1..=n as GroupId).map(Some).collect());
+            for g in 1..=n as GroupId {
+                assert!(connected(&game.members(Slot::Group(g)).iter().map(|u| u.pos).collect()));
+            }
             let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
-            assert_eq!(spots.len(), 8);
+            assert_eq!(spots.len(), game.units.len());
             assert!(spots.iter().all(|&p| game.board.terrain(p) == Some(Terrain::Open)));
-            let groups: HashSet<Option<GroupId>> = game.units.iter().filter(|u| u.kind == Kind::Drone).map(|u| u.group).collect();
-            assert_eq!(groups, HashSet::from([Some(1)]));
-            assert!(connected(&game.members(Slot::Group(1)).iter().map(|u| u.pos).collect()));
             assert!(game.units.iter().all(|u| u.kind == Kind::Drone || u.group.is_none()));
-            assert_eq!(game.round.order.len(), 5);
+            assert_eq!(game.round.order.len(), 4 + n);
+            seen.insert(n);
         }
+        assert_eq!(seen, HashSet::from([2, 3, 4]));
     }
 
     #[test]
@@ -693,17 +702,18 @@ mod tests {
     }
 
     #[test]
-    fn initiative_gives_each_explorer_a_slot_and_the_group_one() {
+    fn initiative_gives_each_explorer_a_slot_and_each_group_one() {
         let units: Vec<Unit> = (1..=8)
             .map(|id| match id {
                 1..=4 => Unit::new(id, Kind::Explorer, h(id as i32)),
-                _ => Unit::new(id, Kind::Drone, h(id as i32)).in_group(1),
+                5 | 6 => Unit::new(id, Kind::Drone, h(id as i32)).in_group(1),
+                _ => Unit::new(id, Kind::Drone, h(id as i32)).in_group(2),
             })
             .collect();
         let game = Game::with_units(line_board(12), units, &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]));
         let order = &game.round.order;
-        let want = (1..=4).map(Slot::Unit).chain([Slot::Group(1)]);
-        assert_eq!(order.len(), 5, "{order:?}");
+        let want = (1..=4).map(Slot::Unit).chain([Slot::Group(1), Slot::Group(2)]);
+        assert_eq!(order.len(), 6, "{order:?}");
         assert!(want.into_iter().all(|s| order.contains(&s)), "{order:?}");
     }
 
