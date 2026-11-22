@@ -798,6 +798,22 @@ mod tests {
     }
 
     #[test]
+    fn enemy_walks_around_to_an_explorer_it_can_reach() {
+        // Two corridors joined at q = 6; the gap between them is void.
+        let hook = (0..7).flat_map(|q| [Hex::new(q, 0), Hex::new(q, -2)]).chain([Hex::new(6, -1)]);
+        let board = Board::new(hook.map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })), []);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
+            Unit::new(2, Kind::Explorer, Hex::new(1, 0)),
+            Unit::new(3, Kind::Drone, Hex::new(0, -2)),
+        ];
+        let mut game = Game::with_units(board, units, &mut Script(vec![]));
+        game.begin_activation(3, &mut Script(vec![]));
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(game.unit(3).unwrap().pos, Hex::new(2, -2));
+    }
+
+    #[test]
     fn adjacent_enemy_attacks_instead_of_moving() {
         let units = vec![
             Unit::new(1, Kind::Explorer, h(0)),
