@@ -2,7 +2,7 @@
 
 use macroquad::math::{Rect, Vec2, vec2};
 
-use crate::game::{Game, Phase, UnitId, stats};
+use crate::game::{Game, Phase, Side, UnitId, stats};
 use crate::hex::Hex;
 use crate::rng::Rng;
 use crate::view::{Canvas, Pick, View};
@@ -107,13 +107,24 @@ pub enum Aim {
     Board(Pick),
 }
 
+/// A friend's sphere means its tile; the ground of a foe's tile means its lowest-id foe.
+fn intent(pick: Pick, side: Side, game: &Game) -> Pick {
+    match pick {
+        Pick::Unit(id) => match game.unit(id) {
+            Some(u) if stats(u.kind).side == side => Pick::Hex(u.pos),
+            _ => pick,
+        },
+        Pick::Hex(h) => game
+            .stacks()
+            .get(&h)
+            .and_then(|stack| stack.iter().find(|u| stats(u.kind).side != side))
+            .map_or(pick, |foe| Pick::Unit(foe.id)),
+    }
+}
+
 impl Aim {
     /// HUD first (it is drawn on top), then spheres, then ground. Only meaningful on the
     /// explorer's activation; in any other phase every click is ignored.
-    ///
-    /// The geometric pick is turned into intent for the active side: a friend's sphere means
-    /// its tile, and the ground of a foe's tile means its lowest-id foe, so a drone stays
-    /// clickable across its whole tile.
     pub fn resolve(mouse: Vec2, hud: &HudLayout, view: &View, game: &Game) -> Aim {
         let Phase::ExplorerActivation { unit, .. } = game.phase else {
             return Aim::Nothing;
@@ -125,18 +136,7 @@ impl Aim {
             return Aim::Nothing;
         };
         let side = stats(game.unit(unit).expect("a living active unit").kind).side;
-        let pick = match pick {
-            Pick::Unit(id) => match game.unit(id) {
-                Some(u) if stats(u.kind).side == side => Pick::Hex(u.pos),
-                _ => pick,
-            },
-            Pick::Hex(h) => game
-                .stacks()
-                .get(&h)
-                .and_then(|stack| stack.iter().find(|u| stats(u.kind).side != side))
-                .map_or(pick, |foe| Pick::Unit(foe.id)),
-        };
-        Aim::Board(pick)
+        Aim::Board(intent(pick, side, game))
     }
 
     pub fn click(self) -> Option<Command> {
@@ -179,7 +179,6 @@ mod tests {
         game
     }
 
-    /// Explorer 2 is active with one selected die of `value`; the rest of `units` stand as given.
     fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
         let mut game = Game::with_units(Board::dungeon(), units, &mut Zero);
         game.phase = Phase::ExplorerActivation { unit: 2, dice: vec![Die { value, spent: false }], selected_die: Some(0) };

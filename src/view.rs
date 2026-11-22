@@ -10,9 +10,9 @@ use crate::hex::{Board, Edge, Hex, Terrain};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
 pub const HEX_R: f32 = 1.0;
-/// Flat-to-flat width of the tile inlay along world X. Units on one hex share this row, each
-/// taking a part proportional to its shares, so any stack that fits the rules fits the tile.
-const TILE_SPAN: f32 = 0.9 * 1.732_050_8 * HEX_R;
+const INLAY_FRACTION: f32 = 0.9;
+const SQRT_3: f32 = 1.732_050_8;
+const TILE_SPAN: f32 = INLAY_FRACTION * SQRT_3 * HEX_R;
 
 const FOVY: f32 = 40.0 * std::f32::consts::PI / 180.0;
 const Z_NEAR: f32 = 0.5;
@@ -42,7 +42,6 @@ pub fn hex_at(p: Vec3) -> Hex {
     Hex::from_pixel(p.x, p.z, HEX_R)
 }
 
-/// Never more than half the row part a unit of this size gets, so neighbours cannot overlap.
 pub fn sphere_radius(size: Size) -> f32 {
     HEX_R
         * match size {
@@ -52,12 +51,10 @@ pub fn sphere_radius(size: Size) -> f32 {
         }
 }
 
-/// Where one unit's sphere is. Drawing, rings, nameplates and picking all read this.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub id: UnitId,
     pub hex: Hex,
-    /// Position in its hex's row, in id order.
     pub slot: usize,
     pub centre: Vec3,
     pub radius: f32,
@@ -68,13 +65,11 @@ impl Placement {
         self.centre + vec3(0.0, self.radius, 0.0)
     }
 
-    /// The point on the tile directly under the sphere.
     pub fn base(&self) -> Vec3 {
         vec3(self.centre.x, 0.0, self.centre.z)
     }
 }
 
-/// Every living unit's sphere, the only place one is decided. Spheres rest on the tile top.
 pub fn placements(game: &Game) -> Vec<Placement> {
     let mut out = Vec::new();
     for (hex, stack) in game.stacks() {
@@ -87,7 +82,6 @@ pub fn placements(game: &Game) -> Vec<Placement> {
     out
 }
 
-/// Tile-local X offset and radius of each sphere in a row centred on the tile.
 fn row(sizes: &[Size]) -> Vec<(f32, f32)> {
     let part = |s: Size| TILE_SPAN * f32::from(s.shares()) / f32::from(HEX_SHARES);
     let mut x = -sizes.iter().map(|&s| part(s)).sum::<f32>() / 2.0;
@@ -301,8 +295,6 @@ pub struct Ray {
     pub dir: Vec3,
 }
 
-/// What is geometrically under the cursor on the board: a sphere, else open ground, whether or
-/// not units stand on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Unit(UnitId),
@@ -368,7 +360,6 @@ impl View {
         ray_ground(&ray).map(|t| ray.origin + ray.dir * t)
     }
 
-    /// Spheres first, nearest hit wins, then the ground plane.
     pub fn pick(&self, px: Vec2, game: &Game) -> Option<Pick> {
         let ray = self.ray_at(px);
         let sphere_hit = placements(game)

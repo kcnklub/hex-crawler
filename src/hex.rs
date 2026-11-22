@@ -115,7 +115,6 @@ pub struct Board {
     cover: BTreeSet<Edge>,
 }
 
-/// What one hex means to one mover's walk. The board knows nothing of units; it sees only these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Footing {
     Free,
@@ -123,7 +122,6 @@ pub enum Footing {
     Wall,
 }
 
-/// Per-hex footing for one mover; hexes not listed are Free.
 #[derive(Clone, Debug, Default)]
 pub struct Traffic(HashMap<Hex, Footing>);
 
@@ -235,8 +233,6 @@ impl Board {
         self.terrain(hex) == Some(Terrain::Open) && traffic.footing(hex) == Footing::Free
     }
 
-    /// Hexes a mover can end on within `max_steps`, not counting `from`. The walk crosses
-    /// PassOnly hexes but never ends on them.
     pub fn reachable(&self, from: Hex, max_steps: u32, traffic: &Traffic) -> HashSet<Hex> {
         self.walk_distances(&[from], max_steps, traffic)
             .into_keys()
@@ -244,7 +240,6 @@ impl Board {
             .collect()
     }
 
-    /// Origins are seeded whatever their footing: a drone's target is a Wall to it.
     fn walk_distances(&self, from: &[Hex], max_steps: u32, traffic: &Traffic) -> HashMap<Hex, u32> {
         let mut dist: HashMap<Hex, u32> = from.iter().map(|&h| (h, 0)).collect();
         let mut queue: VecDeque<Hex> = from.iter().copied().collect();

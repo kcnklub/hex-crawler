@@ -201,8 +201,7 @@ pub fn draw_world(
 }
 
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
-/// far to near so closer units paint over farther ones. Every other slot on a tile is raised a
-/// plate's height so neighbours' plates do not cover each other.
+/// far to near so closer units paint over farther ones.
 pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
     let s = hud.scale;
     let mut plates: Vec<_> = placements(game)
@@ -221,7 +220,8 @@ pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
         let pip_w = 7.0 * s;
         let w = dims.width.max(max as f32 * pip_w) + 8.0 * s;
         let h = dims.height + 5.0 * s + 8.0 * s;
-        let (x, y) = (top.x - w / 2.0, top.y - h - 4.0 * s - (slot % 2) as f32 * (h + 2.0 * s));
+        let stagger = (slot % 2) as f32 * (h + 2.0 * s);
+        let (x, y) = (top.x - w / 2.0, top.y - h - 4.0 * s - stagger);
         draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
         draw_text(&label, top.x - dims.width / 2.0, y + 4.0 * s + dims.height, size as f32, WHITE);
         let start = top.x - max as f32 * pip_w / 2.0;

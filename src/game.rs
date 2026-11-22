@@ -12,7 +12,6 @@ pub enum Kind {
     Drone,
 }
 
-/// How much of a hex a unit takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
     Small,
@@ -21,8 +20,6 @@ pub enum Size {
     Large,
 }
 
-/// A hex is six shares, so "a medium and a small fit, two smalls and a medium do not" is exact
-/// integer arithmetic.
 pub const HEX_SHARES: u8 = 6;
 
 impl Size {
@@ -38,12 +35,10 @@ impl Size {
     }
 }
 
-/// Whether units of these sizes fit in one hex together. The only capacity rule.
 pub fn fits(sizes: impl IntoIterator<Item = Size>) -> bool {
     sizes.into_iter().map(Size::shares).sum::<u8>() <= HEX_SHARES
 }
 
-/// Units of different sides are hostile and never share a hex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Explorers,
@@ -77,8 +72,6 @@ pub fn stats(kind: Kind) -> Stats {
     }
 }
 
-/// How a mover of `size` and `side` may treat a hex already holding `others`. The single
-/// statement of the sharing rule.
 fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     let others_stats = || others.iter().map(|u| stats(u.kind));
     if others_stats().any(|s| s.side != side) {
@@ -193,7 +186,6 @@ impl Game {
         Game::with_units(board, units, rng)
     }
 
-    /// Panics unless every unit stands where the sharing rule lets it stand.
     pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Game {
         for u in &units {
             let others: Vec<&Unit> = units.iter().filter(|o| o.pos == u.pos && o.id != u.id).collect();
@@ -219,7 +211,6 @@ impl Game {
         self.units.iter().find(|u| u.id == id)
     }
 
-    /// Units grouped by hex, each group in id order.
     pub fn stacks(&self) -> BTreeMap<Hex, Vec<&Unit>> {
         let mut stacks: BTreeMap<Hex, Vec<&Unit>> = BTreeMap::new();
         for u in &self.units {
@@ -240,7 +231,6 @@ impl Game {
         }
     }
 
-    /// What every occupied hex means for `mover`'s walk.
     fn traffic(&self, mover: UnitId) -> Traffic {
         let s = stats(self.unit(mover).expect("a living mover").kind);
         self.stacks()
