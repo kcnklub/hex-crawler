@@ -1,7 +1,7 @@
 //! Immediate-mode drawing. No decisions live here: positions come from `view`, rects from `hud`,
 //! rules from `game`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::f32::consts::{PI, TAU};
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
@@ -147,7 +147,7 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
-    moves: &HashSet<Hex>,
+    moves: &BTreeSet<Hex>,
     attacks: &[UnitId],
     hover: Option<Pick>,
 ) {

@@ -208,8 +208,8 @@ impl Board {
     }
 
     /// Hexes reachable from `from` in at most `max_steps` steps, not counting `from` itself.
-    pub fn reachable(&self, from: Hex, max_steps: u32, blocked: &HashSet<Hex>) -> HashSet<Hex> {
-        let mut out: HashSet<Hex> = self.walk_distances(&[from], max_steps, blocked).into_keys().collect();
+    pub fn reachable(&self, from: Hex, max_steps: u32, blocked: &HashSet<Hex>) -> BTreeSet<Hex> {
+        let mut out: BTreeSet<Hex> = self.walk_distances(&[from], max_steps, blocked).into_keys().collect();
         out.remove(&from);
         out
     }
@@ -251,12 +251,7 @@ impl Board {
             )
         };
         let mut best = from;
-        let mut candidates: Vec<Hex> = self
-            .reachable(from, max_steps, blocked)
-            .into_iter()
-            .collect();
-        candidates.sort();
-        for h in candidates {
+        for h in self.reachable(from, max_steps, blocked) {
             if score(h) < score(best) {
                 best = h;
             }
@@ -332,7 +327,7 @@ mod tests {
     fn reachable_respects_range() {
         let board = line_board(10);
         let got = board.reachable(Hex::new(0, 0), 3, &HashSet::new());
-        let want: HashSet<Hex> = (1..=3).map(|q| Hex::new(q, 0)).collect();
+        let want: BTreeSet<Hex> = (1..=3).map(|q| Hex::new(q, 0)).collect();
         assert_eq!(got, want);
     }
 
@@ -341,7 +336,7 @@ mod tests {
         let board = line_board(10);
         let blocked = HashSet::from([Hex::new(2, 0)]);
         let got = board.reachable(Hex::new(0, 0), 5, &blocked);
-        assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
+        assert_eq!(got, BTreeSet::from([Hex::new(1, 0)]));
     }
 
     #[test]
@@ -366,7 +361,7 @@ mod tests {
             (Hex::new(q, 0), Cell { terrain, piece: 0 })
         }), []);
         let got = board.reachable(Hex::new(0, 0), 5, &HashSet::new());
-        assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
+        assert_eq!(got, BTreeSet::from([Hex::new(1, 0)]));
     }
 
     #[test]

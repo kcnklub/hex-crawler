@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::hex::{Board, Deployment, Hex};
 use crate::map;
@@ -35,7 +35,7 @@ pub fn stats(kind: Kind) -> Stats {
 
 const EXPLORERS: usize = 4;
 const DRONES: usize = 4;
-const DICE_PER_ACTIVATION: usize = 4;
+pub const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
 
@@ -84,7 +84,7 @@ impl Action {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionError {
     NotExplorerTurn,
     NoDieSelected,
@@ -257,25 +257,41 @@ impl Game {
         }
     }
 
+    fn selected_index(&self) -> Option<usize> {
+        match self.phase {
+            Phase::ExplorerActivation { selected_die, .. } => selected_die,
+            _ => None,
+        }
+    }
+
     fn selected(&self) -> Option<(UnitId, Die)> {
         match &self.phase {
             Phase::ExplorerActivation {
                 unit,
                 dice,
                 selected_die: Some(i),
-            } => Some((*unit, dice[*i])),
+            } => dice.get(*i).map(|d| (*unit, *d)),
             _ => None,
         }
     }
 
-    /// Hexes the active explorer can move to with the selected die.
-    pub fn move_targets(&self) -> HashSet<Hex> {
-        let Some((id, die)) = self.selected() else {
-            return HashSet::new();
+    /// The active explorer and die `die`, if that die exists and is unspent.
+    fn unspent(&self, die: usize) -> Option<(UnitId, Die)> {
+        match &self.phase {
+            Phase::ExplorerActivation { unit, dice, .. } => dice.get(die).filter(|d| !d.spent).map(|d| (*unit, *d)),
+            _ => None,
+        }
+    }
+
+    /// Hexes the active explorer could move to by spending die `die`. Empty outside an explorer
+    /// activation, or when that die is missing or spent.
+    pub fn move_targets_with(&self, die: usize) -> BTreeSet<Hex> {
+        let Some((id, die)) = self.unspent(die) else {
+            return BTreeSet::new();
         };
         let unit = self.unit(id).unwrap();
         if !Action::Move.can_pay(die.value) {
-            return HashSet::new();
+            return BTreeSet::new();
         }
         self.board.reachable(
             unit.pos,
@@ -284,9 +300,9 @@ impl Game {
         )
     }
 
-    /// Drones the active explorer can attack with the selected die.
-    pub fn attack_targets(&self) -> Vec<UnitId> {
-        let Some((id, die)) = self.selected() else {
+    /// Drones the active explorer could attack by spending die `die`, in unit order.
+    pub fn attack_targets_with(&self, die: usize) -> Vec<UnitId> {
+        let Some((id, die)) = self.unspent(die) else {
             return Vec::new();
         };
         if !Action::Attack.can_pay(die.value) {
@@ -298,6 +314,16 @@ impl Game {
             .filter(|u| u.kind == Kind::Drone && u.pos.distance(pos) == 1)
             .map(|u| u.id)
             .collect()
+    }
+
+    /// Hexes the active explorer can move to with the selected die.
+    pub fn move_targets(&self) -> BTreeSet<Hex> {
+        self.selected_index().map(|i| self.move_targets_with(i)).unwrap_or_default()
+    }
+
+    /// Drones the active explorer can attack with the selected die.
+    pub fn attack_targets(&self) -> Vec<UnitId> {
+        self.selected_index().map(|i| self.attack_targets_with(i)).unwrap_or_default()
     }
 
     fn check_selected(&self, action: Action) -> Result<(UnitId, Die), ActionError> {
@@ -528,6 +554,27 @@ mod tests {
         game.try_move(h(1)).unwrap();
         game.select_die(0);
         assert_eq!(game.try_move(h(2)), Err(ActionError::NoDieSelected));
+    }
+
+    #[test]
+    fn per_die_queries_answer_for_any_unspent_die_without_selecting_it() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+            ],
+            [2, 3, 4, 5],
+        );
+        assert_eq!(game.move_targets_with(0), BTreeSet::new(), "the drone blocks the corridor");
+        assert_eq!(game.attack_targets_with(0), Vec::<UnitId>::new(), "a 2 cannot pay an attack");
+        assert_eq!(game.attack_targets_with(1), vec![2]);
+        assert_eq!(game.attack_targets_with(4), Vec::<UnitId>::new(), "no fifth die");
+        assert_eq!(game.attack_targets(), Vec::<UnitId>::new(), "nothing selected");
+        game.select_die(1);
+        assert_eq!(game.attack_targets(), game.attack_targets_with(1));
+        game.try_attack(2).unwrap();
+        assert_eq!(game.attack_targets_with(1), Vec::<UnitId>::new(), "a spent die pays nothing");
+        assert_eq!(game.attack_targets_with(2), vec![2]);
     }
 
     #[test]
