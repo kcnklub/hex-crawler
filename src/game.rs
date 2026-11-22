@@ -5,6 +5,14 @@ use crate::map;
 use crate::rng::Rng;
 
 pub type UnitId = u32;
+pub type GroupId = u32;
+
+/// One initiative entry: a lone unit, or a group whose living members act in id order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Unit(UnitId),
+    Group(GroupId),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -84,7 +92,7 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
 }
 
 const EXPLORERS: usize = 4;
-const DRONES: usize = 4;
+const ENEMY_GROUPS: [usize; 1] = [4];
 const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
@@ -96,6 +104,7 @@ pub struct Unit {
     pub kind: Kind,
     pub pos: Hex,
     pub hp: i32,
+    pub group: Option<GroupId>,
 }
 
 impl Unit {
@@ -105,7 +114,16 @@ impl Unit {
             kind,
             pos,
             hp: stats(kind).max_hp,
+            group: None,
         }
+    }
+
+    pub fn in_group(self, group: GroupId) -> Unit {
+        Unit { group: Some(group), ..self }
+    }
+
+    pub fn slot(&self) -> Slot {
+        self.group.map_or(Slot::Unit(self.id), Slot::Group)
     }
 
     pub fn label(&self) -> String {
@@ -160,7 +178,7 @@ pub enum Phase {
 
 pub struct Round {
     pub number: u32,
-    pub order: Vec<UnitId>,
+    pub order: Vec<Slot>,
     pub index: usize,
 }
 
@@ -175,14 +193,10 @@ pub struct Game {
 impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
-        let Deployment { explorers, drones } = board.deployment(EXPLORERS, DRONES);
-        let units = explorers
-            .into_iter()
-            .map(|h| (Kind::Explorer, h))
-            .chain(drones.into_iter().map(|h| (Kind::Drone, h)))
-            .enumerate()
-            .map(|(i, (kind, h))| Unit::new(i as UnitId + 1, kind, h))
-            .collect();
+        let Deployment { explorers, drones } = board.deployment(EXPLORERS, ENEMY_GROUPS[0]);
+        let explorers = explorers.into_iter().map(|h| Unit::new(0, Kind::Explorer, h));
+        let drones = drones.into_iter().map(|h| Unit::new(0, Kind::Drone, h).in_group(1));
+        let units = explorers.chain(drones).zip(1..).map(|(u, id)| Unit { id, ..u }).collect();
         Game::with_units(board, units, rng)
     }
 
@@ -222,6 +236,17 @@ impl Game {
         stacks
     }
 
+    /// Living members of `slot`, in the order they act.
+    pub fn members(&self, slot: Slot) -> Vec<&Unit> {
+        let mut members: Vec<&Unit> = self.units.iter().filter(|u| u.slot() == slot).collect();
+        members.sort_by_key(|u| u.id);
+        members
+    }
+
+    fn next_member(&self, slot: Slot, after: Option<UnitId>) -> Option<UnitId> {
+        self.members(slot).into_iter().map(|u| u.id).find(|&id| after.is_none_or(|a| id > a))
+    }
+
     pub fn active_unit(&self) -> Option<UnitId> {
         match self.phase {
             Phase::ExplorerActivation { unit, .. } | Phase::EnemyActivation { unit, .. } => {
@@ -248,7 +273,12 @@ impl Game {
     }
 
     fn start_round(&mut self, rng: &mut impl Rng) {
-        let mut order: Vec<UnitId> = self.units.iter().map(|u| u.id).collect();
+        let mut order: Vec<Slot> = Vec::new();
+        for slot in self.units.iter().map(Unit::slot) {
+            if !order.contains(&slot) {
+                order.push(slot);
+            }
+        }
         rng.shuffle(&mut order);
         self.round = Round {
             number: self.round.number + 1,
@@ -260,10 +290,10 @@ impl Game {
         self.begin_current(rng);
     }
 
-    /// Activates the unit at `round.index`, skipping any that died earlier this round.
+    /// Activates the first member of the slot at `round.index`, skipping slots with none left.
     fn begin_current(&mut self, rng: &mut impl Rng) {
-        while let Some(&id) = self.round.order.get(self.round.index) {
-            if self.unit(id).is_some() {
+        while let Some(&slot) = self.round.order.get(self.round.index) {
+            if let Some(id) = self.next_member(slot, None) {
                 self.begin_activation(id, rng);
                 return;
             }
@@ -298,19 +328,30 @@ impl Game {
         };
     }
 
-    fn advance(&mut self, rng: &mut impl Rng) {
+    fn outcome_reached(&mut self) -> bool {
         if !self.units.iter().any(|u| u.kind == Kind::Drone) {
             self.phase = Phase::Victory;
             self.say("All drones destroyed. Victory!".into());
-            return;
-        }
-        if !self.units.iter().any(|u| u.kind == Kind::Explorer) {
+        } else if !self.units.iter().any(|u| u.kind == Kind::Explorer) {
             self.phase = Phase::Defeat;
             self.say("All explorers have fallen. Defeat.".into());
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn advance(&mut self, rng: &mut impl Rng) {
+        if self.outcome_reached() {
             return;
         }
-        self.round.index += 1;
-        self.begin_current(rng);
+        let slot = self.round.order[self.round.index];
+        if let Some(next) = self.next_member(slot, self.active_unit()) {
+            self.begin_activation(next, rng);
+        } else {
+            self.round.index += 1;
+            self.begin_current(rng);
+        }
     }
 
     pub fn select_die(&mut self, index: usize) {
@@ -411,10 +452,7 @@ impl Game {
             die.value
         ));
         self.damage(target, damage);
-        if !self.units.iter().any(|u| u.kind == Kind::Drone) {
-            self.phase = Phase::Victory;
-            self.say("All drones destroyed. Victory!".into());
-        }
+        self.outcome_reached();
         Ok(())
     }
 
@@ -529,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn new_game_places_four_explorers_and_four_drones_on_distinct_floor() {
+    fn new_game_places_four_explorers_and_one_group_of_four_drones_on_distinct_floor() {
         let games = (0..5).map(|s| Game::new(&mut Lcg(s))).chain([Game::new(&mut Script(vec![]))]);
         for game in games {
             let count = |k| game.units.iter().filter(|u| u.kind == k).count();
@@ -537,6 +575,10 @@ mod tests {
             let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
             assert_eq!(spots.len(), 8);
             assert!(spots.iter().all(|&p| game.board.terrain(p) == Some(Terrain::Open)));
+            let groups: HashSet<Option<GroupId>> = game.units.iter().filter(|u| u.kind == Kind::Drone).map(|u| u.group).collect();
+            assert_eq!(groups, HashSet::from([Some(1)]));
+            assert!(game.units.iter().all(|u| u.kind == Kind::Drone || u.group.is_none()));
+            assert_eq!(game.round.order.len(), 5);
         }
     }
 
@@ -642,24 +684,86 @@ mod tests {
     }
 
     #[test]
-    fn initiative_contains_every_living_unit_once() {
+    fn initiative_gives_each_explorer_a_slot_and_the_group_one() {
         let units: Vec<Unit> = (1..=8)
-            .map(|id| {
-                Unit::new(
-                    id,
-                    if id <= 4 { Kind::Explorer } else { Kind::Drone },
-                    h(id as i32),
-                )
+            .map(|id| match id {
+                1..=4 => Unit::new(id, Kind::Explorer, h(id as i32)),
+                _ => Unit::new(id, Kind::Drone, h(id as i32)).in_group(1),
             })
             .collect();
-        let game = Game::with_units(
-            line_board(12),
-            units,
-            &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]),
-        );
-        let mut order = game.round.order.clone();
-        order.sort();
-        assert_eq!(order, (1..=8).collect::<Vec<_>>());
+        let game = Game::with_units(line_board(12), units, &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]));
+        let order = &game.round.order;
+        let want = (1..=4).map(Slot::Unit).chain([Slot::Group(1)]);
+        assert_eq!(order.len(), 5, "{order:?}");
+        assert!(want.into_iter().all(|s| order.contains(&s)), "{order:?}");
+    }
+
+    /// Under an empty script the shuffle puts the group's slot ahead of explorer 1.
+    fn group_first(units: Vec<Unit>) -> Game {
+        let game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        assert_eq!(game.round.order[0], Slot::Group(1));
+        game
+    }
+
+    #[test]
+    fn group_slot_runs_each_member_with_its_own_delay() {
+        let mut game = group_first(vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(8)).in_group(1),
+            Unit::new(3, Kind::Drone, h(10)).in_group(1),
+        ]);
+        assert_eq!(game.phase, Phase::EnemyActivation { unit: 2, timer: ENEMY_DELAY });
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(game.unit(2).unwrap().pos, h(6));
+        assert_eq!(game.unit(3).unwrap().pos, h(10), "the next member waits out its own delay");
+        assert_eq!(game.phase, Phase::EnemyActivation { unit: 3, timer: ENEMY_DELAY });
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(game.unit(3).unwrap().pos, h(8));
+        assert_eq!(game.active_unit(), Some(1));
+    }
+
+    #[test]
+    fn dead_group_member_is_skipped() {
+        let mut game = group_first(vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(6)).in_group(1),
+            Unit::new(3, Kind::Drone, h(8)).in_group(1),
+            Unit::new(4, Kind::Drone, h(10)).in_group(1),
+        ]);
+        game.damage(3, 3);
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(4));
+    }
+
+    #[test]
+    fn defeat_mid_group_leaves_later_members_unmoved() {
+        let mut game = group_first(vec![
+            Unit { hp: 1, ..Unit::new(1, Kind::Explorer, h(0)) },
+            Unit::new(2, Kind::Drone, h(1)).in_group(1),
+            Unit::new(3, Kind::Drone, h(5)).in_group(1),
+        ]);
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![3]));
+        assert_eq!(game.phase, Phase::Defeat);
+        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(game.unit(3).unwrap().pos, h(5));
+    }
+
+    #[test]
+    fn fully_dead_group_slot_is_skipped() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(1)).in_group(1),
+            Unit::new(3, Kind::Drone, h(11)),
+        ];
+        // Shuffle keeps [explorer 1, group 1, drone 3]; the dice come up 3 and 6.
+        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![2, 1, 2, 5]));
+        game.select_die(0);
+        game.try_attack(2).unwrap();
+        game.select_die(1);
+        game.try_attack(2).unwrap();
+        assert!(game.unit(2).is_none());
+        game.end_activation(&mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(3));
     }
 
     #[test]

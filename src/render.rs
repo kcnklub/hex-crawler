@@ -256,8 +256,8 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
     draw_rectangle(bar.x, bar.y, bar.w, bar.h, PANEL);
     draw_text(format!("Round {}", game.round.number), 20.0 * s, 42.0 * s, 26.0 * s, WHITE);
     let mut x = 130.0 * s;
-    for (i, &id) in game.round.order.iter().enumerate() {
-        let Some(u) = game.unit(id) else { continue };
+    for (i, u) in game.round.order.iter().enumerate().flat_map(|(i, &slot)| game.members(slot).into_iter().map(move |u| (i, u))) {
+        let id = u.id;
         let rect = Rect::new(x, 15.0 * s, 52.0 * s, 44.0 * s);
         let mut color = kind_color(u.kind);
         if i < game.round.index {
