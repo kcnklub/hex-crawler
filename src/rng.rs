@@ -22,6 +22,42 @@ pub trait Rng {
     }
 }
 
+/// PCG32 with quad_rand's seeding and range mapping, owned per game. This is the only production
+/// generator: the window seeds it from HEX_CRAWLER_SEED and the sim seeds it from the game's seed,
+/// so a sim seed and a window seed are the same number for the same map.
+#[derive(Clone, Debug)]
+pub struct Pcg {
+    state: u64,
+}
+
+impl Pcg {
+    const MUL: u64 = 6364136223846793005;
+    const INC: u64 = 1442695040888963407;
+
+    /// Same state as `quad_rand::RandGenerator::srand(seed)`.
+    pub fn seeded(seed: u64) -> Pcg {
+        let mut p = Pcg { state: 0 };
+        p.next_u32();
+        p.state = p.state.wrapping_add(seed);
+        p.next_u32();
+        p
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        let old = self.state;
+        self.state = old.wrapping_mul(Self::MUL).wrapping_add(Self::INC);
+        let x = (((old >> 18) ^ old) >> 27) as u32;
+        x.rotate_right((old >> 59) as u32)
+    }
+}
+
+impl Rng for Pcg {
+    /// quad_rand's `gen_range(0, n)` for u32: scale through f64 and truncate.
+    fn below(&mut self, n: u32) -> u32 {
+        (self.next_u32() as f64 / (u32::MAX as f64 + 1.0) * n as f64) as u32
+    }
+}
+
 #[cfg(test)]
 pub mod doubles {
     use super::Rng;
@@ -58,8 +94,22 @@ pub mod doubles {
 
 #[cfg(test)]
 mod tests {
-    use super::Rng;
     use super::doubles::{Lcg, Script};
+    use super::{Pcg, Rng};
+
+    #[test]
+    fn pcg_replays_macroquads_generator() {
+        for seed in [0, 1, 42, 1234567, u64::MAX] {
+            let reference = macroquad::rand::RandGenerator::new();
+            reference.srand(seed);
+            let mut ours = Pcg::seeded(seed);
+            for n in [1, 2, 6, 7, 37, 1000, u32::MAX] {
+                for _ in 0..200 {
+                    assert_eq!(ours.below(n), reference.gen_range(0, n), "seed {seed} n {n}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn shuffle_permutes_and_replays_the_scripted_order() {

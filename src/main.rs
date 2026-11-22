@@ -1,25 +1,11 @@
-mod game;
-mod hex;
-mod hud;
-mod map;
+use hex_crawler::{game, hex, hud, rng, view};
 mod render;
-mod rng;
-mod view;
 
 use game::{Game, Phase};
 use hud::{Aim, Command, HudLayout};
 use macroquad::prelude::*;
 use render::{SKY, SphereMesh, draw_hud, draw_nameplates, draw_world};
-use rng::Rng;
 use view::{CameraInput, Framing, OrbitCamera};
-
-struct MacroRng;
-
-impl Rng for MacroRng {
-    fn below(&mut self, n: u32) -> u32 {
-        macroquad::rand::gen_range(0, n)
-    }
-}
 
 fn window_conf() -> Conf {
     Conf {
@@ -82,8 +68,7 @@ async fn main() {
     };
     let seed = std::env::var("HEX_CRAWLER_SEED").ok().map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>")).unwrap_or_else(clock);
     eprintln!("seed {seed}");
-    macroquad::rand::srand(seed);
-    let mut rng = MacroRng;
+    let mut rng = rng::Pcg::seeded(seed);
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
     let probe = std::env::var("HEX_CRAWLER_PROBE").ok().map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
