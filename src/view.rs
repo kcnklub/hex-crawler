@@ -5,13 +5,14 @@ use macroquad::camera::Camera;
 use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
-use crate::game::{Game, UnitId};
+use crate::game::{Game, HEX_SHARES, Size, UnitId, stats};
 use crate::hex::{Board, Edge, Hex, Terrain};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
 pub const HEX_R: f32 = 1.0;
-/// Unit sphere radius; the sphere rests on the tile top.
-pub const SPHERE_R: f32 = 0.55;
+const INLAY_FRACTION: f32 = 0.9;
+const SQRT_3: f32 = 1.732_050_8;
+const TILE_SPAN: f32 = INLAY_FRACTION * SQRT_3 * HEX_R;
 
 const FOVY: f32 = 40.0 * std::f32::consts::PI / 180.0;
 const Z_NEAR: f32 = 0.5;
@@ -41,9 +42,57 @@ pub fn hex_at(p: Vec3) -> Hex {
     Hex::from_pixel(p.x, p.z, HEX_R)
 }
 
-/// Where a unit's sphere is. Drawing and picking both call this; neither knows the radius.
-pub fn unit_sphere(h: Hex) -> (Vec3, f32) {
-    (world_of(h) + vec3(0.0, SPHERE_R, 0.0), SPHERE_R)
+pub fn sphere_radius(size: Size) -> f32 {
+    HEX_R
+        * match size {
+            Size::Small => 0.25,
+            Size::Medium => 0.37,
+            Size::Large => 0.55,
+        }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub id: UnitId,
+    pub hex: Hex,
+    pub slot: usize,
+    pub centre: Vec3,
+    pub radius: f32,
+}
+
+impl Placement {
+    pub fn top(&self) -> Vec3 {
+        self.centre + vec3(0.0, self.radius, 0.0)
+    }
+
+    pub fn base(&self) -> Vec3 {
+        vec3(self.centre.x, 0.0, self.centre.z)
+    }
+}
+
+pub fn placements(game: &Game) -> Vec<Placement> {
+    let mut out = Vec::new();
+    for (hex, stack) in game.stacks() {
+        let sizes: Vec<Size> = stack.iter().map(|u| stats(u.kind).size).collect();
+        for (slot, (u, (x, radius))) in stack.iter().zip(row(&sizes)).enumerate() {
+            let centre = world_of(hex) + vec3(x, radius, 0.0);
+            out.push(Placement { id: u.id, hex, slot, centre, radius });
+        }
+    }
+    out
+}
+
+fn row(sizes: &[Size]) -> Vec<(f32, f32)> {
+    let part = |s: Size| TILE_SPAN * f32::from(s.shares()) / f32::from(HEX_SHARES);
+    let mut x = -sizes.iter().map(|&s| part(s)).sum::<f32>() / 2.0;
+    sizes
+        .iter()
+        .map(|&s| {
+            let centre = x + part(s) / 2.0;
+            x += part(s);
+            (centre, sphere_radius(s))
+        })
+        .collect()
 }
 
 /// Corner `k` (0..6) of the hex at `centre`. Same orientation as macroquad's 6-sided cylinder
@@ -246,7 +295,6 @@ pub struct Ray {
     pub dir: Vec3,
 }
 
-/// What the cursor is aiming at on the board. `Hex` is always an empty open hex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Unit(UnitId),
@@ -312,25 +360,16 @@ impl View {
         ray_ground(&ray).map(|t| ray.origin + ray.dir * t)
     }
 
-    /// Spheres first, then the ground plane; the nearest hit wins. A ground hit on an
-    /// occupied hex resolves to that unit, so a drone is clickable across its whole tile.
     pub fn pick(&self, px: Vec2, game: &Game) -> Option<Pick> {
         let ray = self.ray_at(px);
-        let sphere_hit = game
-            .units
-            .iter()
-            .filter_map(|u| {
-                let (c, r) = unit_sphere(u.pos);
-                ray_sphere(&ray, c, r).map(|t| (t, u.id))
-            })
+        let sphere_hit = placements(game)
+            .into_iter()
+            .filter_map(|p| ray_sphere(&ray, p.centre, p.radius).map(|t| (t, p.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
         match (sphere_hit, ground_hit) {
             (Some((_, id)), _) => Some(Pick::Unit(id)),
-            (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(match game.unit_at(h) {
-                Some(u) => Pick::Unit(u.id),
-                None => Pick::Hex(h),
-            }),
+            (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(Pick::Hex(h)),
             _ => None,
         }
     }
@@ -360,7 +399,7 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Kind, Unit};
+    use crate::game::{Kind, Unit, fits};
     use crate::hex::Cell;
     use crate::map;
     use crate::rng::doubles::{Lcg, Zero};
@@ -515,8 +554,8 @@ mod tests {
         let f = Framing::of(&game.board);
         let cam = OrbitCamera { pitch: PITCH_RANGE.0 + 0.1, ..OrbitCamera::default() };
         let view = cam.view(&f, canvas(1280.0, 800.0));
-        let (c, r) = unit_sphere(front);
-        let aim = view.project(c + vec3(0.0, 0.7 * r, 0.0)).unwrap();
+        let p = placements(&game)[0];
+        let aim = view.project(p.centre + vec3(0.0, 0.7 * p.radius, 0.0)).unwrap();
         let ground = hex_at(view.floor_point(aim).unwrap());
         assert_ne!(ground, front, "the bare ground at that pixel is a different hex");
         assert_eq!(game.board.terrain(ground), Some(Terrain::Open));
@@ -524,13 +563,49 @@ mod tests {
     }
 
     #[test]
-    fn occupied_tile_resolves_to_its_unit_even_off_the_sphere() {
+    fn ground_beside_the_spheres_on_an_occupied_tile_picks_the_hex() {
         let h = Hex::from_offset(2, 2);
-        let game = game_with(vec![Unit::new(7, Kind::Drone, h)]);
+        let game = game_with(vec![Unit::new(7, Kind::Drone, h), Unit::new(8, Kind::Drone, h)]);
         let f = Framing::of(&game.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
         let corner = view.project(hex_corner(world_of(h), 3, 0.85 * HEX_R)).unwrap();
-        assert_eq!(view.pick(corner, &game), Some(Pick::Unit(7)));
+        assert_eq!(view.pick(corner, &game), Some(Pick::Hex(h)));
+    }
+
+    #[test]
+    fn every_stack_that_fits_lays_out_disjoint_spheres_inside_the_tile() {
+        let mut rows: Vec<Vec<Size>> = Vec::new();
+        let mut layer: Vec<Vec<Size>> = vec![vec![]];
+        while !layer.is_empty() {
+            layer = layer.iter().flat_map(|r| Size::ALL.map(|s| [r.clone(), vec![s]].concat())).filter(|r| fits(r.iter().copied())).collect();
+            rows.extend(layer.clone());
+        }
+        assert!(rows.contains(&vec![Size::Large]) && rows.contains(&vec![Size::Small; 3]) && rows.contains(&vec![Size::Medium, Size::Small]));
+        let inscribed = TILE_SPAN / 2.0;
+        for sizes in &rows {
+            let spheres = row(sizes);
+            for (i, &(x, r)) in spheres.iter().enumerate() {
+                assert!(x.abs() + r <= inscribed, "{sizes:?}: sphere {i} leaves the tile");
+                for &(x2, r2) in &spheres[i + 1..] {
+                    assert!((x2 - x).abs() >= r + r2, "{sizes:?}: spheres overlap");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_sphere_on_a_full_tile_is_pickable() {
+        let h = Hex::from_offset(2, 2);
+        let game = game_with((5..8).map(|id| Unit::new(id, Kind::Drone, h)).chain([Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1))]).collect());
+        let f = Framing::of(&game.board);
+        let on_h: Vec<Placement> = placements(&game).into_iter().filter(|p| p.hex == h).collect();
+        assert_eq!(on_h.len(), 3);
+        for cam in [OrbitCamera::default(), OrbitCamera { pitch: PITCH_RANGE.1, ..OrbitCamera::default() }] {
+            let view = cam.view(&f, canvas(1280.0, 800.0));
+            for p in &on_h {
+                assert_eq!(view.pick(view.project(p.centre).unwrap(), &game), Some(Pick::Unit(p.id)), "{cam:?}");
+            }
+        }
     }
 
     #[test]

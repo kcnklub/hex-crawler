@@ -2,7 +2,7 @@
 
 use macroquad::math::{Rect, Vec2, vec2};
 
-use crate::game::{Game, Phase, UnitId};
+use crate::game::{Game, Phase, Side, UnitId, stats};
 use crate::hex::Hex;
 use crate::rng::Rng;
 use crate::view::{Canvas, Pick, View};
@@ -107,17 +107,36 @@ pub enum Aim {
     Board(Pick),
 }
 
+/// A friend's sphere means its tile; the ground of a foe's tile means its lowest-id foe.
+fn intent(pick: Pick, side: Side, game: &Game) -> Pick {
+    match pick {
+        Pick::Unit(id) => match game.unit(id) {
+            Some(u) if stats(u.kind).side == side => Pick::Hex(u.pos),
+            _ => pick,
+        },
+        Pick::Hex(h) => game
+            .stacks()
+            .get(&h)
+            .and_then(|stack| stack.iter().find(|u| stats(u.kind).side != side))
+            .map_or(pick, |foe| Pick::Unit(foe.id)),
+    }
+}
+
 impl Aim {
     /// HUD first (it is drawn on top), then spheres, then ground. Only meaningful on the
     /// explorer's activation; in any other phase every click is ignored.
     pub fn resolve(mouse: Vec2, hud: &HudLayout, view: &View, game: &Game) -> Aim {
-        if !matches!(game.phase, Phase::ExplorerActivation { .. }) {
+        let Phase::ExplorerActivation { unit, .. } = game.phase else {
             return Aim::Nothing;
-        }
+        };
         if let Some(hit) = hud.hit(mouse, true) {
             return Aim::Hud(hit);
         }
-        view.pick(mouse, game).map_or(Aim::Nothing, Aim::Board)
+        let Some(pick) = view.pick(mouse, game) else {
+            return Aim::Nothing;
+        };
+        let side = stats(game.unit(unit).expect("a living active unit").kind).side;
+        Aim::Board(intent(pick, side, game))
     }
 
     pub fn click(self) -> Option<Command> {
@@ -138,7 +157,7 @@ mod tests {
     use macroquad::math::vec3;
     use crate::hex::Board;
     use crate::rng::doubles::Zero;
-    use crate::view::{CameraInput, Framing, OrbitCamera, unit_sphere, world_of};
+    use crate::view::{CameraInput, Framing, OrbitCamera, hex_corner, placements, world_of};
 
     const SIZES: [(f32, f32); 6] = [
         (1280.0, 800.0),
@@ -158,6 +177,78 @@ mod tests {
         let game = Game::with_units(Board::dungeon(), units, &mut Zero);
         assert!(matches!(game.phase, Phase::ExplorerActivation { unit: 2, .. }));
         game
+    }
+
+    fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
+        let mut game = Game::with_units(Board::dungeon(), units, &mut Zero);
+        game.phase = Phase::ExplorerActivation { unit: 2, dice: vec![Die { value, spent: false }], selected_die: Some(0) };
+        game
+    }
+
+    fn default_view(game: &Game) -> (HudLayout, View) {
+        let hud = HudLayout::new(vec2(1280.0, 800.0));
+        let f = Framing::of(&game.board);
+        (hud, OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas()))
+    }
+
+    fn sphere_px(game: &Game, view: &View, id: UnitId) -> Vec2 {
+        let p = placements(game).into_iter().find(|p| p.id == id).unwrap();
+        view.project(p.centre).unwrap()
+    }
+
+    fn ground_px(view: &View, h: Hex) -> Vec2 {
+        view.project(hex_corner(world_of(h), 3, 0.8 * crate::view::HEX_R)).unwrap()
+    }
+
+    #[test]
+    fn clicking_a_friend_or_the_ground_of_its_tile_moves_there_when_there_is_room() {
+        let start = Hex::from_offset(1, 1);
+        let dest = Hex::from_offset(3, 1);
+        let units = vec![
+            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(2, Kind::Explorer, start),
+            Unit::new(3, Kind::Explorer, dest),
+        ];
+        let mut game = explorer_2_holds(units, 1);
+        let (hud, view) = default_view(&game);
+        assert_eq!(Aim::resolve(sphere_px(&game, &view, 3), &hud, &view, &game).click(), Some(Command::Move(dest)));
+        let cmd = Aim::resolve(ground_px(&view, dest), &hud, &view, &game).click();
+        assert_eq!(cmd, Some(Command::Move(dest)));
+        cmd.unwrap().apply(&mut game, &mut Zero);
+        assert_eq!(game.unit(2).unwrap().pos, dest);
+    }
+
+    #[test]
+    fn clicking_a_full_friend_tile_changes_nothing() {
+        let dest = Hex::from_offset(3, 1);
+        let units = vec![
+            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(3, Kind::Explorer, dest),
+            Unit::new(4, Kind::Explorer, dest),
+        ];
+        let mut game = explorer_2_holds(units, 1);
+        let (hud, view) = default_view(&game);
+        let before = game.phase.clone();
+        if let Some(cmd) = Aim::resolve(ground_px(&view, dest), &hud, &view, &game).click() {
+            cmd.apply(&mut game, &mut Zero);
+        }
+        assert_eq!(game.unit(2).unwrap().pos, Hex::from_offset(1, 1));
+        assert_eq!(game.phase, before, "the die is not spent");
+    }
+
+    #[test]
+    fn clicking_the_ground_of_a_drone_tile_attacks_its_lowest_id_drone() {
+        let target = Hex::from_offset(2, 1);
+        let units = vec![
+            Unit::new(1, Kind::Drone, target),
+            Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(4, Kind::Drone, target),
+        ];
+        let game = explorer_2_holds(units, 6);
+        let (hud, view) = default_view(&game);
+        assert_eq!(Aim::resolve(ground_px(&view, target), &hud, &view, &game).click(), Some(Command::Attack(1)));
+        assert_eq!(Aim::resolve(sphere_px(&game, &view, 4), &hud, &view, &game).click(), Some(Command::Attack(4)));
     }
 
     #[test]
@@ -241,9 +332,12 @@ mod tests {
 
     #[test]
     fn click_path_attacks_a_drone_through_a_zoomed_and_panned_camera() {
-        let mut game = explorer_turn();
         let target = Hex::from_offset(2, 1);
-        game.units[0].pos = target;
+        let mut game = Game::with_units(
+            Board::dungeon(),
+            vec![Unit::new(1, Kind::Drone, target), Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1))],
+            &mut Zero,
+        );
         game.phase = Phase::ExplorerActivation { unit: 2, dice: vec![Die { value: 6, spent: false }], selected_die: None };
         let f = Framing::of(&game.board);
         let hud = HudLayout::new(vec2(1280.0, 800.0));
@@ -257,7 +351,8 @@ mod tests {
         cam.apply(&CameraInput { cursor: mid, pan_drag_px: vec2(80.0, 40.0), ..Default::default() }, 0.016, &f, c);
         let view = cam.view(&f, c);
 
-        for p in [hud.dice[0].center(), view.project(unit_sphere(target).0 + vec3(0.0, 0.5, 0.0)).unwrap()] {
+        let drone = placements(&game).into_iter().find(|p| p.id == 1).unwrap();
+        for p in [hud.dice[0].center(), view.project(drone.centre + vec3(0.0, 0.5 * drone.radius, 0.0)).unwrap()] {
             if let Some(cmd) = Aim::resolve(p, &hud, &view, &game).click() {
                 cmd.apply(&mut game, &mut Zero);
             }
