@@ -91,10 +91,10 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     }
 }
 
-/// Drones start beyond zap reach of every explorer, and their anchor beyond one exchange.
+/// Drones start beyond zap reach of every explorer, and each group's center beyond one exchange.
 fn standoff() -> Standoff {
     let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-    Standoff { anchor: explorer_move + drone_move + 1, member: drone_move + 1 }
+    Standoff { center: explorer_move + drone_move + 1, member: drone_move + 1 }
 }
 
 const EXPLORERS: usize = 4;

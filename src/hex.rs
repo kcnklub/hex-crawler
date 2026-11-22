@@ -154,7 +154,7 @@ impl Traffic {
 }
 
 /// Where each side starts: distinct open hexes in one walkable area. Each enemy group is a
-/// contiguous cluster whose first hex is its anchor.
+/// contiguous cluster of the hexes nearest its center, and its first hex is the center.
 #[derive(Debug)]
 pub struct Deployment {
     pub explorers: Vec<Hex>,
@@ -164,14 +164,14 @@ pub struct Deployment {
 /// Least walking distance, in steps, between an enemy group and every explorer spawn.
 #[derive(Clone, Copy, Debug)]
 pub struct Standoff {
-    /// The anchor is more than this many steps from every explorer.
-    pub anchor: u32,
+    /// The group's center is more than this many steps from every explorer.
+    pub center: u32,
     /// Every member is more than this many steps from every explorer.
     pub member: u32,
 }
 
-/// How many steps short of the farthest hex an anchor may sit, so spawns vary between games.
-const ANCHOR_SLACK: u32 = 3;
+/// How many steps short of the farthest hex a group's center may sit, so spawns vary between games.
+const CENTER_SLACK: u32 = 3;
 
 impl Board {
     /// Later cell entries for the same hex win. Panics unless every cover edge separates two
@@ -227,21 +227,21 @@ impl Board {
         let mut taken: HashSet<Hex> = from_explorers.iter().filter(|&(_, &d)| d <= standoff.member).map(|(&h, _)| h).collect();
         let mut placed = Vec::new();
         for &need in groups {
-            let eligible = |h: &Hex| !taken.contains(h) && from_explorers[h] > standoff.anchor;
+            let eligible = |h: &Hex| !taken.contains(h) && from_explorers[h] > standoff.center;
             let Some(best) = spread.iter().filter(|(h, _)| eligible(h)).map(|(_, &d)| d).max() else { break };
             // Short walks get less slack, so a small board keeps room for the next group.
-            let slack = ANCHOR_SLACK.min(best / 5);
-            let mut anchors: Vec<Hex> = spread.iter().filter(|&(h, &d)| eligible(h) && d + slack >= best).map(|(&h, _)| h).collect();
-            anchors.sort();
-            let anchor = *rng.choose(&anchors).unwrap();
+            let slack = CENTER_SLACK.min(best / 5);
+            let mut centers: Vec<Hex> = spread.iter().filter(|&(h, &d)| eligible(h) && d + slack >= best).map(|(&h, _)| h).collect();
+            centers.sort();
+            let center = *rng.choose(&centers).unwrap();
             // Walling off taken hexes keeps the cluster contiguous and out of zap reach.
             let walls: Traffic = taken.iter().map(|&h| (h, Footing::Wall)).collect();
-            let from_anchor = self.walk_distances(&[anchor], u32::MAX, &walls);
-            let mut cluster: Vec<Hex> = from_anchor.keys().copied().collect();
+            let from_center = self.walk_distances(&[center], u32::MAX, &walls);
+            let mut cluster: Vec<Hex> = from_center.keys().copied().collect();
             if cluster.len() < need {
                 break;
             }
-            cluster.sort_by_key(|h| (from_anchor[h], *h));
+            cluster.sort_by_key(|h| (from_center[h], *h));
             cluster.truncate(need);
             for (h, n) in self.walk_distances(&cluster, u32::MAX, &none) {
                 spread.entry(h).and_modify(|old| *old = (*old).min(n));

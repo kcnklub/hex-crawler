@@ -463,7 +463,7 @@ mod tests {
 
     fn standoff() -> Standoff {
         let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-        Standoff { anchor: explorer_move + drone_move + 1, member: drone_move + 1 }
+        Standoff { center: explorer_move + drone_move + 1, member: drone_move + 1 }
     }
 
     fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
@@ -483,11 +483,11 @@ mod tests {
 
     fn assert_groups_keep_standoff(board: &Board, d: &Deployment) {
         let none = Traffic::default();
-        let Standoff { anchor, member } = standoff();
+        let Standoff { center, member } = standoff();
         for &e in &d.explorers {
             let near = board.reachable(e, member, &none);
             assert!(d.groups.iter().flatten().all(|z| !near.contains(z)), "a drone can zap {e:?} on its first activation");
-            let exchange = board.reachable(e, anchor, &none);
+            let exchange = board.reachable(e, center, &none);
             assert!(d.groups.iter().all(|g| !exchange.contains(&g[0])), "a group reaches {e:?} in one exchange");
         }
     }
@@ -525,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn anchor_varies_with_rng_on_some_board() {
+    fn group_center_varies_with_rng_on_some_board() {
         let varies = |b: &Board| (0..8).map(|s| b.deployment(4, &[4], standoff(), &mut Lcg(s)).groups[0][0]).collect::<HashSet<_>>().len() > 1;
         assert!(BOARDS.iter().any(varies));
     }
