@@ -21,7 +21,7 @@ use invariant::{Snapshot, Step};
 
 pub use invariant::Violation;
 pub use policy::{Decision, POLICIES, Policy, Turn};
-pub use report::{PolicyRun, Report};
+pub use report::{PolicyRun, Proportion, Report};
 
 /// A game's identity. `Seed(s)` plays exactly the map and opening the window shows with
 /// HEX_CRAWLER_SEED=s. The policy draws from a second stream derived from the same number, so a
@@ -163,6 +163,28 @@ impl Outcome {
             Outcome::Illegal { .. } => Class::Illegal,
         }
     }
+
+    /// What the report clusters by within a class: the violation name, the panic site, or the
+    /// decision kind plus the error. Never ids, hexes or seeds, which would split one bug into
+    /// many clusters.
+    pub fn signature(&self) -> String {
+        match self {
+            Outcome::Victory | Outcome::Defeat | Outcome::RoundCap => String::new(),
+            Outcome::Stalled(Stall::Quiet { .. }) => "no hp lost".into(),
+            Outcome::Stalled(Stall::Rejections) => "endless rejections".into(),
+            Outcome::Panic { location: Some(at), .. } => at.clone(),
+            Outcome::Panic { message, location: None } => message.chars().filter(|c| !c.is_ascii_digit()).collect(),
+            Outcome::Invariant(v) => v.name().into(),
+            Outcome::Illegal { decision, error } => {
+                let kind = match decision {
+                    Decision::Move { .. } => "move",
+                    Decision::Attack { .. } => "attack",
+                    Decision::End => "end",
+                };
+                format!("{kind} {error:?}")
+            }
+        }
+    }
 }
 
 impl fmt::Display for Outcome {
@@ -274,6 +296,21 @@ pub fn replay(seed: Seed, policy: &dyn Policy, limits: Limits, out: &mut dyn Wri
     });
     let _ = writeln!(out, "outcome {}: {}  fingerprint {:016x}", result.outcome.class().label(), result.outcome, result.fingerprint);
     result
+}
+
+/// The exact command line that replays one game. The CLI's parser is tested to round-trip it, so
+/// a printed replay command cannot drift from what the parser accepts. Limits appear only when
+/// they differ from `Limits::default()`.
+pub fn replay_command(seed: Seed, policy: &str, limits: Limits) -> String {
+    let mut cmd = format!("cargo run --release --bin sim -- --replay {} --policy {policy}", seed.0);
+    let default = Limits::default();
+    if limits.max_rounds != default.max_rounds {
+        cmd += &format!(" --max-rounds {}", limits.max_rounds);
+    }
+    if limits.stall_rounds != default.stall_rounds {
+        cmd += &format!(" --stall-rounds {}", limits.stall_rounds);
+    }
+    cmd
 }
 
 fn write_start(out: &mut dyn Write, game: &Game) -> std::io::Result<()> {
@@ -640,8 +677,7 @@ mod tests {
     #[test]
     fn two_hundred_seeds_play_clean_under_every_policy() {
         let report = run(&Batch::new(0..200));
-        let failures: Vec<_> = report.failures().collect();
-        assert!(failures.is_empty(), "{failures:#?}");
+        assert!(!report.has_failures(), "{report}");
     }
 
     #[test]
@@ -657,6 +693,7 @@ mod tests {
         let one = run(&Batch { threads: NonZeroUsize::MIN, ..Batch::new(0..40) });
         let seven = run(&Batch { threads: NonZeroUsize::new(7).unwrap(), ..Batch::new(0..40) });
         assert_eq!(one, seven);
+        assert_eq!(one.to_string(), seven.to_string());
     }
 
     #[test]
