@@ -263,7 +263,7 @@ mod tests {
     use super::*;
     use crate::rng::Pcg;
 
-    fn fresh() -> Game {
+    fn explorer_opening() -> Game {
         (0..)
             .map(|s| Game::new(&mut Pcg::seeded(s)))
             .find(|g| matches!(g.phase, Phase::ExplorerActivation { .. }))
@@ -277,7 +277,7 @@ mod tests {
     fn dice(g: &mut Game) -> &mut Vec<crate::game::Die> {
         match &mut g.phase {
             Phase::ExplorerActivation { dice, .. } => dice,
-            _ => unreachable!("fresh() opens on an explorer"),
+            _ => unreachable!("explorer_opening() opens on an explorer"),
         }
     }
 
@@ -320,9 +320,9 @@ mod tests {
 
     #[test]
     fn check_catches_each_corruption_under_its_own_name() {
-        assert_eq!(check(&fresh()), Ok(()));
+        assert_eq!(check(&explorer_opening()), Ok(()));
         for (name, corrupt) in CORRUPTIONS {
-            let mut g = fresh();
+            let mut g = explorer_opening();
             corrupt(&mut g);
             let err = check(&g).expect_err(name);
             assert_eq!(err.name(), *name, "{err}");
@@ -330,7 +330,7 @@ mod tests {
     }
 
     fn step_cases() -> Vec<(&'static str, Snapshot, Step, Snapshot)> {
-        let g = fresh();
+        let g = explorer_opening();
         let actor = active(&g);
         let before = Snapshot::of(&g);
         let decision = Decision::Move { die: 0, to: Hex::new(0, 0) };

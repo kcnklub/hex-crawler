@@ -567,6 +567,14 @@ mod tests {
         play_with(Seed(0), Script(script), |rng| Game::with_units(board, units, rng), policy, limits, &mut |_| {})
     }
 
+    /// Script values for the opening shuffle of two units, explorer 1 then drone 2.
+    const EXPLORER_FIRST: u32 = 1;
+    const DRONE_FIRST: u32 = 0;
+
+    fn d6(face: u32) -> u32 {
+        face - 1
+    }
+
     const NINE: Decision = Decision::Move { die: 9, to: Hex::new(1, 0) };
 
     const BOOM: Policy = Policy { name: "boom", decide: |_, _| panic!("boom"), fuzz: false };
@@ -578,13 +586,13 @@ mod tests {
         let lim = Limits::default();
         let (e, d) = (Kind::Explorer, Kind::Drone);
         let results = [
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 1, 1)], vec![1, 5, 5, 5, 5], &policy::GREEDY, lim),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 1), unit(2, d, 1, 3)], vec![0, 3], &policy::IDLE, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 1, 1)], vec![EXPLORER_FIRST, d6(6), d6(6), d6(6), d6(6)], &policy::GREEDY, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 1), unit(2, d, 1, 3)], vec![DRONE_FIRST, d6(4)], &policy::IDLE, lim),
             scenario(corridor(0..40), vec![unit(1, e, 0, 4), unit(2, d, 39, 3)], vec![], &policy::IDLE, Limits { max_rounds: 1, stall_rounds: 99 }),
             scenario(corridor((0..4).chain(10..14)), vec![unit(1, e, 0, 4), unit(2, d, 10, 3)], vec![], &policy::IDLE, Limits { max_rounds: 99, stall_rounds: 3 }),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &BOOM, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![EXPLORER_FIRST], &BOOM, lim),
             scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 0, 3)], vec![], &policy::IDLE, lim),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &NINE_LEGAL, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![EXPLORER_FIRST], &NINE_LEGAL, lim),
         ];
         let outcomes: Vec<Outcome> = results.iter().map(|r| r.outcome.clone()).collect();
         assert_eq!(
@@ -601,7 +609,7 @@ mod tests {
         );
         assert_eq!(outcomes.iter().map(Outcome::class).collect::<Vec<_>>(), Class::ALL);
 
-        let endless = scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &NINE_FUZZ, lim);
+        let endless = scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![EXPLORER_FIRST], &NINE_FUZZ, lim);
         assert_eq!(endless.outcome, Outcome::Stalled(Stall::DecisionBudget));
         assert_eq!(endless.rejected as usize, MAX_DECISIONS);
 
@@ -621,7 +629,7 @@ mod tests {
             },
             fuzz: false,
         };
-        let r = scenario(corridor(0..40), vec![unit(1, Kind::Explorer, 0, 4), unit(2, Kind::Drone, 39, 3)], vec![1], &late_boom, Limits::default());
+        let r = scenario(corridor(0..40), vec![unit(1, Kind::Explorer, 0, 4), unit(2, Kind::Drone, 39, 3)], vec![EXPLORER_FIRST], &late_boom, Limits::default());
         assert_eq!(r.outcome.class(), Class::Panic);
         assert_eq!((r.rounds, r.steps, r.explorers_left, r.explorer_hp), (3, 5, 1, 4));
     }

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use super::{Class, GameResult, Limits, Outcome, replay_command};
 
-const EXAMPLES: usize = 3;
+const SEEDS_PER_FINDING: usize = 3;
 
 #[derive(Debug, PartialEq)]
 pub struct Report {
@@ -122,9 +122,21 @@ impl PolicyRun {
     }
 }
 
-fn percentile<T: Copy>(xs: &[T], q: f64) -> T {
-    let rank = ((q * xs.len() as f64).ceil() as usize).clamp(1, xs.len());
-    xs[rank - 1]
+/// A sorted, non-empty sample.
+struct Sample<T>(Vec<T>);
+
+impl<T: Ord + Copy> Sample<T> {
+    /// None when `xs` is empty.
+    fn new(mut xs: Vec<T>) -> Option<Sample<T>> {
+        xs.sort();
+        (!xs.is_empty()).then_some(Sample(xs))
+    }
+
+    /// Nearest rank: the smallest value with at least `q` of the sample at or below it.
+    fn percentile(&self, q: f64) -> T {
+        let rank = ((q * self.0.len() as f64).ceil() as usize).clamp(1, self.0.len());
+        self.0[rank - 1]
+    }
 }
 
 fn pct(hits: usize, n: usize) -> f64 {
@@ -167,43 +179,41 @@ impl Report {
         let decided = run.count(Class::Victory) + run.count(Class::Defeat);
         writeln!(f, "  {:<18}{}  over {decided} decided games only", "decided win rate", rate(run.decided_win_rate()))?;
 
-        let mut rounds: Vec<u32> =
-            run.games.iter().filter(|g| matches!(g.outcome, Outcome::Victory | Outcome::Defeat)).map(|g| g.rounds).collect();
-        rounds.sort();
-        if rounds.is_empty() {
-            writeln!(f, "  {:<18}no decided games", "rounds")?;
-        } else {
-            let mean = rounds.iter().map(|&r| r as f64).sum::<f64>() / rounds.len() as f64;
-            writeln!(
-                f,
-                "  {:<18}min {}  p10 {}  p50 {}  p90 {}  max {}  mean {mean:.1}  (decided games)",
-                "rounds",
-                rounds[0],
-                percentile(&rounds, 0.1),
-                percentile(&rounds, 0.5),
-                percentile(&rounds, 0.9),
-                rounds[rounds.len() - 1]
-            )?;
+        let rounds = run.games.iter().filter(|g| matches!(g.outcome, Outcome::Victory | Outcome::Defeat)).map(|g| g.rounds);
+        match Sample::new(rounds.collect()) {
+            None => writeln!(f, "  {:<18}no decided games", "rounds")?,
+            Some(rounds) => {
+                let mean = rounds.0.iter().map(|&r| r as f64).sum::<f64>() / rounds.0.len() as f64;
+                writeln!(
+                    f,
+                    "  {:<18}min {}  p10 {}  p50 {}  p90 {}  max {}  mean {mean:.1}  (decided games)",
+                    "rounds",
+                    rounds.percentile(0.0),
+                    rounds.percentile(0.1),
+                    rounds.percentile(0.5),
+                    rounds.percentile(0.9),
+                    rounds.percentile(1.0)
+                )?;
+            }
         }
 
         let wins: Vec<&GameResult> = run.games.iter().filter(|g| g.outcome == Outcome::Victory).collect();
-        let mut hp: Vec<i32> = wins.iter().map(|g| g.explorer_hp).collect();
-        hp.sort();
-        if hp.is_empty() {
-            writeln!(f, "  {:<18}no victories", "explorer hp")?;
-        } else {
-            let survivors: Vec<String> = (1..=4u8)
-                .map(|k| format!("{k}:{:.0}%", pct(wins.iter().filter(|g| g.explorers_left == k).count(), wins.len())))
-                .collect();
-            writeln!(
-                f,
-                "  {:<18}at victory: p10 {}  p50 {}  p90 {}   survivors {}",
-                "explorer hp",
-                percentile(&hp, 0.1),
-                percentile(&hp, 0.5),
-                percentile(&hp, 0.9),
-                survivors.join(" ")
-            )?;
+        match Sample::new(wins.iter().map(|g| g.explorer_hp).collect()) {
+            None => writeln!(f, "  {:<18}no victories", "explorer hp")?,
+            Some(hp) => {
+                let survivors: Vec<String> = (1..=4u8)
+                    .map(|k| format!("{k}:{:.0}%", pct(wins.iter().filter(|g| g.explorers_left == k).count(), wins.len())))
+                    .collect();
+                writeln!(
+                    f,
+                    "  {:<18}at victory: p10 {}  p50 {}  p90 {}   survivors {}",
+                    "explorer hp",
+                    hp.percentile(0.1),
+                    hp.percentile(0.5),
+                    hp.percentile(0.9),
+                    survivors.join(" ")
+                )?;
+            }
         }
 
         let rejected: u64 = run.games.iter().map(|g| u64::from(g.rejected)).sum();
@@ -220,11 +230,11 @@ impl Report {
             let sig = if signature.is_empty() { String::new() } else { format!("  {signature}") };
             let count = games.len();
             writeln!(f, "    {}{sig}  ({count} {})  first: {}", class.label(), if count == 1 { "game" } else { "games" }, games[0].outcome)?;
-            for g in games.iter().take(EXAMPLES) {
+            for g in games.iter().take(SEEDS_PER_FINDING) {
                 writeln!(f, "      seed {:<6} {}", g.seed.0, replay_command(g.seed, run.policy, self.limits))?;
             }
-            if count > EXAMPLES {
-                writeln!(f, "      ... {} more (all seeds: --csv)", count - EXAMPLES)?;
+            if count > SEEDS_PER_FINDING {
+                writeln!(f, "      ... {} more (all seeds: --csv)", count - SEEDS_PER_FINDING)?;
             }
         }
         Ok(())
@@ -250,6 +260,13 @@ mod tests {
         let half = Proportion::wilson(50, 100).unwrap();
         assert!((half.lo - 0.4038).abs() < 1e-3 && (half.hi - 0.5962).abs() < 1e-3, "{half:?}");
         assert_eq!(Proportion::wilson(10, 10).unwrap().hi, 1.0);
+    }
+
+    #[test]
+    fn sample_sorts_its_input_and_refuses_an_empty_one() {
+        assert!(Sample::<u32>::new(vec![]).is_none());
+        let s = Sample::new(vec![30, 10, 20, 40]).unwrap();
+        assert_eq!([0.0, 0.25, 0.5, 0.9, 1.0].map(|q| s.percentile(q)), [10, 10, 20, 40, 40]);
     }
 
     #[test]

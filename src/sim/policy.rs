@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::fmt;
 
-use crate::game::{Die, Game, Kind, Phase, Unit, UnitId};
+use crate::game::{DICE_PER_ACTIVATION, DRONES, Die, EXPLORERS, Game, Kind, Phase, Unit, UnitId};
 use crate::hex::Hex;
 use crate::rng::{Pcg, Rng};
 
@@ -116,14 +116,20 @@ fn idle(_: &Turn<'_>, _: &mut Pcg) -> Decision {
     Decision::End
 }
 
+/// Chaos names die indices below twice the dice rolled, so half of them name no die.
+const CHAOS_DICE: u32 = 2 * DICE_PER_ACTIVATION as u32;
+/// Chaos aims at hexes with both coordinates in `-CHAOS_REACH..CHAOS_REACH`, wider than a
+/// generated map, so some aims fall off the board.
+const CHAOS_REACH: i32 = 30;
+/// Chaos names unit ids below half again the units a game starts with, so some name no unit.
+const CHAOS_IDS: u32 = (EXPLORERS + DRONES) as u32 * 3 / 2;
+
 fn chaos(turn: &Turn<'_>, rng: &mut Pcg) -> Decision {
+    let coordinate = |rng: &mut Pcg| rng.below(2 * CHAOS_REACH as u32) as i32 - CHAOS_REACH;
     match rng.below(6) {
         0 | 1 => Decision::End,
-        2 => Decision::Move {
-            die: rng.below(8) as usize,
-            to: Hex::new(rng.below(60) as i32 - 30, rng.below(60) as i32 - 30),
-        },
-        3 => Decision::Attack { die: rng.below(8) as usize, target: rng.below(12) },
+        2 => Decision::Move { die: rng.below(CHAOS_DICE) as usize, to: Hex::new(coordinate(rng), coordinate(rng)) },
+        3 => Decision::Attack { die: rng.below(CHAOS_DICE) as usize, target: rng.below(CHAOS_IDS) },
         _ => *rng.choose(&turn.legal).expect("End is always legal"),
     }
 }

@@ -33,8 +33,8 @@ pub fn stats(kind: Kind) -> Stats {
     }
 }
 
-const EXPLORERS: usize = 4;
-const DRONES: usize = 4;
+pub const EXPLORERS: usize = 4;
+pub const DRONES: usize = 4;
 pub const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
