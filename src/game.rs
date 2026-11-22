@@ -88,6 +88,9 @@ impl Action {
 pub enum ActionError {
     NotExplorerTurn,
     NoDieSelected,
+    /// The die index is past this activation's dice.
+    NoSuchDie,
+    DieSpent,
     DieCannotPay,
     OutOfReach,
     NotAnAdjacentEnemy,
@@ -257,41 +260,35 @@ impl Game {
         }
     }
 
-    fn selected_index(&self) -> Option<usize> {
+    fn selection(&self) -> Result<usize, ActionError> {
         match self.phase {
-            Phase::ExplorerActivation { selected_die, .. } => selected_die,
-            _ => None,
+            Phase::ExplorerActivation { selected_die, .. } => selected_die.ok_or(ActionError::NoDieSelected),
+            _ => Err(ActionError::NotExplorerTurn),
         }
     }
 
-    fn selected(&self) -> Option<(UnitId, Die)> {
-        match &self.phase {
-            Phase::ExplorerActivation {
-                unit,
-                dice,
-                selected_die: Some(i),
-            } => dice.get(*i).map(|d| (*unit, *d)),
-            _ => None,
+    /// The active explorer and die `die`, when that die can pay for `action`.
+    fn payable(&self, die: usize, action: Action) -> Result<(UnitId, Die), ActionError> {
+        let Phase::ExplorerActivation { unit, dice, .. } = &self.phase else {
+            return Err(ActionError::NotExplorerTurn);
+        };
+        let d = *dice.get(die).ok_or(ActionError::NoSuchDie)?;
+        if d.spent {
+            return Err(ActionError::DieSpent);
         }
-    }
-
-    fn unspent(&self, die: usize) -> Option<(UnitId, Die)> {
-        match &self.phase {
-            Phase::ExplorerActivation { unit, dice, .. } => dice.get(die).filter(|d| !d.spent).map(|d| (*unit, *d)),
-            _ => None,
+        if !action.can_pay(d.value) {
+            return Err(ActionError::DieCannotPay);
         }
+        Ok((*unit, d))
     }
 
     /// Hexes the active explorer could move to by spending die `die`. Empty outside an explorer
     /// activation, or when that die is missing or spent.
     pub fn move_targets_with(&self, die: usize) -> BTreeSet<Hex> {
-        let Some((id, die)) = self.unspent(die) else {
+        let Ok((id, _)) = self.payable(die, Action::Move) else {
             return BTreeSet::new();
         };
         let unit = self.unit(id).unwrap();
-        if !Action::Move.can_pay(die.value) {
-            return BTreeSet::new();
-        }
         self.board.reachable(
             unit.pos,
             stats(unit.kind).move_hexes,
@@ -301,12 +298,9 @@ impl Game {
 
     /// Drones the active explorer could attack by spending die `die`, in unit order.
     pub fn attack_targets_with(&self, die: usize) -> Vec<UnitId> {
-        let Some((id, die)) = self.unspent(die) else {
+        let Ok((id, _)) = self.payable(die, Action::Attack) else {
             return Vec::new();
         };
-        if !Action::Attack.can_pay(die.value) {
-            return Vec::new();
-        }
         let pos = self.unit(id).unwrap().pos;
         self.units
             .iter()
@@ -317,57 +311,54 @@ impl Game {
 
     /// Hexes the active explorer can move to with the selected die.
     pub fn move_targets(&self) -> BTreeSet<Hex> {
-        self.selected_index().map(|i| self.move_targets_with(i)).unwrap_or_default()
+        self.selection().map(|i| self.move_targets_with(i)).unwrap_or_default()
     }
 
     /// Drones the active explorer can attack with the selected die.
     pub fn attack_targets(&self) -> Vec<UnitId> {
-        self.selected_index().map(|i| self.attack_targets_with(i)).unwrap_or_default()
+        self.selection().map(|i| self.attack_targets_with(i)).unwrap_or_default()
     }
 
-    fn check_selected(&self, action: Action) -> Result<(UnitId, Die), ActionError> {
-        if !matches!(self.phase, Phase::ExplorerActivation { .. }) {
-            return Err(ActionError::NotExplorerTurn);
-        }
-        let (id, die) = self.selected().ok_or(ActionError::NoDieSelected)?;
-        if !action.can_pay(die.value) {
-            return Err(ActionError::DieCannotPay);
-        }
-        Ok((id, die))
-    }
-
-    fn spend_selected(&mut self) {
-        if let Phase::ExplorerActivation {
-            dice, selected_die, ..
-        } = &mut self.phase
-            && let Some(i) = selected_die.take()
-        {
-            dice[i].spent = true;
+    /// Spends die `die`, ending the selection if it was the selected one.
+    fn spend(&mut self, die: usize) {
+        if let Phase::ExplorerActivation { dice, selected_die, .. } = &mut self.phase {
+            dice[die].spent = true;
+            if *selected_die == Some(die) {
+                *selected_die = None;
+            }
         }
     }
 
     pub fn try_move(&mut self, dest: Hex) -> Result<(), ActionError> {
-        let (id, _) = self.check_selected(Action::Move)?;
-        if !self.move_targets().contains(&dest) {
+        self.try_move_with(self.selection()?, dest)
+    }
+
+    pub fn try_attack(&mut self, target: UnitId) -> Result<(), ActionError> {
+        self.try_attack_with(self.selection()?, target)
+    }
+
+    pub fn try_move_with(&mut self, die: usize, dest: Hex) -> Result<(), ActionError> {
+        let (id, _) = self.payable(die, Action::Move)?;
+        if !self.move_targets_with(die).contains(&dest) {
             return Err(ActionError::OutOfReach);
         }
-        self.spend_selected();
+        self.spend(die);
         let unit = self.units.iter_mut().find(|u| u.id == id).unwrap();
         unit.pos = dest;
         Ok(())
     }
 
-    pub fn try_attack(&mut self, target: UnitId) -> Result<(), ActionError> {
-        let (id, die) = self.check_selected(Action::Attack)?;
-        if !self.attack_targets().contains(&target) {
+    pub fn try_attack_with(&mut self, die: usize, target: UnitId) -> Result<(), ActionError> {
+        let (id, d) = self.payable(die, Action::Attack)?;
+        if !self.attack_targets_with(die).contains(&target) {
             return Err(ActionError::NotAnAdjacentEnemy);
         }
-        self.spend_selected();
-        let damage = if die.value == 6 { 2 } else { 1 };
+        self.spend(die);
+        let damage = if d.value == 6 { 2 } else { 1 };
         let attacker = self.unit(id).unwrap().label();
         self.say(format!(
             "{attacker} strikes with a {} for {damage}",
-            die.value
+            d.value
         ));
         self.damage(target, damage);
         if !self.units.iter().any(|u| u.kind == Kind::Drone) {
@@ -574,6 +565,57 @@ mod tests {
         game.try_attack(2).unwrap();
         assert_eq!(game.attack_targets_with(1), Vec::<UnitId>::new(), "a spent die pays nothing");
         assert_eq!(game.attack_targets_with(2), vec![2]);
+    }
+
+    #[test]
+    fn per_die_actions_spend_the_named_die_without_a_selection() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Drone, h(2)),
+            ],
+            [1, 2, 3, 4],
+        );
+        assert_eq!(game.try_move_with(1, h(1)), Ok(()));
+        assert_eq!(game.unit(1).unwrap().pos, h(1));
+        assert_eq!(game.try_attack_with(3, 2), Ok(()));
+        assert_eq!(game.unit(2).unwrap().hp, 2);
+        let Phase::ExplorerActivation { dice, selected_die, .. } = &game.phase else {
+            panic!("not an explorer activation")
+        };
+        let spent: Vec<bool> = dice.iter().map(|d| d.spent).collect();
+        assert_eq!(spent, [false, true, false, true]);
+        assert_eq!(*selected_die, None);
+    }
+
+    #[test]
+    fn per_die_actions_reject_a_missing_or_spent_die_and_cost_nothing() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+            ],
+            [3, 4, 5, 5],
+        );
+        game.try_attack_with(0, 2).unwrap();
+        assert_eq!(game.try_attack_with(0, 2), Err(ActionError::DieSpent));
+        assert_eq!(game.try_move_with(0, h(0)), Err(ActionError::DieSpent));
+        assert_eq!(game.try_attack_with(4, 2), Err(ActionError::NoSuchDie));
+        assert_eq!(game.try_move_with(4, h(0)), Err(ActionError::NoSuchDie));
+        assert_eq!(game.unit(2).unwrap().hp, 2);
+        assert_eq!(spent_count(&game), 1);
+    }
+
+    #[test]
+    fn per_die_actions_wait_for_an_explorer_turn() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(3, Kind::Drone, h(1)),
+        ];
+        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        game.begin_activation(3, &mut Script(vec![]));
+        assert_eq!(game.try_attack_with(0, 3), Err(ActionError::NotExplorerTurn));
+        assert_eq!(game.try_move(h(2)), Err(ActionError::NotExplorerTurn));
     }
 
     #[test]
