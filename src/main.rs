@@ -1,13 +1,16 @@
 mod game;
 mod hex;
 mod hud;
+mod map;
 mod render;
+mod rng;
 mod view;
 
-use game::{Game, Phase, Rng};
+use game::{Game, Phase};
 use hud::{Aim, Command, HudLayout};
 use macroquad::prelude::*;
 use render::{SKY, SphereMesh, draw_hud, draw_nameplates, draw_world};
+use rng::Rng;
 use view::{CameraInput, Framing, OrbitCamera};
 
 struct MacroRng;
@@ -51,6 +54,10 @@ fn parse_probe(s: &str) -> Option<OrbitCamera> {
     Some(OrbitCamera::posed(yaw.to_radians(), pitch.to_radians(), zoom))
 }
 
+fn parse_seed(s: &str) -> Option<u64> {
+    s.trim().parse().ok()
+}
+
 /// Keyboard shortcuts exist only on the explorer's activation, like the dice they drive.
 fn read_keyboard_command(game: &Game) -> Option<Command> {
     if !matches!(game.phase, Phase::ExplorerActivation { .. }) {
@@ -67,10 +74,14 @@ fn read_keyboard_command(game: &Game) -> Option<Command> {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let clock = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+    };
+    let seed = std::env::var("HEX_CRAWLER_SEED").ok().map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>")).unwrap_or_else(clock);
+    eprintln!("seed {seed}");
     macroquad::rand::srand(seed);
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
@@ -81,7 +92,7 @@ async fn main() {
     loop {
         let hud = HudLayout::new(vec2(screen_width(), screen_height()));
         let framing = Framing::of(&game.board);
-        let framed = || OrbitCamera::framed(&framing, &game.board.floor, hud.canvas());
+        let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
         let cam = camera.get_or_insert_with(framed);
         let cursor: Vec2 = mouse_position().into();
         if probe.is_none() {
@@ -98,6 +109,7 @@ async fn main() {
         if matches!(game.phase, Phase::Victory | Phase::Defeat) {
             if is_key_pressed(KeyCode::R) {
                 game = Game::new(&mut rng);
+                camera = probe;
             }
         } else {
             let command = read_keyboard_command(&game)
@@ -133,6 +145,15 @@ mod tests {
         assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
         for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
             assert_eq!(parse_probe(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn seed_parses_a_u64_and_rejects_anything_else() {
+        assert_eq!(parse_seed(" 42 "), Some(42));
+        assert_eq!(parse_seed("18446744073709551615"), Some(u64::MAX));
+        for bad in ["", "-1", "4.2", "0x10", "18446744073709551616"] {
+            assert_eq!(parse_seed(bad), None, "{bad:?}");
         }
     }
 }

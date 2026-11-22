@@ -1,15 +1,8 @@
 use std::collections::HashSet;
 
-use crate::hex::{Board, Hex};
-
-pub trait Rng {
-    /// Uniform integer in `0..n`.
-    fn below(&mut self, n: u32) -> u32;
-
-    fn d6(&mut self) -> u8 {
-        self.below(6) as u8 + 1
-    }
-}
+use crate::hex::{Board, Deployment, Hex};
+use crate::map;
+use crate::rng::Rng;
 
 pub type UnitId = u32;
 
@@ -40,6 +33,8 @@ pub fn stats(kind: Kind) -> Stats {
     }
 }
 
+const EXPLORERS: usize = 4;
+const DRONES: usize = 4;
 const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
@@ -129,16 +124,16 @@ pub struct Game {
 
 impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
-        let explorers = [(1, 1), (2, 1), (1, 2), (2, 3)];
-        let drones = [(12, 1), (13, 3), (10, 9), (13, 10)];
+        let board = map::generate(rng);
+        let Deployment { explorers, drones } = board.deployment(EXPLORERS, DRONES);
         let units = explorers
-            .iter()
-            .map(|&(c, r)| (Kind::Explorer, c, r))
-            .chain(drones.iter().map(|&(c, r)| (Kind::Drone, c, r)))
+            .into_iter()
+            .map(|h| (Kind::Explorer, h))
+            .chain(drones.into_iter().map(|h| (Kind::Drone, h)))
             .enumerate()
-            .map(|(i, (kind, c, r))| Unit::new(i as UnitId + 1, kind, Hex::from_offset(c, r)))
+            .map(|(i, (kind, h))| Unit::new(i as UnitId + 1, kind, h))
             .collect();
-        Game::with_units(Board::dungeon(), units, rng)
+        Game::with_units(board, units, rng)
     }
 
     pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Game {
@@ -188,10 +183,7 @@ impl Game {
 
     fn start_round(&mut self, rng: &mut impl Rng) {
         let mut order: Vec<UnitId> = self.units.iter().map(|u| u.id).collect();
-        for i in (1..order.len()).rev() {
-            let j = rng.below(i as u32 + 1) as usize;
-            order.swap(i, j);
-        }
+        rng.shuffle(&mut order);
         self.round = Round {
             number: self.round.number + 1,
             order,
@@ -443,24 +435,11 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Replays scripted `below` results; d6 faces are therefore `value + 1`.
-    struct Script(Vec<u32>);
-
-    impl Rng for Script {
-        fn below(&mut self, n: u32) -> u32 {
-            if self.0.is_empty() {
-                0
-            } else {
-                self.0.remove(0) % n
-            }
-        }
-    }
+    use crate::hex::{Cell, Terrain};
+    use crate::rng::doubles::{Lcg, Script};
 
     fn line_board(len: i32) -> Board {
-        Board {
-            floor: (0..len).map(|q| Hex::new(q, 0)).collect(),
-        }
+        Board::new((0..len).map(|q| (h(q), Cell { terrain: Terrain::Open, piece: 0 })), [])
     }
 
     fn h(q: i32) -> Hex {
@@ -486,12 +465,14 @@ mod tests {
 
     #[test]
     fn new_game_places_four_explorers_and_four_drones_on_distinct_floor() {
-        let game = Game::new(&mut Script(vec![]));
-        let count = |k| game.units.iter().filter(|u| u.kind == k).count();
-        assert_eq!((count(Kind::Explorer), count(Kind::Drone)), (4, 4));
-        let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
-        assert_eq!(spots.len(), 8);
-        assert!(spots.iter().all(|p| game.board.floor.contains(p)));
+        let games = (0..5).map(|s| Game::new(&mut Lcg(s))).chain([Game::new(&mut Script(vec![]))]);
+        for game in games {
+            let count = |k| game.units.iter().filter(|u| u.kind == k).count();
+            assert_eq!((count(Kind::Explorer), count(Kind::Drone)), (4, 4));
+            let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
+            assert_eq!(spots.len(), 8);
+            assert!(spots.iter().all(|&p| game.board.terrain(p) == Some(Terrain::Open)));
+        }
     }
 
     #[test]
