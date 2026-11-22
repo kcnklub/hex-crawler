@@ -25,7 +25,7 @@ enum Cli {
 }
 
 fn usage() -> String {
-    let names: Vec<&str> = POLICIES.iter().map(|p| p.name()).collect();
+    let names: Vec<&str> = POLICIES.iter().map(|p| p.name).collect();
     let d = Limits::default();
     format!(
         "usage: sim [--games N] [--seed START] [--policy NAME,..] [--max-rounds N] [--stall-rounds N]
@@ -68,7 +68,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
                 let list = args.next().ok_or("--policy needs a name")?;
                 let found: Result<Vec<&'static str>, String> = list
                     .split(',')
-                    .map(|name| policy::by_name(name).map(|p| p.name()).ok_or(format!("unknown policy {name:?}")))
+                    .map(|name| policy::by_name(name).map(|p| p.name).ok_or(format!("unknown policy {name:?}")))
                     .collect();
                 policies = Some(found?);
             }
@@ -91,7 +91,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
         None => Ok(Cli::Batch {
             games,
             start,
-            policies: policies.unwrap_or_else(|| POLICIES.iter().map(|p| p.name()).collect()),
+            policies: policies.unwrap_or_else(|| POLICIES.iter().map(|p| p.name).collect()),
             limits,
             threads,
             csv,
@@ -115,7 +115,7 @@ fn main() -> ExitCode {
         }
         Cli::Replay { seed, policy, limits } => {
             let policy = policy::by_name(policy).expect("parse checked the name");
-            let result = sim::replay(Seed(seed), policy, limits, &mut io::stdout().lock());
+            let result = sim::replay(Seed(seed), &policy, limits, &mut io::stdout().lock());
             ExitCode::from(u8::from(result.outcome.class().is_failure()))
         }
         Cli::Batch { games, start, policies, limits, threads, csv } => {
@@ -158,9 +158,9 @@ mod tests {
         for seed in [0, 112, u64::MAX] {
             for p in POLICIES {
                 for limits in limits {
-                    let line = sim::replay_command(Seed(seed), p.name(), limits);
+                    let line = sim::replay_command(Seed(seed), p.name, limits);
                     let (_, flags) = line.split_once(" -- ").expect("cargo separator");
-                    assert_eq!(parse(args(flags)), Ok(Cli::Replay { seed, policy: p.name(), limits }), "{line}");
+                    assert_eq!(parse(args(flags)), Ok(Cli::Replay { seed, policy: p.name, limits }), "{line}");
                 }
             }
         }
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn defaults_cover_every_policy_and_a_thousand_seeds() {
-        let all: Vec<&str> = POLICIES.iter().map(|p| p.name()).collect();
+        let all: Vec<&str> = POLICIES.iter().map(|p| p.name).collect();
         assert_eq!(
             parse(args("")),
             Ok(Cli::Batch { games: 1000, start: 0, policies: all, limits: Limits::default(), threads: None, csv: None })

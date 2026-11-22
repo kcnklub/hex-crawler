@@ -62,7 +62,7 @@ const _: () = assert!(MAX_DECISIONS > DICE_PER_ACTIVATION);
 
 pub struct Batch<'a> {
     pub seeds: Range<u64>,
-    pub policies: &'a [&'a dyn Policy],
+    pub policies: &'a [Policy],
     pub limits: Limits,
     pub threads: NonZeroUsize,
 }
@@ -242,7 +242,7 @@ pub fn run(batch: &Batch) -> Report {
                             break mine;
                         }
                         let seed = Seed(batch.seeds.start + (j % n) as u64);
-                        mine.push((j, play(seed, batch.policies[j / n], batch.limits, &mut |_| {})));
+                        mine.push((j, play(seed, &batch.policies[j / n], batch.limits, &mut |_| {})));
                     }
                 })
             })
@@ -251,19 +251,19 @@ pub fn run(batch: &Batch) -> Report {
     });
     done.sort_by_key(|(j, _)| *j);
     let mut games = done.into_iter().map(|(_, g)| g);
-    let runs = batch.policies.iter().map(|p| PolicyRun { policy: p.name(), games: games.by_ref().take(n).collect() }).collect();
+    let runs = batch.policies.iter().map(|p| PolicyRun { policy: p.name, games: games.by_ref().take(n).collect() }).collect();
     Report::new(batch.seeds.clone(), batch.limits, runs)
 }
 
 /// Replays one game, writing its full trace to `out`, and returns the same `GameResult` the
 /// batch produced for that seed and policy. Events stream as they happen, so on a panic the
 /// trace is already written up to the last completed step. Write errors are ignored.
-pub fn replay(seed: Seed, policy: &dyn Policy, limits: Limits, out: &mut dyn Write) -> GameResult {
+pub fn replay(seed: Seed, policy: &Policy, limits: Limits, out: &mut dyn Write) -> GameResult {
     let _ = writeln!(
         out,
         "replay seed {}  policy {}  max-rounds {}  stall-rounds {}",
         seed.0,
-        policy.name(),
+        policy.name,
         limits.max_rounds,
         limits.stall_rounds
     );
@@ -331,7 +331,7 @@ pub fn record_panics() {
     }));
 }
 
-fn play(seed: Seed, policy: &dyn Policy, limits: Limits, trace: &mut impl FnMut(Event)) -> GameResult {
+fn play(seed: Seed, policy: &Policy, limits: Limits, trace: &mut impl FnMut(Event)) -> GameResult {
     play_with(seed, seed.game_rng(), Game::new, policy, limits, trace)
 }
 
@@ -339,7 +339,7 @@ fn play_with<R: Rng>(
     seed: Seed,
     mut rng: R,
     setup: impl FnOnce(&mut R) -> Game,
-    policy: &dyn Policy,
+    policy: &Policy,
     limits: Limits,
     trace: &mut impl FnMut(Event),
 ) -> GameResult {
@@ -373,7 +373,7 @@ fn play_with<R: Rng>(
 fn drive<R: Rng>(
     rng: &mut R,
     setup: impl FnOnce(&mut R) -> Game,
-    policy: &dyn Policy,
+    policy: &Policy,
     policy_rng: &mut Pcg,
     limits: Limits,
     seen: &mut Progress,
@@ -385,7 +385,7 @@ fn drive<R: Rng>(
     }
     seen.observe(&game);
     trace(Event::Start(&game));
-    let mut referee = Referee { before: Snapshot::of(&game), quiet: Quiet::new(&game), limits, fuzz: policy.fuzz(), seen, trace };
+    let mut referee = Referee { before: Snapshot::of(&game), quiet: Quiet::new(&game), limits, fuzz: policy.fuzz, seen, trace };
     loop {
         let played = match game.phase {
             Phase::Victory => return Outcome::Victory,
@@ -408,7 +408,7 @@ fn explorer_activation(
     game: &mut Game,
     unit: UnitId,
     rng: &mut impl Rng,
-    policy: &dyn Policy,
+    policy: &Policy,
     policy_rng: &mut Pcg,
     referee: &mut Referee<impl FnMut(Event)>,
 ) -> Result<(), Outcome> {
@@ -416,7 +416,7 @@ fn explorer_activation(
         let log_from = game.log.len();
         let (decision, advertised) = {
             let turn = Turn::new(game).expect("explorer phase");
-            let decision = policy.decide(&turn, policy_rng);
+            let decision = (policy.decide)(&turn, policy_rng);
             (decision, turn.legal.binary_search(&decision).is_ok())
         };
         let result = apply(game, decision, rng);
@@ -563,51 +563,28 @@ mod tests {
         Unit { hp, ..Unit::new(id, kind, Hex::new(q, 0)) }
     }
 
-    fn scenario(board: Board, units: Vec<Unit>, script: Vec<u32>, policy: &dyn Policy, limits: Limits) -> GameResult {
+    fn scenario(board: Board, units: Vec<Unit>, script: Vec<u32>, policy: &Policy, limits: Limits) -> GameResult {
         play_with(Seed(0), Script(script), |rng| Game::with_units(board, units, rng), policy, limits, &mut |_| {})
     }
 
-    struct Boom;
+    const NINE: Decision = Decision::Move { die: 9, to: Hex::new(1, 0) };
 
-    impl Policy for Boom {
-        fn name(&self) -> &'static str {
-            "boom"
-        }
-
-        fn decide(&self, _: &Turn<'_>, _: &mut Pcg) -> Decision {
-            panic!("boom")
-        }
-    }
-
-    struct Always(Decision, bool);
-
-    impl Policy for Always {
-        fn name(&self) -> &'static str {
-            "always"
-        }
-
-        fn decide(&self, _: &Turn<'_>, _: &mut Pcg) -> Decision {
-            self.0
-        }
-
-        fn fuzz(&self) -> bool {
-            self.1
-        }
-    }
+    const BOOM: Policy = Policy { name: "boom", decide: |_, _| panic!("boom"), fuzz: false };
+    const NINE_LEGAL: Policy = Policy { name: "nine", decide: |_, _| NINE, fuzz: false };
+    const NINE_FUZZ: Policy = Policy { name: "nine", decide: |_, _| NINE, fuzz: true };
 
     #[test]
     fn every_class_is_reachable_and_gets_its_own_row() {
         let lim = Limits::default();
         let (e, d) = (Kind::Explorer, Kind::Drone);
-        let nine = Decision::Move { die: 9, to: Hex::new(1, 0) };
         let results = [
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 1, 1)], vec![1, 5, 5, 5, 5], &policy::Greedy, lim),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 1), unit(2, d, 1, 3)], vec![0, 3], &policy::Idle, lim),
-            scenario(corridor(0..40), vec![unit(1, e, 0, 4), unit(2, d, 39, 3)], vec![], &policy::Idle, Limits { max_rounds: 1, stall_rounds: 99 }),
-            scenario(corridor((0..4).chain(10..14)), vec![unit(1, e, 0, 4), unit(2, d, 10, 3)], vec![], &policy::Idle, Limits { max_rounds: 99, stall_rounds: 3 }),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &Boom, lim),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 0, 3)], vec![], &policy::Idle, lim),
-            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &Always(nine, false), lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 1, 1)], vec![1, 5, 5, 5, 5], &policy::GREEDY, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 1), unit(2, d, 1, 3)], vec![0, 3], &policy::IDLE, lim),
+            scenario(corridor(0..40), vec![unit(1, e, 0, 4), unit(2, d, 39, 3)], vec![], &policy::IDLE, Limits { max_rounds: 1, stall_rounds: 99 }),
+            scenario(corridor((0..4).chain(10..14)), vec![unit(1, e, 0, 4), unit(2, d, 10, 3)], vec![], &policy::IDLE, Limits { max_rounds: 99, stall_rounds: 3 }),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &BOOM, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 0, 3)], vec![], &policy::IDLE, lim),
+            scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &NINE_LEGAL, lim),
         ];
         let outcomes: Vec<Outcome> = results.iter().map(|r| r.outcome.clone()).collect();
         assert_eq!(
@@ -619,12 +596,12 @@ mod tests {
                 Outcome::Stalled(Stall::Quiet { rounds: 3 }),
                 Outcome::Panic { message: "boom".into(), location: None },
                 Outcome::Invariant(Violation::Stacked { a: 1, b: 2, at: Hex::new(0, 0) }),
-                Outcome::Illegal { decision: nine, error: ActionError::NoSuchDie },
+                Outcome::Illegal { decision: NINE, error: ActionError::NoSuchDie },
             ]
         );
         assert_eq!(outcomes.iter().map(Outcome::class).collect::<Vec<_>>(), Class::ALL);
 
-        let endless = scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &Always(nine, true), lim);
+        let endless = scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &NINE_FUZZ, lim);
         assert_eq!(endless.outcome, Outcome::Stalled(Stall::DecisionBudget));
         assert_eq!(endless.rejected as usize, MAX_DECISIONS);
 
@@ -636,17 +613,15 @@ mod tests {
 
     #[test]
     fn a_panic_keeps_the_progress_of_the_last_completed_step() {
-        struct LateBoom;
-        impl Policy for LateBoom {
-            fn name(&self) -> &'static str {
-                "lateboom"
-            }
-            fn decide(&self, turn: &Turn<'_>, _: &mut Pcg) -> Decision {
+        let late_boom = Policy {
+            name: "lateboom",
+            decide: |turn, _| {
                 assert!(turn.game.round.number < 3, "late boom");
                 Decision::End
-            }
-        }
-        let r = scenario(corridor(0..40), vec![unit(1, Kind::Explorer, 0, 4), unit(2, Kind::Drone, 39, 3)], vec![1], &LateBoom, Limits::default());
+            },
+            fuzz: false,
+        };
+        let r = scenario(corridor(0..40), vec![unit(1, Kind::Explorer, 0, 4), unit(2, Kind::Drone, 39, 3)], vec![1], &late_boom, Limits::default());
         assert_eq!(r.outcome.class(), Class::Panic);
         assert_eq!((r.rounds, r.steps, r.explorers_left, r.explorer_hp), (3, 5, 1, 4));
     }
@@ -659,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_fuzz_policy_hits_the_rejection_paths_and_never_corrupts_the_game() {
-        let report = run(&Batch { policies: &[&policy::Chaos], ..Batch::new(0..40) });
+        let report = run(&Batch { policies: &[policy::CHAOS], ..Batch::new(0..40) });
         assert!(!report.has_failures());
         let rejected: u32 = report.runs()[0].games.iter().map(|g| g.rejected).sum();
         assert!(rejected > 100, "the fuzzer should hit the rejection paths, got {rejected}");
@@ -679,7 +654,7 @@ mod tests {
         for (policy, run) in POLICIES.iter().zip(report.runs()) {
             for game in &run.games {
                 let mut trace = Vec::new();
-                assert_eq!(&replay(game.seed, *policy, Limits::default(), &mut trace), game);
+                assert_eq!(&replay(game.seed, policy, Limits::default(), &mut trace), game);
                 let trace = String::from_utf8(trace).unwrap();
                 let last = trace.lines().last().unwrap();
                 assert!(last.ends_with(&format!("fingerprint {:016x}", game.fingerprint)), "{last}");

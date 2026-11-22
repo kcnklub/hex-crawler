@@ -50,113 +50,81 @@ impl<'a> Turn<'a> {
     }
 }
 
-pub trait Policy: Sync {
+/// A policy is a pure function of the turn and its rng, so it cannot carry state from one
+/// decision, game or thread to the next.
+#[derive(Clone, Copy, Debug)]
+pub struct Policy {
     /// Stable, unique, lowercase.
-    fn name(&self) -> &'static str;
-
-    fn decide(&self, turn: &Turn<'_>, rng: &mut Pcg) -> Decision;
-
+    pub name: &'static str,
+    pub decide: fn(&Turn<'_>, &mut Pcg) -> Decision,
     /// A fuzz policy may return decisions the game rejects. Its rejections are not failures, but
     /// they must leave the game untouched.
-    fn fuzz(&self) -> bool {
-        false
+    pub fuzz: bool,
+}
+
+pub const RANDOM: Policy = Policy { name: "random", decide: random, fuzz: false };
+pub const GREEDY: Policy = Policy { name: "greedy", decide: greedy, fuzz: false };
+pub const IDLE: Policy = Policy { name: "idle", decide: idle, fuzz: false };
+pub const CHAOS: Policy = Policy { name: "chaos", decide: chaos, fuzz: true };
+
+pub const POLICIES: &[Policy] = &[RANDOM, GREEDY, IDLE, CHAOS];
+
+pub fn by_name(name: &str) -> Option<Policy> {
+    POLICIES.iter().copied().find(|p| p.name == name)
+}
+
+fn random(turn: &Turn<'_>, rng: &mut Pcg) -> Decision {
+    *rng.choose(&turn.legal).expect("End is always legal")
+}
+
+fn greedy(turn: &Turn<'_>, _: &mut Pcg) -> Decision {
+    let face = |die: usize| turn.dice[die].value;
+    let hp = |id: UnitId| turn.game.unit(id).map_or(i32::MAX, |u| u.hp);
+    let strike = turn
+        .legal
+        .iter()
+        .filter_map(|d| match *d {
+            Decision::Attack { die, target } => Some((die, target)),
+            _ => None,
+        })
+        .max_by_key(|&(die, target)| (face(die), Reverse(hp(target)), Reverse(target)));
+    if let Some((die, target)) = strike {
+        return Decision::Attack { die, target };
+    }
+
+    let me = turn.unit.pos;
+    let drone = turn.game.units.iter().filter(|u| u.kind == Kind::Drone).min_by_key(|u| (u.pos.distance(me), u.id));
+    let cheapest = (0..turn.dice.len()).filter(|&i| !turn.dice[i].spent).min_by_key(|&i| (face(i), i));
+    let (Some(drone), Some(die)) = (drone, cheapest) else {
+        return Decision::End;
+    };
+    let closest = turn
+        .legal
+        .iter()
+        .filter_map(|d| match *d {
+            Decision::Move { die: d, to } if d == die => Some(to),
+            _ => None,
+        })
+        .min_by_key(|&to| (to.distance(drone.pos), to));
+    match closest {
+        Some(to) if to.distance(drone.pos) < me.distance(drone.pos) => Decision::Move { die, to },
+        _ => Decision::End,
     }
 }
 
-pub const POLICIES: &[&dyn Policy] = &[&Random, &Greedy, &Idle, &Chaos];
-
-pub fn by_name(name: &str) -> Option<&'static dyn Policy> {
-    POLICIES.iter().copied().find(|p| p.name() == name)
+fn idle(_: &Turn<'_>, _: &mut Pcg) -> Decision {
+    Decision::End
 }
 
-pub struct Random;
-
-impl Policy for Random {
-    fn name(&self) -> &'static str {
-        "random"
-    }
-
-    fn decide(&self, turn: &Turn<'_>, rng: &mut Pcg) -> Decision {
-        *rng.choose(&turn.legal).expect("End is always legal")
-    }
-}
-
-pub struct Greedy;
-
-impl Policy for Greedy {
-    fn name(&self) -> &'static str {
-        "greedy"
-    }
-
-    fn decide(&self, turn: &Turn<'_>, _: &mut Pcg) -> Decision {
-        let face = |die: usize| turn.dice[die].value;
-        let hp = |id: UnitId| turn.game.unit(id).map_or(i32::MAX, |u| u.hp);
-        let strike = turn
-            .legal
-            .iter()
-            .filter_map(|d| match *d {
-                Decision::Attack { die, target } => Some((die, target)),
-                _ => None,
-            })
-            .max_by_key(|&(die, target)| (face(die), Reverse(hp(target)), Reverse(target)));
-        if let Some((die, target)) = strike {
-            return Decision::Attack { die, target };
-        }
-
-        let me = turn.unit.pos;
-        let drone = turn.game.units.iter().filter(|u| u.kind == Kind::Drone).min_by_key(|u| (u.pos.distance(me), u.id));
-        let cheapest = (0..turn.dice.len()).filter(|&i| !turn.dice[i].spent).min_by_key(|&i| (face(i), i));
-        let (Some(drone), Some(die)) = (drone, cheapest) else {
-            return Decision::End;
-        };
-        let closest = turn
-            .legal
-            .iter()
-            .filter_map(|d| match *d {
-                Decision::Move { die: d, to } if d == die => Some(to),
-                _ => None,
-            })
-            .min_by_key(|&to| (to.distance(drone.pos), to));
-        match closest {
-            Some(to) if to.distance(drone.pos) < me.distance(drone.pos) => Decision::Move { die, to },
-            _ => Decision::End,
-        }
-    }
-}
-
-pub struct Idle;
-
-impl Policy for Idle {
-    fn name(&self) -> &'static str {
-        "idle"
-    }
-
-    fn decide(&self, _: &Turn<'_>, _: &mut Pcg) -> Decision {
-        Decision::End
-    }
-}
-
-pub struct Chaos;
-
-impl Policy for Chaos {
-    fn name(&self) -> &'static str {
-        "chaos"
-    }
-
-    fn decide(&self, turn: &Turn<'_>, rng: &mut Pcg) -> Decision {
-        match rng.below(6) {
-            0 | 1 => Decision::End,
-            2 => Decision::Move {
-                die: rng.below(8) as usize,
-                to: Hex::new(rng.below(60) as i32 - 30, rng.below(60) as i32 - 30),
-            },
-            3 => Decision::Attack { die: rng.below(8) as usize, target: rng.below(12) },
-            _ => *rng.choose(&turn.legal).expect("End is always legal"),
-        }
-    }
-
-    fn fuzz(&self) -> bool {
-        true
+fn chaos(turn: &Turn<'_>, rng: &mut Pcg) -> Decision {
+    match rng.below(6) {
+        0 | 1 => Decision::End,
+        2 => Decision::Move {
+            die: rng.below(8) as usize,
+            to: Hex::new(rng.below(60) as i32 - 30, rng.below(60) as i32 - 30),
+        },
+        3 => Decision::Attack { die: rng.below(8) as usize, target: rng.below(12) },
+        _ => *rng.choose(&turn.legal).expect("End is always legal"),
     }
 }
 
@@ -172,11 +140,11 @@ mod tests {
 
     #[test]
     fn names_are_unique_lowercase_and_found_by_name() {
-        let names: BTreeSet<&str> = POLICIES.iter().map(|p| p.name()).collect();
+        let names: BTreeSet<&str> = POLICIES.iter().map(|p| p.name).collect();
         assert_eq!(names.len(), POLICIES.len());
         for p in POLICIES {
-            assert!(p.name().chars().all(|c| c.is_ascii_lowercase()), "{}", p.name());
-            assert_eq!(by_name(p.name()).map(|q| q.name()), Some(p.name()));
+            assert!(p.name.chars().all(|c| c.is_ascii_lowercase()), "{}", p.name);
+            assert_eq!(by_name(p.name).map(|q| q.name), Some(p.name));
         }
         assert!(by_name("nosuch").is_none());
     }
@@ -210,9 +178,9 @@ mod tests {
     fn non_fuzz_policies_only_choose_legal_decisions() {
         for (seed, game) in openings().enumerate() {
             let Some(turn) = Turn::new(&game) else { continue };
-            for p in POLICIES.iter().filter(|p| !p.fuzz()) {
-                let d = p.decide(&turn, &mut Pcg::seeded(seed as u64));
-                assert!(turn.legal.contains(&d), "{} chose {d} on seed {seed}", p.name());
+            for p in POLICIES.iter().filter(|p| !p.fuzz) {
+                let d = (p.decide)(&turn, &mut Pcg::seeded(seed as u64));
+                assert!(turn.legal.contains(&d), "{} chose {d} on seed {seed}", p.name);
             }
         }
     }
