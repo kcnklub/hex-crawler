@@ -7,7 +7,7 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::game::{Game, Kind, Phase, Slot, UnitId, stats};
+use crate::game::{Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hex::{Hex, Terrain};
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
@@ -257,8 +257,8 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
     draw_text(format!("Round {}", game.round.number), 20.0 * s, 42.0 * s, 26.0 * s, WHITE);
     let active = game.active_unit();
     let mut x = 130.0 * s;
-    for (i, &slot) in game.round.order.iter().enumerate() {
-        let members = game.members(slot);
+    for (i, &turn) in game.round.order.iter().enumerate() {
+        let members = game.members(turn);
         let Some(first) = members.first() else { continue };
         let rect = Rect::new(x, 15.0 * s, 52.0 * s, 44.0 * s);
         let mut color = kind_color(first.kind);
@@ -269,12 +269,12 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
         if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(rect.x - 3.0 * s, rect.y - 3.0 * s, rect.w + 6.0 * s, rect.h + 6.0 * s, 4.0 * s, WHITE);
         }
-        let label = match slot {
-            Slot::Unit(id) => short_label(first.kind, id),
-            Slot::Group(_) => format!("Dx{}", members.len()),
+        let label = match turn {
+            Turn::Unit(id) => short_label(first.kind, id),
+            Turn::Group(_) => format!("Dx{}", members.len()),
         };
         draw_text(label, rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
-        if let Slot::Group(_) = slot {
+        if let Turn::Group(_) = turn {
             let pip_w = (rect.w - 8.0 * s) / members.len() as f32;
             for (k, u) in members.iter().enumerate() {
                 let acted = i < game.round.index || (i == game.round.index && active.is_some_and(|a| u.id < a));
@@ -307,7 +307,7 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
             let u = game.unit(*unit).unwrap();
             match u.group {
                 Some(_) => {
-                    let members = game.members(u.slot());
+                    let members = game.members(u.turn());
                     let k = members.iter().position(|m| m.id == u.id).unwrap() + 1;
                     format!("{} is acting... ({k}/{})", u.label(), members.len())
                 }

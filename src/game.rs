@@ -8,7 +8,7 @@ pub type UnitId = u32;
 pub type GroupId = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Slot {
+pub enum Turn {
     Unit(UnitId),
     Group(GroupId),
 }
@@ -130,8 +130,8 @@ impl Unit {
         Unit { group: Some(group), ..self }
     }
 
-    pub fn slot(&self) -> Slot {
-        self.group.map_or(Slot::Unit(self.id), Slot::Group)
+    pub fn turn(&self) -> Turn {
+        self.group.map_or(Turn::Unit(self.id), Turn::Group)
     }
 
     pub fn label(&self) -> String {
@@ -186,7 +186,7 @@ pub enum Phase {
 
 pub struct Round {
     pub number: u32,
-    pub order: Vec<Slot>,
+    pub order: Vec<Turn>,
     pub index: usize,
 }
 
@@ -247,14 +247,14 @@ impl Game {
         stacks
     }
 
-    pub fn members(&self, slot: Slot) -> Vec<&Unit> {
-        let mut members: Vec<&Unit> = self.units.iter().filter(|u| u.slot() == slot).collect();
+    pub fn members(&self, turn: Turn) -> Vec<&Unit> {
+        let mut members: Vec<&Unit> = self.units.iter().filter(|u| u.turn() == turn).collect();
         members.sort_by_key(|u| u.id);
         members
     }
 
-    fn next_member(&self, slot: Slot, after: Option<UnitId>) -> Option<UnitId> {
-        self.members(slot).into_iter().map(|u| u.id).find(|&id| after.is_none_or(|a| id > a))
+    fn next_member(&self, turn: Turn, after: Option<UnitId>) -> Option<UnitId> {
+        self.members(turn).into_iter().map(|u| u.id).find(|&id| after.is_none_or(|a| id > a))
     }
 
     pub fn active_unit(&self) -> Option<UnitId> {
@@ -283,10 +283,10 @@ impl Game {
     }
 
     fn start_round(&mut self, rng: &mut impl Rng) {
-        let mut order: Vec<Slot> = Vec::new();
-        for slot in self.units.iter().map(Unit::slot) {
-            if !order.contains(&slot) {
-                order.push(slot);
+        let mut order: Vec<Turn> = Vec::new();
+        for turn in self.units.iter().map(Unit::turn) {
+            if !order.contains(&turn) {
+                order.push(turn);
             }
         }
         rng.shuffle(&mut order);
@@ -297,12 +297,12 @@ impl Game {
         };
         let n = self.round.number;
         self.say(format!("-- Round {n} --"));
-        self.begin_current(rng);
+        self.begin_next_turn(rng);
     }
 
-    fn begin_current(&mut self, rng: &mut impl Rng) {
-        while let Some(&slot) = self.round.order.get(self.round.index) {
-            if let Some(id) = self.next_member(slot, None) {
+    fn begin_next_turn(&mut self, rng: &mut impl Rng) {
+        while let Some(&turn) = self.round.order.get(self.round.index) {
+            if let Some(id) = self.next_member(turn, None) {
                 self.begin_activation(id, rng);
                 return;
             }
@@ -354,12 +354,12 @@ impl Game {
         if self.outcome_reached() {
             return;
         }
-        let slot = self.round.order[self.round.index];
-        if let Some(next) = self.next_member(slot, self.active_unit()) {
+        let turn = self.round.order[self.round.index];
+        if let Some(next) = self.next_member(turn, self.active_unit()) {
             self.begin_activation(next, rng);
         } else {
             self.round.index += 1;
-            self.begin_current(rng);
+            self.begin_next_turn(rng);
         }
     }
 
@@ -586,7 +586,7 @@ mod tests {
             let groups: HashSet<Option<GroupId>> = drones.iter().map(|u| u.group).collect();
             assert_eq!(groups, (1..=n as GroupId).map(Some).collect());
             for g in 1..=n as GroupId {
-                assert!(connected(&game.members(Slot::Group(g)).iter().map(|u| u.pos).collect()));
+                assert!(connected(&game.members(Turn::Group(g)).iter().map(|u| u.pos).collect()));
             }
             let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
             assert_eq!(spots.len(), game.units.len());
@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn initiative_gives_each_explorer_a_slot_and_each_group_one() {
+    fn initiative_gives_each_explorer_a_turn_and_each_group_one() {
         let units: Vec<Unit> = (1..=8)
             .map(|id| match id {
                 1..=4 => Unit::new(id, Kind::Explorer, h(id as i32)),
@@ -710,20 +710,20 @@ mod tests {
             .collect();
         let game = Game::with_units(line_board(12), units, &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]));
         let order = &game.round.order;
-        let want = (1..=4).map(Slot::Unit).chain([Slot::Group(1), Slot::Group(2)]);
+        let want = (1..=4).map(Turn::Unit).chain([Turn::Group(1), Turn::Group(2)]);
         assert_eq!(order.len(), 6, "{order:?}");
         assert!(want.into_iter().all(|s| order.contains(&s)), "{order:?}");
     }
 
-    fn group_first(units: Vec<Unit>) -> Game {
+    fn start_game_with_group_first(units: Vec<Unit>) -> Game {
         let game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        assert_eq!(game.round.order[0], Slot::Group(1));
+        assert_eq!(game.round.order[0], Turn::Group(1));
         game
     }
 
     #[test]
-    fn group_slot_runs_each_member_with_its_own_delay() {
-        let mut game = group_first(vec![
+    fn group_turn_runs_each_member_with_its_own_delay() {
+        let mut game = start_game_with_group_first(vec![
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::Drone, h(8)).in_group(1),
             Unit::new(3, Kind::Drone, h(10)).in_group(1),
@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn dead_group_member_is_skipped() {
-        let mut game = group_first(vec![
+        let mut game = start_game_with_group_first(vec![
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::Drone, h(6)).in_group(1),
             Unit::new(3, Kind::Drone, h(8)).in_group(1),
@@ -753,7 +753,7 @@ mod tests {
 
     #[test]
     fn defeat_mid_group_leaves_later_members_unmoved() {
-        let mut game = group_first(vec![
+        let mut game = start_game_with_group_first(vec![
             Unit { hp: 1, ..Unit::new(1, Kind::Explorer, h(0)) },
             Unit::new(2, Kind::Drone, h(1)).in_group(1),
             Unit::new(3, Kind::Drone, h(5)).in_group(1),
@@ -765,13 +765,16 @@ mod tests {
     }
 
     #[test]
-    fn fully_dead_group_slot_is_skipped() {
+    fn fully_dead_group_turn_is_skipped() {
         let units = vec![
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::Drone, h(1)).in_group(1),
             Unit::new(3, Kind::Drone, h(11)),
         ];
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![2, 1, 2, 5]));
+        let keep_shuffle_order = [2, 1];
+        let roll_3_and_6 = [2, 5];
+        let mut game = Game::with_units(line_board(12), units, &mut Script([keep_shuffle_order, roll_3_and_6].concat()));
+        assert_eq!(game.round.order, [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]);
         game.select_die(0);
         game.try_attack(2).unwrap();
         game.select_die(1);
