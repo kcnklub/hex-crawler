@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::hex::{Board, Deployment, Footing, Hex, Traffic};
+use crate::hex::{Board, Deployment, Footing, Hex, Standoff, Traffic};
 use crate::map;
 use crate::rng::Rng;
 
@@ -89,6 +89,12 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     } else {
         Footing::PassOnly
     }
+}
+
+/// Drones start beyond zap reach of every explorer, and their anchor beyond one exchange.
+fn standoff() -> Standoff {
+    let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
+    Standoff { anchor: explorer_move + drone_move + 1, member: drone_move + 1 }
 }
 
 const EXPLORERS: usize = 4;
@@ -193,7 +199,7 @@ pub struct Game {
 impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
-        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &ENEMY_GROUPS, rng);
+        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &ENEMY_GROUPS, standoff(), rng);
         let explorers = explorers.into_iter().map(|h| Unit::new(0, Kind::Explorer, h));
         let drones = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
             hexes.into_iter().map(move |h| Unit::new(0, Kind::Drone, h).in_group(g))

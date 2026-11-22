@@ -261,7 +261,7 @@ mod tests {
 
     use super::*;
     use crate::game::{Kind, stats};
-    use crate::hex::{Deployment, Traffic, connected};
+    use crate::hex::{Deployment, Standoff, Traffic, connected};
     use crate::rng::doubles::{Lcg, Script, Zero};
     use crate::view::wall_span;
 
@@ -461,8 +461,13 @@ mod tests {
         assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
     }
 
+    fn standoff() -> Standoff {
+        let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
+        Standoff { anchor: explorer_move + drone_move + 1, member: drone_move + 1 }
+    }
+
     fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
-        BOARDS.iter().zip(0..).map(move |(b, s)| (b, b.deployment(4, groups, &mut Lcg(s))))
+        BOARDS.iter().zip(0..).map(move |(b, s)| (b, b.deployment(4, groups, standoff(), &mut Lcg(s))))
     }
 
     fn assert_spawns_open_reachable_and_distinct(board: &Board, d: &Deployment) {
@@ -476,21 +481,29 @@ mod tests {
         }
     }
 
+    fn assert_groups_keep_standoff(board: &Board, d: &Deployment) {
+        let none = Traffic::default();
+        let Standoff { anchor, member } = standoff();
+        for &e in &d.explorers {
+            let near = board.reachable(e, member, &none);
+            assert!(d.groups.iter().flatten().all(|z| !near.contains(z)), "a drone can zap {e:?} on its first activation");
+            let exchange = board.reachable(e, anchor, &none);
+            assert!(d.groups.iter().all(|g| !exchange.contains(&g[0])), "a group reaches {e:?} in one exchange");
+        }
+    }
+
     #[test]
     fn generated_maps_deploy_both_sides_apart_on_open_floor() {
-        let none = Traffic::default();
-        let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-        let zap_reach = drone_move + 1;
-        let one_exchange = explorer_move + drone_move + 1;
-        for (board, d) in deployments(&[4]) {
-            assert_eq!((d.explorers.len(), d.groups.len(), d.groups[0].len()), (4, 1, 4));
+        let mut full = 0;
+        for (board, d) in deployments(&[4; 4]) {
+            assert_eq!(d.explorers.len(), 4);
+            assert!((2..=4).contains(&d.groups.len()), "{} groups", d.groups.len());
+            assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
             assert_spawns_open_reachable_and_distinct(board, &d);
-            for &e in &d.explorers {
-                let near = board.reachable(e, zap_reach, &none);
-                assert!(d.groups.iter().flatten().all(|z| !near.contains(z)), "a drone can zap {e:?} on its first activation");
-                assert!(!board.reachable(e, one_exchange, &none).contains(&d.groups[0][0]), "the group reaches {e:?} in one exchange");
-            }
+            assert_groups_keep_standoff(board, &d);
+            full += usize::from(d.groups.len() == 4);
         }
+        assert!(full >= BOARDS.len() * 95 / 100, "only {full} of {} boards fit 4 groups", BOARDS.len());
     }
 
     #[test]
@@ -502,8 +515,18 @@ mod tests {
     }
 
     #[test]
+    fn deployment_stops_when_no_safe_room() {
+        for (board, d) in deployments(&[4; 20]) {
+            assert!((1..20).contains(&d.groups.len()), "{} groups", d.groups.len());
+            assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
+            assert_spawns_open_reachable_and_distinct(board, &d);
+            assert_groups_keep_standoff(board, &d);
+        }
+    }
+
+    #[test]
     fn anchor_varies_with_rng_on_some_board() {
-        let varies = |b: &Board| (0..8).map(|s| b.deployment(4, &[4], &mut Lcg(s)).groups[0][0]).collect::<HashSet<_>>().len() > 1;
+        let varies = |b: &Board| (0..8).map(|s| b.deployment(4, &[4], standoff(), &mut Lcg(s)).groups[0][0]).collect::<HashSet<_>>().len() > 1;
         assert!(BOARDS.iter().any(varies));
     }
 }

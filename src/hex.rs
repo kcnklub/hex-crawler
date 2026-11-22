@@ -161,6 +161,15 @@ pub struct Deployment {
     pub groups: Vec<Vec<Hex>>,
 }
 
+/// Least walking distance, in steps, between an enemy group and every explorer spawn.
+#[derive(Clone, Copy, Debug)]
+pub struct Standoff {
+    /// The anchor is more than this many steps from every explorer.
+    pub anchor: u32,
+    /// Every member is more than this many steps from every explorer.
+    pub member: u32,
+}
+
 /// How many steps short of the farthest hex an anchor may sit, so spawns vary between games.
 const ANCHOR_SLACK: u32 = 3;
 
@@ -197,8 +206,9 @@ impl Board {
         self.cover.contains(&Edge::between(a, b))
     }
 
-    /// Panics if the open area holding the first open hex cannot fit every unit one per hex.
-    pub fn deployment(&self, explorers: usize, groups: &[usize], rng: &mut impl Rng) -> Deployment {
+    /// Places groups in order and stops at the first with no safe room, so `Deployment::groups`
+    /// may be shorter than `groups`. Panics only if the open area cannot fit the explorers.
+    pub fn deployment(&self, explorers: usize, groups: &[usize], standoff: Standoff, rng: &mut impl Rng) -> Deployment {
         let none = Traffic::default();
         let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
         let farthest = |dist: &HashMap<Hex, u32>| {
@@ -209,30 +219,32 @@ impl Board {
         let from_end = self.walk_distances(&[end], u32::MAX, &none);
         let mut nearest: Vec<Hex> = open.iter().copied().filter(|h| from_end.contains_key(h)).collect();
         nearest.sort_by_key(|h| (from_end[h], *h));
-        let enemies: usize = groups.iter().sum();
-        assert!(nearest.len() >= explorers + enemies, "{} open hexes cannot fit {explorers} + {enemies} units", nearest.len());
+        assert!(nearest.len() >= explorers, "{} open hexes cannot fit {explorers} explorers", nearest.len());
         nearest.truncate(explorers);
 
-        let mut taken: HashSet<Hex> = nearest.iter().copied().collect();
-        let mut dist = self.walk_distances(&nearest, u32::MAX, &none);
+        let from_explorers = self.walk_distances(&nearest, u32::MAX, &none);
+        let mut spread = from_explorers.clone();
+        let mut taken: HashSet<Hex> = from_explorers.iter().filter(|&(_, &d)| d <= standoff.member).map(|(&h, _)| h).collect();
         let mut placed = Vec::new();
         for &need in groups {
-            let free = |h: &Hex| !taken.contains(h);
-            let best = dist.iter().filter(|(h, _)| free(h)).map(|(_, &d)| d).max().expect("an untaken hex");
-            // Short walks get less slack, so a small board still starts the group out of reach.
+            let eligible = |h: &Hex| !taken.contains(h) && from_explorers[h] > standoff.anchor;
+            let Some(best) = spread.iter().filter(|(h, _)| eligible(h)).map(|(_, &d)| d).max() else { break };
+            // Short walks get less slack, so a small board keeps room for the next group.
             let slack = ANCHOR_SLACK.min(best / 5);
-            let mut anchors: Vec<Hex> = dist.iter().filter(|&(h, &d)| free(h) && d + slack >= best).map(|(&h, _)| h).collect();
+            let mut anchors: Vec<Hex> = spread.iter().filter(|&(h, &d)| eligible(h) && d + slack >= best).map(|(&h, _)| h).collect();
             anchors.sort();
             let anchor = *rng.choose(&anchors).unwrap();
-            // Walling off taken hexes keeps the cluster contiguous on its own.
+            // Walling off taken hexes keeps the cluster contiguous and out of zap reach.
             let walls: Traffic = taken.iter().map(|&h| (h, Footing::Wall)).collect();
             let from_anchor = self.walk_distances(&[anchor], u32::MAX, &walls);
             let mut cluster: Vec<Hex> = from_anchor.keys().copied().collect();
+            if cluster.len() < need {
+                break;
+            }
             cluster.sort_by_key(|h| (from_anchor[h], *h));
-            assert!(cluster.len() >= need, "{} hexes around {anchor:?} cannot fit {need} units", cluster.len());
             cluster.truncate(need);
             for (h, n) in self.walk_distances(&cluster, u32::MAX, &none) {
-                dist.entry(h).and_modify(|old| *old = (*old).min(n));
+                spread.entry(h).and_modify(|old| *old = (*old).min(n));
             }
             taken.extend(&cluster);
             placed.push(cluster);
