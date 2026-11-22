@@ -10,7 +10,7 @@ use macroquad::prelude::*;
 use crate::game::{Game, Kind, Phase, UnitId, stats};
 use crate::hex::{Hex, Terrain};
 use crate::hud::{Aim, HudHit, HudLayout};
-use crate::view::{HEX_R, Pick, View, unit_sphere, wall_span, world_of};
+use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
 const TILE_DEPTH: f32 = 0.25;
 const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
@@ -168,9 +168,9 @@ pub fn draw_world(
         let (from, to) = wall_span(e);
         draw_wall(from, to);
     }
-    for u in &game.units {
-        let (c, r) = unit_sphere(u.pos);
-        spheres.draw(c, r, kind_color(u.kind));
+    let placed = placements(game);
+    for p in &placed {
+        spheres.draw(p.centre, p.radius, kind_color(game.unit(p.id).unwrap().kind));
     }
 
     // Translucent pass.
@@ -178,41 +178,42 @@ pub fn draw_world(
         draw_cylinder_ex(world_of(h) + vec3(0.0, INLAY_LIFT, 0.0), 0.78 * HEX_R, 0.78 * HEX_R, 0.01, None, MOVE_HINT, hex.clone());
     }
     let active = game.active_unit();
-    for u in &game.units {
-        let g = world_of(u.pos);
-        flat_disc(g, 0.5 * HEX_R, HINT_Y, SHADOW);
-        if attacks.contains(&u.id) {
-            flat_ring(g, 0.80 * HEX_R, 0.93 * HEX_R, 6, HINT_Y + 0.005, ATTACK_HINT);
+    for p in &placed {
+        let (g, r) = (p.base(), p.radius);
+        flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
+        if attacks.contains(&p.id) {
+            flat_ring(g, r + 0.06, r + 0.14, 24, HINT_Y + 0.005, ATTACK_HINT);
         }
-        if active == Some(u.id) {
-            flat_ring(g, 0.64 * HEX_R, 0.72 * HEX_R, 24, HINT_Y + 0.005, WHITE);
+        if active == Some(p.id) {
+            flat_ring(g, r + 0.16, r + 0.22, 24, HINT_Y + 0.005, WHITE);
         }
     }
-    let hovered = match hover {
-        Some(Pick::Hex(h)) => Some(h),
-        Some(Pick::Unit(id)) => game.unit(id).map(|u| u.pos),
-        None => None,
-    };
-    if let Some(h) = hovered {
-        flat_ring(world_of(h), 0.93 * HEX_R, 0.99 * HEX_R, 6, HINT_Y + 0.01, Color::new(1.0, 1.0, 1.0, 0.6));
+    let hover_color = Color::new(1.0, 1.0, 1.0, 0.6);
+    match hover {
+        Some(Pick::Hex(h)) => flat_ring(world_of(h), 0.93 * HEX_R, 0.99 * HEX_R, 6, HINT_Y + 0.01, hover_color),
+        Some(Pick::Unit(id)) => {
+            if let Some(p) = placed.iter().find(|p| p.id == id) {
+                flat_ring(p.base(), p.radius + 0.01, p.radius + 0.05, 24, HINT_Y + 0.01, hover_color);
+            }
+        }
+        None => {}
     }
 }
 
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
-/// far to near so closer units paint over farther ones.
+/// far to near so closer units paint over farther ones. Every other slot on a tile is raised a
+/// plate's height so neighbours' plates do not cover each other.
 pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
     let s = hud.scale;
-    let mut plates: Vec<_> = game
-        .units
-        .iter()
-        .filter_map(|u| {
-            let (c, r) = unit_sphere(u.pos);
-            let top = view.project(c + vec3(0.0, r, 0.0))?;
-            Some((view.eye.distance(c), top, u))
+    let mut plates: Vec<_> = placements(game)
+        .into_iter()
+        .filter_map(|p| {
+            let top = view.project(p.top())?;
+            Some((view.eye.distance(p.centre), top, p.slot, game.unit(p.id)?))
         })
         .collect();
     plates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, top, u) in plates {
+    for (_, top, slot, u) in plates {
         let label = short_label(u.kind, u.id);
         let size = (18.0 * s).round() as u16;
         let dims = measure_text(&label, None, size, 1.0);
@@ -220,7 +221,7 @@ pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
         let pip_w = 7.0 * s;
         let w = dims.width.max(max as f32 * pip_w) + 8.0 * s;
         let h = dims.height + 5.0 * s + 8.0 * s;
-        let (x, y) = (top.x - w / 2.0, top.y - h - 4.0 * s);
+        let (x, y) = (top.x - w / 2.0, top.y - h - 4.0 * s - (slot % 2) as f32 * (h + 2.0 * s));
         draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
         draw_text(&label, top.x - dims.width / 2.0, y + 4.0 * s + dims.height, size as f32, WHITE);
         let start = top.x - max as f32 * pip_w / 2.0;
