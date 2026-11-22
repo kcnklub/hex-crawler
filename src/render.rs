@@ -7,7 +7,7 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::game::{Game, Kind, Phase, UnitId, stats};
+use crate::game::{Game, Kind, Phase, Slot, UnitId, stats};
 use crate::hex::{Hex, Terrain};
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
@@ -255,19 +255,39 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
     // Bars are opaque because the board renders full-window and bars swallow clicks.
     draw_rectangle(bar.x, bar.y, bar.w, bar.h, PANEL);
     draw_text(format!("Round {}", game.round.number), 20.0 * s, 42.0 * s, 26.0 * s, WHITE);
+    let active = game.active_unit();
     let mut x = 130.0 * s;
-    for (i, u) in game.round.order.iter().enumerate().flat_map(|(i, &slot)| game.members(slot).into_iter().map(move |u| (i, u))) {
-        let id = u.id;
+    for (i, &slot) in game.round.order.iter().enumerate() {
+        let members = game.members(slot);
+        let Some(first) = members.first() else { continue };
         let rect = Rect::new(x, 15.0 * s, 52.0 * s, 44.0 * s);
-        let mut color = kind_color(u.kind);
+        let mut color = kind_color(first.kind);
         if i < game.round.index {
             color.a = 0.35;
         }
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
-        if game.active_unit() == Some(id) {
+        if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(rect.x - 3.0 * s, rect.y - 3.0 * s, rect.w + 6.0 * s, rect.h + 6.0 * s, 4.0 * s, WHITE);
         }
-        draw_text(short_label(u.kind, id), rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
+        let label = match slot {
+            Slot::Unit(id) => short_label(first.kind, id),
+            Slot::Group(_) => format!("Dx{}", members.len()),
+        };
+        draw_text(label, rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
+        if let Slot::Group(_) = slot {
+            let pip_w = (rect.w - 8.0 * s) / members.len() as f32;
+            for (k, u) in members.iter().enumerate() {
+                let acted = i < game.round.index || (i == game.round.index && active.is_some_and(|a| u.id < a));
+                let pip = if Some(u.id) == active {
+                    WHITE
+                } else if acted {
+                    Color::new(0.0, 0.0, 0.0, 0.25)
+                } else {
+                    BLACK
+                };
+                draw_rectangle(rect.x + 4.0 * s + k as f32 * pip_w, rect.y + rect.h - 9.0 * s, pip_w - 2.0 * s, 5.0 * s, pip);
+            }
+        }
         x += 62.0 * s;
     }
 }
@@ -283,7 +303,17 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
     }
     let status = match &game.phase {
         Phase::ExplorerActivation { unit, .. } => format!("{}'s activation", game.unit(*unit).unwrap().label()),
-        Phase::EnemyActivation { unit, .. } => format!("{} is acting...", game.unit(*unit).unwrap().label()),
+        Phase::EnemyActivation { unit, .. } => {
+            let u = game.unit(*unit).unwrap();
+            match u.group {
+                Some(_) => {
+                    let members = game.members(u.slot());
+                    let k = members.iter().position(|m| m.id == u.id).unwrap() + 1;
+                    format!("{} is acting... ({k}/{})", u.label(), members.len())
+                }
+                None => format!("{} is acting...", u.label()),
+            }
+        }
         Phase::Victory => "VICTORY! Press R to play again".into(),
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
