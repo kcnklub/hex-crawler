@@ -260,7 +260,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::game::{Kind, stats};
+    use crate::game::spawn_gap;
     use crate::hex::{Deployment, SpawnGap, Traffic, connected};
     use crate::rng::doubles::{Lcg, Script, Zero};
     use crate::view::wall_span;
@@ -461,11 +461,6 @@ mod tests {
         assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
     }
 
-    fn spawn_gap() -> SpawnGap {
-        let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-        SpawnGap { min_center_distance: explorer_move + drone_move + 1, min_enemy_distance: drone_move + 1 }
-    }
-
     fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
         BOARDS.iter().zip(0..).map(move |(b, s)| (b, b.deployment(4, groups, spawn_gap(), &mut Lcg(s))))
     }
@@ -485,10 +480,10 @@ mod tests {
         let none = Traffic::default();
         let SpawnGap { min_center_distance, min_enemy_distance } = spawn_gap();
         for &e in &d.explorers {
-            let near = board.reachable(e, min_enemy_distance, &none);
-            assert!(d.groups.iter().flatten().all(|z| !near.contains(z)), "a drone can zap {e:?} on its first activation");
-            let exchange = board.reachable(e, min_center_distance, &none);
-            assert!(d.groups.iter().all(|g| !exchange.contains(&g[0])), "a group reaches {e:?} in one exchange");
+            let too_close_for_enemies = board.reachable(e, min_enemy_distance - 1, &none);
+            assert!(d.groups.iter().flatten().all(|z| !too_close_for_enemies.contains(z)), "a drone can zap {e:?} on its first activation");
+            let too_close_for_centers = board.reachable(e, min_center_distance - 1, &none);
+            assert!(d.groups.iter().all(|g| !too_close_for_centers.contains(&g[0])), "a group reaches {e:?} in one exchange");
         }
     }
 

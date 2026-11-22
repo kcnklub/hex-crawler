@@ -7,7 +7,6 @@ use crate::rng::Rng;
 pub type UnitId = u32;
 pub type GroupId = u32;
 
-/// One initiative entry: a lone unit, or a group whose living members act in id order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Unit(UnitId),
@@ -91,10 +90,11 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     }
 }
 
-/// Drones start beyond zap reach of every explorer, and each group's center beyond one exchange.
-fn spawn_gap() -> SpawnGap {
+pub fn spawn_gap() -> SpawnGap {
     let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-    SpawnGap { min_center_distance: explorer_move + drone_move + 1, min_enemy_distance: drone_move + 1 }
+    let zap_reach = drone_move + 1;
+    let one_exchange = explorer_move + zap_reach;
+    SpawnGap { min_center_distance: one_exchange + 1, min_enemy_distance: zap_reach + 1 }
 }
 
 const EXPLORERS: usize = 4;
@@ -247,7 +247,6 @@ impl Game {
         stacks
     }
 
-    /// Living members of `slot`, in the order they act.
     pub fn members(&self, slot: Slot) -> Vec<&Unit> {
         let mut members: Vec<&Unit> = self.units.iter().filter(|u| u.slot() == slot).collect();
         members.sort_by_key(|u| u.id);
@@ -301,7 +300,6 @@ impl Game {
         self.begin_current(rng);
     }
 
-    /// Activates the first member of the slot at `round.index`, skipping slots with none left.
     fn begin_current(&mut self, rng: &mut impl Rng) {
         while let Some(&slot) = self.round.order.get(self.round.index) {
             if let Some(id) = self.next_member(slot, None) {
@@ -717,7 +715,6 @@ mod tests {
         assert!(want.into_iter().all(|s| order.contains(&s)), "{order:?}");
     }
 
-    /// Under an empty script the shuffle puts the group's slot ahead of explorer 1.
     fn group_first(units: Vec<Unit>) -> Game {
         let game = Game::with_units(line_board(12), units, &mut Script(vec![]));
         assert_eq!(game.round.order[0], Slot::Group(1));
@@ -774,7 +771,6 @@ mod tests {
             Unit::new(2, Kind::Drone, h(1)).in_group(1),
             Unit::new(3, Kind::Drone, h(11)),
         ];
-        // Shuffle keeps [explorer 1, group 1, drone 3]; the dice come up 3 and 6.
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![2, 1, 2, 5]));
         game.select_die(0);
         game.try_attack(2).unwrap();
