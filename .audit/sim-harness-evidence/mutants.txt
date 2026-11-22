@@ -1,0 +1,20 @@
+$ scripts/mutants.sh   (at af0fc14)
+killed   move one hex past the legal range
+               invariant  OffFloor  (88 games)  first: OffFloor: unit 3 stands off the floor at (8,3)
+               invariant  Stacked  (7 games)  first: Stacked: units 3 and 4 share (4,-6)
+               invariant  UnadvertisedAccepted  (18 games)  first: UnadvertisedAccepted: move die 3 -> (-3,0) accepted but not offered
+killed   destroyed units stay on the board
+               invariant  Lingering  (1000 games)  first: Lingering: unit 3 has 0 hp but is still on the board
+               invariant  Lingering  (997 games)  first: Lingering: unit 7 has -1 hp but is still on the board
+               invariant  Lingering  (975 games)  first: Lingering: unit 2 has 0 hp but is still on the board
+               invariant  Lingering  (1000 games)  first: Lingering: unit 2 has 0 hp but is still on the board
+killed   a spent die can pay again
+               invariant  NoProgress  (1000 games)  first: NoProgress: a step did not advance the game
+               invariant  NoProgress  (997 games)  first: NoProgress: a step did not advance the game
+               invariant  NoProgress  (991 games)  first: NoProgress: a step did not advance the game
+killed   drone hits deal 2
+               invariant  UnexpectedDamage  (1000 games)  first: UnexpectedDamage: unit 4 lost 2 hp unexpectedly
+               invariant  UnexpectedDamage  (698 games)  first: UnexpectedDamage: unit 1 lost 2 hp unexpectedly
+               invariant  UnexpectedDamage  (975 games)  first: UnexpectedDamage: unit 2 lost 2 hp unexpectedly
+               invariant  UnexpectedDamage  (1000 games)  first: UnexpectedDamage: unit 2 lost 2 hp unexpectedly
+all mutants killed

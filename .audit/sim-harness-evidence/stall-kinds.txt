@@ -1,0 +1,5 @@
+$ .audit/sim-harness-evidence/stall-kinds.sh stalls.csv target/release/sim
+(stalls.csv from: sim --games 10000 --policy greedy,idle --csv stalls.csv)
+      3 greedy drones-moving
+    135 greedy frozen-drones
+    357 idle frozen-drones

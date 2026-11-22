@@ -1,0 +1,12 @@
+Same report bytes:
+  sim --games 3000 run twice in separate processes and once with --threads 3: cmp identical (at e3f6074)
+  sim --games 2000 before (7a50491) and after (af0fc14) the reshape: report identical; random, greedy, idle CSV rows identical;
+    chaos rows identical except fingerprint (rejected die error renamed NoDieSelected -> NoSuchDie or DieSpent)
+  sim --games 10000 at e3f6074 and at af0fc14: md5 9939d191f506fcafd6048bc09bcb7538 both
+
+Window unchanged (HEX_CRAWLER_PROBE=30,50,1.0, grim capture of the window, edge-cover e064270 vs af0fc14):
+  seed 31337: byte-identical
+  seed 30:    byte-identical
+  seed 5:     differs in bytes, but two captures of the e064270 binary also differ from each other;
+              visually identical (same map, units, order E2 D5 D8 E1 E4 D7 E3 D6, opening roll 2 6 3 4),
+              and the roll matches 'sim --replay 5 --policy idle' line 'Explorer 2 rolls 2 6 3 4'

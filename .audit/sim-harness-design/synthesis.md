@@ -53,3 +53,6 @@ Base is candidate 1 (`candidate-1/sketch.rs`, `candidate-1/rationale.md`). Read 
 3. `sim::invariant`, covering state checks, step checks, the corruption table and the completeness test.
 4. The `sim` runner and the policies (random, greedy, idle, chaos), with `every_class_is_reachable_and_gets_its_own_row`, `report_does_not_depend_on_thread_count` and `replay_reproduces_the_batch_result`.
 5. The report, the `sim` binary (CLI, replay, CSV) and `tests/sim_cli.rs`: two processes give the same bytes, and a printed replay reproduces its finding.
+
+## Cross-judge
+Skipped. The configured pool (opus high, sonnet high) is all Claude. The default pool's other-family entry, grok-4.7-xhigh-fast, maps in Claude Code to "omit model", which runs on the parent Claude model. No other family can run here, so the coordinator picked the base alone against the rubric in frame.md.
