@@ -2,6 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::{Add, Sub};
 
+use crate::rng::Rng;
+
 const SQRT3: f32 = 1.732_050_8;
 
 /// Axial coordinates on a pointy-top hex grid.
@@ -65,6 +67,20 @@ impl Sub for Hex {
     fn sub(self, o: Hex) -> Hex {
         Hex::new(self.q - o.q, self.r - o.r)
     }
+}
+
+#[cfg(test)]
+pub fn connected(hexes: &BTreeSet<Hex>) -> bool {
+    let Some(&start) = hexes.first() else { return true };
+    let (mut seen, mut stack) = (BTreeSet::from([start]), vec![start]);
+    while let Some(h) = stack.pop() {
+        for n in h.neighbors() {
+            if hexes.contains(&n) && seen.insert(n) {
+                stack.push(n);
+            }
+        }
+    }
+    seen.len() == hexes.len()
 }
 
 fn cube_round(fq: f32, fr: f32) -> Hex {
@@ -137,12 +153,16 @@ impl Traffic {
     }
 }
 
-/// Where each side starts: distinct open hexes in one walkable area.
+/// Where each side starts: distinct open hexes in one walkable area. Each enemy group is a
+/// contiguous cluster whose first hex is its anchor.
 #[derive(Debug)]
 pub struct Deployment {
     pub explorers: Vec<Hex>,
-    pub drones: Vec<Hex>,
+    pub groups: Vec<Vec<Hex>>,
 }
+
+/// How many steps short of the farthest hex an anchor may sit, so spawns vary between games.
+const ANCHOR_SLACK: u32 = 3;
 
 impl Board {
     /// Later cell entries for the same hex win. Panics unless every cover edge separates two
@@ -177,9 +197,8 @@ impl Board {
         self.cover.contains(&Edge::between(a, b))
     }
 
-    /// Panics if the open area holding the first open hex has fewer than `explorers + drones`
-    /// hexes.
-    pub fn deployment(&self, explorers: usize, drones: usize) -> Deployment {
+    /// Panics if the open area holding the first open hex cannot fit every unit one per hex.
+    pub fn deployment(&self, explorers: usize, groups: &[usize], rng: &mut impl Rng) -> Deployment {
         let none = Traffic::default();
         let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
         let farthest = |dist: &HashMap<Hex, u32>| {
@@ -190,19 +209,35 @@ impl Board {
         let from_end = self.walk_distances(&[end], u32::MAX, &none);
         let mut nearest: Vec<Hex> = open.iter().copied().filter(|h| from_end.contains_key(h)).collect();
         nearest.sort_by_key(|h| (from_end[h], *h));
-        assert!(nearest.len() >= explorers + drones, "{} open hexes cannot fit {explorers} + {drones} units", nearest.len());
+        let enemies: usize = groups.iter().sum();
+        assert!(nearest.len() >= explorers + enemies, "{} open hexes cannot fit {explorers} + {enemies} units", nearest.len());
         nearest.truncate(explorers);
 
+        let mut taken: HashSet<Hex> = nearest.iter().copied().collect();
         let mut dist = self.walk_distances(&nearest, u32::MAX, &none);
         let mut placed = Vec::new();
-        for _ in 0..drones {
-            let d = farthest(&dist);
-            for (h, n) in self.walk_distances(&[d], u32::MAX, &none) {
+        for &need in groups {
+            let free = |h: &Hex| !taken.contains(h);
+            let best = dist.iter().filter(|(h, _)| free(h)).map(|(_, &d)| d).max().expect("an untaken hex");
+            // Short walks get less slack, so a small board still starts the group out of reach.
+            let slack = ANCHOR_SLACK.min(best / 5);
+            let mut anchors: Vec<Hex> = dist.iter().filter(|&(h, &d)| free(h) && d + slack >= best).map(|(&h, _)| h).collect();
+            anchors.sort();
+            let anchor = *rng.choose(&anchors).unwrap();
+            // Walling off taken hexes keeps the cluster contiguous on its own.
+            let walls: Traffic = taken.iter().map(|&h| (h, Footing::Wall)).collect();
+            let from_anchor = self.walk_distances(&[anchor], u32::MAX, &walls);
+            let mut cluster: Vec<Hex> = from_anchor.keys().copied().collect();
+            cluster.sort_by_key(|h| (from_anchor[h], *h));
+            assert!(cluster.len() >= need, "{} hexes around {anchor:?} cannot fit {need} units", cluster.len());
+            cluster.truncate(need);
+            for (h, n) in self.walk_distances(&cluster, u32::MAX, &none) {
                 dist.entry(h).and_modify(|old| *old = (*old).min(n));
             }
-            placed.push(d);
+            taken.extend(&cluster);
+            placed.push(cluster);
         }
-        Deployment { explorers: nearest, drones: placed }
+        Deployment { explorers: nearest, groups: placed }
     }
 
     #[cfg(test)]

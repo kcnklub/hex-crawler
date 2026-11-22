@@ -193,9 +193,11 @@ pub struct Game {
 impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
-        let Deployment { explorers, drones } = board.deployment(EXPLORERS, ENEMY_GROUPS[0]);
+        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &ENEMY_GROUPS, rng);
         let explorers = explorers.into_iter().map(|h| Unit::new(0, Kind::Explorer, h));
-        let drones = drones.into_iter().map(|h| Unit::new(0, Kind::Drone, h).in_group(1));
+        let drones = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
+            hexes.into_iter().map(move |h| Unit::new(0, Kind::Drone, h).in_group(g))
+        });
         let units = explorers.chain(drones).zip(1..).map(|(u, id)| Unit { id, ..u }).collect();
         Game::with_units(board, units, rng)
     }
@@ -538,7 +540,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hex::{Cell, Terrain};
+    use crate::hex::{Cell, Terrain, connected};
     use crate::rng::doubles::{Lcg, Script};
 
     fn line_board(len: i32) -> Board {
@@ -577,6 +579,7 @@ mod tests {
             assert!(spots.iter().all(|&p| game.board.terrain(p) == Some(Terrain::Open)));
             let groups: HashSet<Option<GroupId>> = game.units.iter().filter(|u| u.kind == Kind::Drone).map(|u| u.group).collect();
             assert_eq!(groups, HashSet::from([Some(1)]));
+            assert!(connected(&game.members(Slot::Group(1)).iter().map(|u| u.pos).collect()));
             assert!(game.units.iter().all(|u| u.kind == Kind::Drone || u.group.is_none()));
             assert_eq!(game.round.order.len(), 5);
         }
