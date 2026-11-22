@@ -161,13 +161,13 @@ pub struct Deployment {
     pub groups: Vec<Vec<Hex>>,
 }
 
-/// Least walking distance, in steps, between an enemy group and every explorer spawn.
+/// How far, in walking steps, enemy spawns must stay from the nearest explorer.
 #[derive(Clone, Copy, Debug)]
-pub struct Standoff {
-    /// The group's center is more than this many steps from every explorer.
-    pub center: u32,
-    /// Every member is more than this many steps from every explorer.
-    pub member: u32,
+pub struct SpawnGap {
+    /// A group's center hex is farther than this from the nearest explorer.
+    pub min_center_distance: u32,
+    /// Every enemy is farther than this from the nearest explorer.
+    pub min_enemy_distance: u32,
 }
 
 /// How many steps short of the farthest hex a group's center may sit, so spawns vary between games.
@@ -208,7 +208,7 @@ impl Board {
 
     /// Places groups in order and stops at the first with no safe room, so `Deployment::groups`
     /// may be shorter than `groups`. Panics only if the open area cannot fit the explorers.
-    pub fn deployment(&self, explorers: usize, groups: &[usize], standoff: Standoff, rng: &mut impl Rng) -> Deployment {
+    pub fn deployment(&self, explorers: usize, groups: &[usize], gap: SpawnGap, rng: &mut impl Rng) -> Deployment {
         let none = Traffic::default();
         let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
         let farthest = |dist: &HashMap<Hex, u32>| {
@@ -224,10 +224,10 @@ impl Board {
 
         let from_explorers = self.walk_distances(&nearest, u32::MAX, &none);
         let mut spread = from_explorers.clone();
-        let mut taken: HashSet<Hex> = from_explorers.iter().filter(|&(_, &d)| d <= standoff.member).map(|(&h, _)| h).collect();
+        let mut taken: HashSet<Hex> = from_explorers.iter().filter(|&(_, &d)| d <= gap.min_enemy_distance).map(|(&h, _)| h).collect();
         let mut placed = Vec::new();
         for &need in groups {
-            let eligible = |h: &Hex| !taken.contains(h) && from_explorers[h] > standoff.center;
+            let eligible = |h: &Hex| !taken.contains(h) && from_explorers[h] > gap.min_center_distance;
             let Some(best) = spread.iter().filter(|(h, _)| eligible(h)).map(|(_, &d)| d).max() else { break };
             // Short walks get less slack, so a small board keeps room for the next group.
             let slack = CENTER_SLACK.min(best / 5);

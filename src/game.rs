@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::hex::{Board, Deployment, Footing, Hex, Standoff, Traffic};
+use crate::hex::{Board, Deployment, Footing, Hex, SpawnGap, Traffic};
 use crate::map;
 use crate::rng::Rng;
 
@@ -92,9 +92,9 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
 }
 
 /// Drones start beyond zap reach of every explorer, and each group's center beyond one exchange.
-fn standoff() -> Standoff {
+fn spawn_gap() -> SpawnGap {
     let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-    Standoff { center: explorer_move + drone_move + 1, member: drone_move + 1 }
+    SpawnGap { min_center_distance: explorer_move + drone_move + 1, min_enemy_distance: drone_move + 1 }
 }
 
 const EXPLORERS: usize = 4;
@@ -202,7 +202,7 @@ impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
-        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &vec![GROUP_SIZE; count], standoff(), rng);
+        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &vec![GROUP_SIZE; count], spawn_gap(), rng);
         let explorers = explorers.into_iter().map(|h| Unit::new(0, Kind::Explorer, h));
         let drones = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
             hexes.into_iter().map(move |h| Unit::new(0, Kind::Drone, h).in_group(g))
