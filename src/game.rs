@@ -505,23 +505,21 @@ impl Game {
     fn drone_act(&mut self, id: UnitId, rng: &mut impl Rng) {
         let drone = self.unit(id).unwrap().clone();
         if self.adjacent_explorer(drone.pos).is_none() {
-            let nearest = self
+            let prey: Vec<Hex> = self
                 .units
                 .iter()
                 .filter(|u| u.kind == Kind::Explorer)
-                .min_by_key(|u| (u.pos.distance(drone.pos), u.id))
-                .map(|u| u.pos);
-            if let Some(target) = nearest {
-                let dest = self.board.step_toward(
-                    drone.pos,
-                    target,
-                    stats(drone.kind).move_hexes,
-                    &self.traffic(id),
-                );
-                if dest != drone.pos {
-                    self.units.iter_mut().find(|u| u.id == id).unwrap().pos = dest;
-                    self.say(format!("{} advances", drone.label()));
-                }
+                .map(|u| u.pos)
+                .collect();
+            let dest = self.board.step_toward(
+                drone.pos,
+                &prey,
+                stats(drone.kind).move_hexes,
+                &self.traffic(id),
+            );
+            if dest != drone.pos {
+                self.units.iter_mut().find(|u| u.id == id).unwrap().pos = dest;
+                self.say(format!("{} advances", drone.label()));
             }
         }
         let pos = self.unit(id).unwrap().pos;

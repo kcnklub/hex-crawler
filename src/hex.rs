@@ -302,20 +302,20 @@ impl Board {
         dist
     }
 
-    /// The hex within `max_steps` of `from` that is closest to `target` by walking distance.
-    /// Returns `from` when no reachable hex gets any closer.
+    /// The hex within `max_steps` of `from` that is closest by walking distance to any of
+    /// `targets`. Returns `from` when no reachable hex gets any closer.
     pub fn step_toward(
         &self,
         from: Hex,
-        target: Hex,
+        targets: &[Hex],
         max_steps: u32,
         traffic: &Traffic,
     ) -> Hex {
-        let to_target = self.walk_distances(&[target], u32::MAX, traffic);
+        let to_target = self.walk_distances(targets, u32::MAX, traffic);
         let score = |h: Hex| {
             (
                 to_target.get(&h).copied().unwrap_or(u32::MAX),
-                h.distance(target),
+                targets.iter().map(|&t| h.distance(t)).min().unwrap_or(u32::MAX),
             )
         };
         let mut best = from;
@@ -445,11 +445,11 @@ mod tests {
         let target = Hex::new(5, 0);
         let blocked = Traffic::from_iter([(target, Footing::Wall)]);
         assert_eq!(
-            board.step_toward(Hex::new(0, 0), target, 2, &blocked),
+            board.step_toward(Hex::new(0, 0), &[target], 2, &blocked),
             Hex::new(2, 0)
         );
         assert_eq!(
-            board.step_toward(Hex::new(3, 0), target, 2, &blocked),
+            board.step_toward(Hex::new(3, 0), &[target], 2, &blocked),
             Hex::new(4, 0)
         );
     }
@@ -491,7 +491,7 @@ mod tests {
         let board = Board::new(line_cells(6), [Edge::between(h(1, 0), h(2, 0)), Edge::between(h(3, 0), h(4, 0))]);
         let none = Traffic::default();
         assert_eq!(board.reachable(h(0, 0), 5, &none), line_board(6).reachable(h(0, 0), 5, &none));
-        assert_eq!(board.step_toward(h(0, 0), h(5, 0), 5, &none), h(5, 0));
+        assert_eq!(board.step_toward(h(0, 0), &[h(5, 0)], 5, &none), h(5, 0));
         assert!(board.cover_between(h(2, 0), h(1, 0)));
         assert!(!board.cover_between(h(2, 0), h(3, 0)));
     }
