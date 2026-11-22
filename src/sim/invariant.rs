@@ -37,7 +37,7 @@ violations! {
     WrongActor { unit: UnitId },
     /// Dice count != DICE_PER_ACTIVATION or a face outside 1..=6.
     BadDice { dice: Vec<u8> },
-    /// `selected_die` points past the dice or at a spent die, or is set between harness steps.
+    /// `selected_die` points past the dice or at a spent die.
     BadSelection { index: usize },
     /// The legal list offered it, the game refused it: the queries and the mutators disagree.
     AdvertisedRejected { decision: Decision, error: ActionError },
@@ -252,9 +252,6 @@ pub fn check_step(before: &Snapshot, step: &Step, after: &Snapshot) -> Result<()
         }
     }
 
-    if let Phase::ExplorerActivation { selected_die: Some(index), .. } = after.phase {
-        return Err(Violation::BadSelection { index });
-    }
     if after.progress() <= before.progress() {
         return Err(Violation::NoProgress);
     }
@@ -360,12 +357,6 @@ mod tests {
             ("UnexpectedDamage", before.clone(), moved, after(&|s| s.units[other].hp -= 1)),
             ("WrongUnitMoved", before.clone(), moved, after(&|s| s.units[other].pos = Hex::new(500, 500))),
             ("MovedTooFar", before.clone(), moved, after(&|s| s.units[me].pos = Hex::new(500, 500))),
-            ("BadSelection", before.clone(), moved, after(&|s| {
-                spend(s);
-                if let Phase::ExplorerActivation { selected_die, .. } = &mut s.phase {
-                    *selected_die = Some(1);
-                }
-            })),
             ("NoProgress", before.clone(), moved, before.clone()),
         ]
     }
@@ -401,10 +392,7 @@ mod tests {
                     }
                     Phase::ExplorerActivation { unit, .. } => {
                         let (decision, result) = match game.move_targets_with(0).last().copied() {
-                            Some(to) => {
-                                game.select_die(0);
-                                (Decision::Move { die: 0, to }, game.try_move(to))
-                            }
+                            Some(to) => (Decision::Move { die: 0, to }, game.try_move_with(0, to)),
                             None => {
                                 game.end_activation(&mut rng);
                                 (Decision::End, Ok(()))

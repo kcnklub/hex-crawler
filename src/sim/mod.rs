@@ -11,7 +11,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use crate::game::{ActionError, Game, Kind, Phase, stats};
+use crate::game::{ActionError, DICE_PER_ACTIVATION, Game, Kind, Phase, UnitId, stats};
 use crate::rng::{Pcg, Rng};
 
 use invariant::{Snapshot, Step};
@@ -55,7 +55,10 @@ impl Default for Limits {
     }
 }
 
-pub const MAX_REJECTIONS: u32 = 64;
+/// Decisions one explorer activation may take, accepted or rejected. Legal play needs at most
+/// one per die plus `End`; a fuzz policy's rejections spend nothing, so it needs headroom.
+pub const MAX_DECISIONS: usize = 64;
+const _: () = assert!(MAX_DECISIONS > DICE_PER_ACTIVATION);
 
 pub struct Batch<'a> {
     pub seeds: Range<u64>,
@@ -94,8 +97,8 @@ pub enum Outcome {
 pub enum Stall {
     /// No hp lost on either side for this many rounds.
     Quiet { rounds: u32 },
-    /// A fuzz policy passed `MAX_REJECTIONS` rejected decisions in a row.
-    Rejections,
+    /// One explorer activation took `MAX_DECISIONS` decisions without ending.
+    DecisionBudget,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -157,7 +160,7 @@ impl Outcome {
         match self {
             Outcome::Victory | Outcome::Defeat | Outcome::RoundCap => String::new(),
             Outcome::Stalled(Stall::Quiet { .. }) => "no hp lost".into(),
-            Outcome::Stalled(Stall::Rejections) => "endless rejections".into(),
+            Outcome::Stalled(Stall::DecisionBudget) => "decision budget".into(),
             Outcome::Panic { location: Some(at), .. } => at.clone(),
             Outcome::Panic { message, location: None } => message.chars().filter(|c| !c.is_ascii_digit()).collect(),
             Outcome::Invariant(v) => v.name().into(),
@@ -180,7 +183,7 @@ impl fmt::Display for Outcome {
             Outcome::Defeat => write!(f, "all explorers fell"),
             Outcome::RoundCap => write!(f, "still running past the round cap"),
             Outcome::Stalled(Stall::Quiet { rounds }) => write!(f, "no hp lost for {rounds} rounds"),
-            Outcome::Stalled(Stall::Rejections) => write!(f, "more than {MAX_REJECTIONS} rejected decisions in one activation"),
+            Outcome::Stalled(Stall::DecisionBudget) => write!(f, "one activation took {MAX_DECISIONS} decisions without ending"),
             Outcome::Panic { message, location: Some(at) } => write!(f, "{message} at {at}"),
             Outcome::Panic { message, location: None } => write!(f, "{message}"),
             Outcome::Invariant(v) => write!(f, "{}: {v}", v.name()),
@@ -382,82 +385,96 @@ fn drive<R: Rng>(
     }
     seen.observe(&game);
     trace(Event::Start(&game));
-    let mut before = Snapshot::of(&game);
-    let mut quiet = Quiet::new(&game);
-    let mut rejections = 0;
+    let mut referee = Referee { before: Snapshot::of(&game), quiet: Quiet::new(&game), limits, fuzz: policy.fuzz(), seen, trace };
     loop {
-        let log_from = game.log.len();
-        let step = match game.phase {
+        let played = match game.phase {
             Phase::Victory => return Outcome::Victory,
             Phase::Defeat => return Outcome::Defeat,
             Phase::EnemyActivation { unit, .. } => {
+                let log_from = game.log.len();
                 game.update(f32::INFINITY, rng);
-                Step::Drone { unit }
+                referee.step(&game, Step::Drone { unit }, log_from)
             }
-            Phase::ExplorerActivation { unit, .. } => {
-                let (decision, advertised) = {
-                    let turn = Turn::new(&game).expect("explorer phase");
-                    let decision = policy.decide(&turn, policy_rng);
-                    (decision, turn.legal.binary_search(&decision).is_ok())
-                };
-                let result = apply(&mut game, decision, rng);
-                Step::Explorer { unit, decision, advertised, result }
-            }
+            Phase::ExplorerActivation { unit, .. } => explorer_activation(&mut game, unit, rng, policy, policy_rng, &mut referee),
         };
-        let log = &game.log[log_from..];
-        seen.record(&step, log);
-        seen.observe(&game);
-        trace(Event::Step { n: seen.steps, step, log });
-
-        let after = Snapshot::of(&game);
-        if let Err(v) = invariant::check(&game).and_then(|()| invariant::check_step(&before, &step, &after)) {
-            return Outcome::Invariant(v);
-        }
-        before = after;
-
-        if let Step::Explorer { decision, result: Err(error), .. } = step {
-            seen.rejected += 1;
-            if !policy.fuzz() {
-                return Outcome::Illegal { decision, error };
-            }
-            rejections += 1;
-            if rejections > MAX_REJECTIONS {
-                return Outcome::Stalled(Stall::Rejections);
-            }
-        } else {
-            rejections = 0;
-        }
-        if game.round.number > limits.max_rounds {
-            return Outcome::RoundCap;
-        }
-        let rounds = quiet.rounds_without_damage(&game);
-        if rounds >= limits.stall_rounds {
-            return Outcome::Stalled(Stall::Quiet { rounds });
+        if let Err(outcome) = played {
+            return outcome;
         }
     }
 }
 
+/// Takes at most `MAX_DECISIONS` steps.
+fn explorer_activation(
+    game: &mut Game,
+    unit: UnitId,
+    rng: &mut impl Rng,
+    policy: &dyn Policy,
+    policy_rng: &mut Pcg,
+    referee: &mut Referee<impl FnMut(Event)>,
+) -> Result<(), Outcome> {
+    for _ in 0..MAX_DECISIONS {
+        let log_from = game.log.len();
+        let (decision, advertised) = {
+            let turn = Turn::new(game).expect("explorer phase");
+            let decision = policy.decide(&turn, policy_rng);
+            (decision, turn.legal.binary_search(&decision).is_ok())
+        };
+        let result = apply(game, decision, rng);
+        referee.step(game, Step::Explorer { unit, decision, advertised, result }, log_from)?;
+        if decision == Decision::End || game.phase == Phase::Victory {
+            return Ok(());
+        }
+    }
+    Err(Outcome::Stalled(Stall::DecisionBudget))
+}
+
 fn apply(game: &mut Game, decision: Decision, rng: &mut impl Rng) -> Result<(), ActionError> {
-    let result = match decision {
-        Decision::Move { die, to } => {
-            game.select_die(die);
-            game.try_move(to)
-        }
-        Decision::Attack { die, target } => {
-            game.select_die(die);
-            game.try_attack(target)
-        }
+    match decision {
+        Decision::Move { die, to } => game.try_move_with(die, to),
+        Decision::Attack { die, target } => game.try_attack_with(die, target),
         Decision::End => {
             game.end_activation(rng);
             Ok(())
         }
-    };
-    if result.is_err()
-        && let Phase::ExplorerActivation { selected_die, .. } = &mut game.phase
-    {
-        *selected_die = None;
     }
-    result
+}
+
+/// Judges every step as it lands: records it, checks the invariants, and ends the game on an
+/// illegal decision or a limit.
+struct Referee<'a, T> {
+    before: Snapshot,
+    quiet: Quiet,
+    limits: Limits,
+    fuzz: bool,
+    seen: &'a mut Progress,
+    trace: &'a mut T,
+}
+
+impl<T: FnMut(Event)> Referee<'_, T> {
+    fn step(&mut self, game: &Game, step: Step, log_from: usize) -> Result<(), Outcome> {
+        let log = &game.log[log_from..];
+        self.seen.record(&step, log);
+        self.seen.observe(game);
+        (self.trace)(Event::Step { n: self.seen.steps, step, log });
+
+        let after = Snapshot::of(game);
+        invariant::check(game).and_then(|()| invariant::check_step(&self.before, &step, &after)).map_err(Outcome::Invariant)?;
+        self.before = after;
+
+        if let Step::Explorer { decision, result: Err(error), .. } = step
+            && !self.fuzz
+        {
+            return Err(Outcome::Illegal { decision, error });
+        }
+        if game.round.number > self.limits.max_rounds {
+            return Err(Outcome::RoundCap);
+        }
+        let rounds = self.quiet.rounds_without_damage(game);
+        if rounds >= self.limits.stall_rounds {
+            return Err(Outcome::Stalled(Stall::Quiet { rounds }));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -481,6 +498,9 @@ impl Progress {
     fn record(&mut self, step: &Step, log: &[String]) {
         use std::fmt::Write as _;
         self.steps += 1;
+        if let Step::Explorer { result: Err(_), .. } = step {
+            self.rejected += 1;
+        }
         let _ = writeln!(self.fingerprint, "{step}");
         for line in log {
             let _ = writeln!(self.fingerprint, "{line}");
@@ -599,14 +619,14 @@ mod tests {
                 Outcome::Stalled(Stall::Quiet { rounds: 3 }),
                 Outcome::Panic { message: "boom".into(), location: None },
                 Outcome::Invariant(Violation::Stacked { a: 1, b: 2, at: Hex::new(0, 0) }),
-                Outcome::Illegal { decision: nine, error: ActionError::NoDieSelected },
+                Outcome::Illegal { decision: nine, error: ActionError::NoSuchDie },
             ]
         );
         assert_eq!(outcomes.iter().map(Outcome::class).collect::<Vec<_>>(), Class::ALL);
 
         let endless = scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 5, 3)], vec![1], &Always(nine, true), lim);
-        assert_eq!(endless.outcome, Outcome::Stalled(Stall::Rejections));
-        assert_eq!(endless.rejected, MAX_REJECTIONS + 1);
+        assert_eq!(endless.outcome, Outcome::Stalled(Stall::DecisionBudget));
+        assert_eq!(endless.rejected as usize, MAX_DECISIONS);
 
         let report = Report::new(0..7, lim, vec![PolicyRun { policy: "mixed", games: results.to_vec() }]);
         for class in Class::ALL {
