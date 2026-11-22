@@ -35,3 +35,4 @@ ts	phase	decision	why	evidence	result
 2026-11-22T04:16:26Z	audit	a first stall classifier used the last 30 rounds and wrongly showed 256 idle stalls with moving drones	in games with no hp ever lost, 30 rounds reaches back to the opening approach	replay of idle seed 16	replaced by the 10-round classifier
 2026-11-22T04:16:26Z	audit	no todolist was opened; the plan lived in chat replies only	this session has no TodoWrite tool and I did not copy the playbook steps verbatim into a reply as the adapter asks	transcript	gap, reported to the user
 2026-11-22T04:16:26Z	audit	the first implementer's 16 deviations and the reshape's 6 are now written down	they lived only in the transcript	.audit/sim-harness-evidence/deviations.md	corrected
+2026-11-22T04:16:56Z	ship	opened PR #3 on feat/edge-cover with corrected claims	the draft body predated the reshape and overstated the deadlock share	https://github.com/kcnklub/hex-crawler/pull/3	open
