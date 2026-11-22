@@ -1,7 +1,3 @@
-//! What must hold after every step. Reads only the game's public API: the audit checks the
-//! contract any caller can observe, not the implementation. `check` holds the rules of one state,
-//! `check_step` the rules that relate a state to the next.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -10,14 +6,12 @@ use crate::hex::{Hex, Terrain};
 
 use super::policy::Decision;
 
-/// Declares `Violation` together with `name()` and `ALL_NAMES`, so the three cannot drift apart.
 macro_rules! violations {
     ($($(#[$doc:meta])* $name:ident $({ $($f:ident : $t:ty),* $(,)? })?),* $(,)?) => {
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum Violation { $($(#[$doc])* $name $({ $($f: $t),* })?),* }
 
         impl Violation {
-            /// Stable identifier: the report clusters failures by it.
             pub fn name(&self) -> &'static str {
                 match self { $(Violation::$name { .. } => stringify!($name)),* }
             }
@@ -51,7 +45,6 @@ violations! {
     UnadvertisedAccepted { decision: Decision },
     RejectedChangedState,
     UnitAppeared { unit: UnitId },
-    /// No rule heals.
     HpRose { unit: UnitId, before: i32, after: i32 },
     /// Only the actor of a move or of a drone step may change position.
     WrongUnitMoved { unit: UnitId },
@@ -94,7 +87,6 @@ impl fmt::Display for Violation {
     }
 }
 
-/// Every single-state invariant, first failure wins, in declaration order.
 pub fn check(game: &Game) -> Result<(), Violation> {
     let mut ids = BTreeSet::new();
     let mut spots: BTreeMap<Hex, UnitId> = BTreeMap::new();
@@ -177,7 +169,6 @@ struct SnapUnit {
     hp: i32,
 }
 
-/// Everything `check_step` compares: eight units, the round and the phase.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     units: Vec<SnapUnit>,
@@ -202,7 +193,6 @@ impl Snapshot {
         self.units.iter().find(|u| u.id == id)
     }
 
-    /// Strictly increases on every accepted step.
     fn progress(&self) -> (bool, u32, usize, usize) {
         let spent = match &self.phase {
             Phase::ExplorerActivation { dice, .. } => dice.iter().filter(|d| d.spent).count(),
@@ -212,7 +202,6 @@ impl Snapshot {
     }
 }
 
-/// The rules that relate the state before a step to the state after it.
 pub fn check_step(before: &Snapshot, step: &Step, after: &Snapshot) -> Result<(), Violation> {
     if let Step::Explorer { decision, advertised, result, .. } = *step {
         match result {
@@ -277,7 +266,6 @@ mod tests {
     use super::*;
     use crate::rng::Pcg;
 
-    /// The first seeded game whose opening activation is an explorer's.
     fn fresh() -> Game {
         (0..)
             .map(|s| Game::new(&mut Pcg::seeded(s)))
@@ -344,8 +332,6 @@ mod tests {
         }
     }
 
-    /// One (name, before, step, after) per step rule, each after state one tweak away from a
-    /// clean step.
     fn step_cases() -> Vec<(&'static str, Snapshot, Step, Snapshot)> {
         let g = fresh();
         let actor = active(&g);

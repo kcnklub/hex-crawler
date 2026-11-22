@@ -22,9 +22,7 @@ pub trait Rng {
     }
 }
 
-/// PCG32 with quad_rand's seeding and range mapping, owned per game. This is the only production
-/// generator: the window seeds it from HEX_CRAWLER_SEED and the sim seeds it from the game's seed,
-/// so a sim seed and a window seed are the same number for the same map.
+/// PCG32 with quad_rand's seeding and range mapping.
 #[derive(Clone, Debug)]
 pub struct Pcg {
     state: u64,

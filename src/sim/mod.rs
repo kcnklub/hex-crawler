@@ -1,6 +1,3 @@
-//! Headless playtesting: play many seeded games with a policy in the explorer's seat, audit
-//! every step, and report outcomes. The runner is the only code that mutates a `Game` here.
-
 pub mod invariant;
 pub mod policy;
 mod report;
@@ -23,10 +20,7 @@ pub use invariant::Violation;
 pub use policy::{Decision, POLICIES, Policy, Turn};
 pub use report::{PolicyRun, Proportion, Report};
 
-/// A game's identity. `Seed(s)` plays exactly the map and opening the window shows with
-/// HEX_CRAWLER_SEED=s. The policy draws from a second stream derived from the same number, so a
-/// policy that rolls its own dice cannot shift the game's dice (and policies compared on one seed
-/// face the same map and first roll).
+/// `Seed(s)` plays exactly the map and opening the window shows with HEX_CRAWLER_SEED=s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Seed(pub u64);
 
@@ -47,13 +41,11 @@ fn splitmix64(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// When a game that has not ended stops being played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// `RoundCap` once round `max_rounds + 1` begins.
     pub max_rounds: u32,
     /// `Stalled` once total hp on the board (both sides) is unchanged for this many rounds.
-    /// There is no healing, so total hp is a monotone progress measure: flat means nobody hit.
     pub stall_rounds: u32,
 }
 
@@ -63,10 +55,8 @@ impl Default for Limits {
     }
 }
 
-/// A fuzz policy that has this many rejected decisions in a row ends the game as stalled.
 pub const MAX_REJECTIONS: u32 = 64;
 
-/// What a batch plays. Every policy plays every seed. `threads` changes wall time only.
 pub struct Batch<'a> {
     pub seeds: Range<u64>,
     pub policies: &'a [&'a dyn Policy],
@@ -86,8 +76,6 @@ impl Batch<'static> {
     }
 }
 
-/// How one game ended. `class()` is the report row. The first two are the game's own endings;
-/// the next two are the harness giving up; the last three are bugs and carry their evidence.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Victory,
@@ -145,7 +133,6 @@ impl Class {
         }
     }
 
-    /// Bugs: fail the CLI's exit status and the volume test.
     pub fn is_failure(self) -> bool {
         matches!(self, Class::Panic | Class::Invariant | Class::Illegal)
     }
@@ -165,8 +152,7 @@ impl Outcome {
     }
 
     /// What the report clusters by within a class: the violation name, the panic site, or the
-    /// decision kind plus the error. Never ids, hexes or seeds, which would split one bug into
-    /// many clusters.
+    /// decision kind plus the error. Never ids, hexes or seeds.
     pub fn signature(&self) -> String {
         match self {
             Outcome::Victory | Outcome::Defeat | Outcome::RoundCap => String::new(),
@@ -203,8 +189,7 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// One played game. Fields after `outcome` are as of the last completed step, so a panic still
-/// reports how far the game got.
+/// Fields after `outcome` are as of the last completed step.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameResult {
     pub seed: Seed,
@@ -213,12 +198,8 @@ pub struct GameResult {
     pub steps: u32,
     pub explorers_left: u8,
     pub explorer_hp: i32,
-    /// Decisions the game rejected. Nonzero only for fuzz policies; for others a rejection ends
-    /// the game.
     pub rejected: u32,
-    /// FNV-1a over every step taken and the log lines it wrote. Equal fingerprints mean the same
-    /// game was played; a changed fingerprint for an unchanged seed and policy across commits
-    /// means behavior changed.
+    /// FNV-1a over every step taken and the log lines it wrote.
     pub fingerprint: u64,
 }
 
@@ -237,7 +218,6 @@ impl fmt::Display for Step {
     }
 }
 
-/// What the replay trace sees. Volume runs pass a no-op sink, which monomorphizes away.
 enum Event<'a> {
     Start(&'a Game),
     Step { n: u32, step: Step, log: &'a [String] },
@@ -248,8 +228,6 @@ pub fn run(batch: &Batch) -> Report {
     let n = (batch.seeds.end - batch.seeds.start) as usize;
     let jobs = batch.policies.len() * n;
     let next = AtomicUsize::new(0);
-    // Workers share nothing but the job counter, which decides who plays a job, never what the
-    // job computes. Results merge in job order below.
     let mut done: Vec<(usize, GameResult)> = thread::scope(|s| {
         let workers: Vec<_> = (0..batch.threads.get())
             .map(|_| {
@@ -276,8 +254,7 @@ pub fn run(batch: &Batch) -> Report {
 
 /// Replays one game, writing its full trace to `out`, and returns the same `GameResult` the
 /// batch produced for that seed and policy. Events stream as they happen, so on a panic the
-/// trace is already written up to the last completed step. Write errors are ignored: a closed
-/// stdout must not change the result.
+/// trace is already written up to the last completed step. Write errors are ignored.
 pub fn replay(seed: Seed, policy: &dyn Policy, limits: Limits, out: &mut dyn Write) -> GameResult {
     let _ = writeln!(
         out,
@@ -298,9 +275,8 @@ pub fn replay(seed: Seed, policy: &dyn Policy, limits: Limits, out: &mut dyn Wri
     result
 }
 
-/// The exact command line that replays one game. The CLI's parser is tested to round-trip it, so
-/// a printed replay command cannot drift from what the parser accepts. Limits appear only when
-/// they differ from `Limits::default()`.
+/// The exact command line that replays one game. Limits appear only when they differ from
+/// `Limits::default()`.
 pub fn replay_command(seed: Seed, policy: &str, limits: Limits) -> String {
     let mut cmd = format!("cargo run --release --bin sim -- --replay {} --policy {policy}", seed.0);
     let default = Limits::default();
@@ -340,9 +316,7 @@ thread_local! {
 }
 
 /// Installs a process-wide panic hook that records the location of a panic inside a game for the
-/// runner, and prints nothing for it. Panics anywhere else still reach the previous hook. Only
-/// the `sim` binary calls this: a library must not swap a global hook under `cargo test`, whose
-/// tests share the process.
+/// runner, and prints nothing for it. Panics anywhere else still reach the previous hook.
 pub fn record_panics() {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -358,8 +332,6 @@ fn play(seed: Seed, policy: &dyn Policy, limits: Limits, trace: &mut impl FnMut(
     play_with(seed, seed.game_rng(), Game::new, policy, limits, trace)
 }
 
-/// The runner. `setup` builds the game from the game stream (map generation included, so a
-/// generator panic is caught too); tests pass `Game::with_units` scenarios and scripted rngs.
 fn play_with<R: Rng>(
     seed: Seed,
     mut rng: R,
@@ -395,10 +367,6 @@ fn play_with<R: Rng>(
     }
 }
 
-/// Plays one game to its outcome. Termination needs no step cap: an explorer activation takes at
-/// most DICE_PER_ACTIVATION accepted spends before End is the only legal decision, a non-fuzz
-/// rejection ends the game, and a fuzz policy gets `MAX_REJECTIONS` in a row. So every round is
-/// finite and `max_rounds` bounds the game.
 fn drive<R: Rng>(
     rng: &mut R,
     setup: impl FnOnce(&mut R) -> Game,
@@ -469,9 +437,6 @@ fn drive<R: Rng>(
     }
 }
 
-/// The one translation from a policy's decision to the game's public mutators. Selection is
-/// always None between steps (the audit checks it), so a no-op `select_die` on a bad index
-/// surfaces as `NoDieSelected`.
 fn apply(game: &mut Game, decision: Decision, rng: &mut impl Rng) -> Result<(), ActionError> {
     let result = match decision {
         Decision::Move { die, to } => {
@@ -487,8 +452,6 @@ fn apply(game: &mut Game, decision: Decision, rng: &mut impl Rng) -> Result<(), 
             Ok(())
         }
     };
-    // The game keeps a die selected after a rejected move or attack, as a click would. A rejected
-    // decision never happened, so its die must not carry over into the next decision.
     if result.is_err()
         && let Phase::ExplorerActivation { selected_die, .. } = &mut game.phase
     {
@@ -497,7 +460,6 @@ fn apply(game: &mut Game, decision: Decision, rng: &mut impl Rng) -> Result<(), 
     result
 }
 
-/// Where the game had got to as of the last completed step.
 #[derive(Default)]
 struct Progress {
     rounds: u32,
@@ -543,7 +505,6 @@ impl fmt::Write for Fnv {
     }
 }
 
-/// Total hp on the board and the round it last changed in.
 struct Quiet {
     hp: i32,
     since: u32,
@@ -582,8 +543,6 @@ mod tests {
         Unit { hp, ..Unit::new(id, kind, Hex::new(q, 0)) }
     }
 
-    /// Plays a scenario on `board`. `script` feeds the game stream: the opening shuffle first,
-    /// then dice and drone rolls.
     fn scenario(board: Board, units: Vec<Unit>, script: Vec<u32>, policy: &dyn Policy, limits: Limits) -> GameResult {
         play_with(Seed(0), Script(script), |rng| Game::with_units(board, units, rng), policy, limits, &mut |_| {})
     }
@@ -600,7 +559,6 @@ mod tests {
         }
     }
 
-    /// Always returns the same decision.
     struct Always(Decision, bool);
 
     impl Policy for Always {
@@ -622,7 +580,6 @@ mod tests {
         let lim = Limits::default();
         let (e, d) = (Kind::Explorer, Kind::Drone);
         let nine = Decision::Move { die: 9, to: Hex::new(1, 0) };
-        // Shuffle draw 1 keeps order [1, 2] (explorer first); 0 swaps it (drone first).
         let results = [
             scenario(corridor(0..12), vec![unit(1, e, 0, 4), unit(2, d, 1, 1)], vec![1, 5, 5, 5, 5], &policy::Greedy, lim),
             scenario(corridor(0..12), vec![unit(1, e, 0, 1), unit(2, d, 1, 3)], vec![0, 3], &policy::Idle, lim),

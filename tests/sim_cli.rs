@@ -1,5 +1,3 @@
-//! The definition of done, run against the real binary.
-
 use std::process::{Command, Output};
 
 fn sim(args: &[&str]) -> Output {

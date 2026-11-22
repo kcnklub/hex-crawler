@@ -1,6 +1,3 @@
-//! Raw results in, text out. Every number is derived at display time from `games`, which are in
-//! seed order, so nothing about how the batch ran can reach the bytes.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
@@ -8,7 +5,6 @@ use std::ops::Range;
 
 use super::{Class, GameResult, Limits, Outcome, replay_command};
 
-/// Seeds printed under each finding; the CSV has every game.
 const EXAMPLES: usize = 3;
 
 #[derive(Debug, PartialEq)]
@@ -35,8 +31,7 @@ pub struct Proportion {
 }
 
 impl Proportion {
-    /// None when `n` is 0. Wilson stays honest at the extremes (0 of 1000), where the normal
-    /// interval does not.
+    /// None when `n` is 0.
     pub fn wilson(hits: usize, n: usize) -> Option<Proportion> {
         if n == 0 {
             return None;
@@ -106,8 +101,7 @@ impl PolicyRun {
         self.games.iter().filter(|g| g.outcome.class() == class).count()
     }
 
-    /// Victories over every game this policy played. A failure or an unfinished game is not a
-    /// win, so this is the honest difficulty number.
+    /// Victories over every game this policy played.
     pub fn win_rate(&self) -> Option<Proportion> {
         Proportion::wilson(self.count(Class::Victory), self.games.len())
     }
@@ -117,7 +111,6 @@ impl PolicyRun {
         Proportion::wilson(self.count(Class::Victory), self.count(Class::Victory) + self.count(Class::Defeat))
     }
 
-    /// Every game that is not a victory or a defeat, grouped by (class, signature).
     fn clusters(&self) -> BTreeMap<(Class, String), Vec<&GameResult>> {
         let mut out: BTreeMap<(Class, String), Vec<&GameResult>> = BTreeMap::new();
         for g in &self.games {
@@ -129,7 +122,6 @@ impl PolicyRun {
     }
 }
 
-/// Nearest-rank percentile of sorted, non-empty `xs`.
 fn percentile<T: Copy>(xs: &[T], q: f64) -> T {
     let rank = ((q * xs.len() as f64).ceil() as usize).clamp(1, xs.len());
     xs[rank - 1]

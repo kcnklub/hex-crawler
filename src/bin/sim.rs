@@ -1,5 +1,3 @@
-//! Headless playtests. `cargo run --release --bin sim -- --help`
-
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -8,7 +6,6 @@ use std::time::Instant;
 
 use hex_crawler::sim::{self, Batch, Limits, POLICIES, Seed, policy};
 
-/// Parsed command line. `--replay` switches mode; everything else configures a batch.
 #[derive(Debug, PartialEq)]
 enum Cli {
     Batch {

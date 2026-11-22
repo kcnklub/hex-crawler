@@ -275,7 +275,6 @@ impl Game {
         }
     }
 
-    /// The active explorer and die `die`, if that die exists and is unspent.
     fn unspent(&self, die: usize) -> Option<(UnitId, Die)> {
         match &self.phase {
             Phase::ExplorerActivation { unit, dice, .. } => dice.get(die).filter(|d| !d.spent).map(|d| (*unit, *d)),
