@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::sync::LazyLock;
 
-use crate::hex::{Board, Cell, Edge, Hex, Terrain};
+use crate::board::{Board, Cell, Terrain};
+use crate::hex::{Edge, Hex};
 use crate::rng::Rng;
 #[cfg(test)]
 use crate::rng::doubles::{Lcg, Script, Zero};

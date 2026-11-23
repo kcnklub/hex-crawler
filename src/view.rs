@@ -5,8 +5,9 @@ use macroquad::camera::Camera;
 use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
+use crate::board::{Board, Terrain};
 use crate::game::{Game, HEX_SHARES, Size, UnitId, stats};
-use crate::hex::{Board, Edge, Hex, Terrain};
+use crate::hex::{Edge, Hex};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
 pub const HEX_R: f32 = 1.0;
@@ -427,8 +428,8 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Cell;
     use crate::game::{Kind, Unit, fits};
-    use crate::hex::Cell;
     use crate::map;
     use crate::rng::doubles::{Lcg, Zero};
 

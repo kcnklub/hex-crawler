@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::attack::{self, AttackOdds, AttackRoll};
+use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
-use crate::hex::{Board, Footing, Hex, Traffic};
+use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
 
@@ -605,7 +606,8 @@ impl Game {
 mod tests {
     use super::*;
     use crate::attack::MAX_ATTACK_DISTANCE;
-    use crate::hex::{Cell, Terrain, connected};
+    use crate::board::{Cell, Terrain};
+    use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
 
     fn line_board(len: i32) -> Board {

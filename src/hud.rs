@@ -166,8 +166,8 @@ impl Aim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Board;
     use crate::game::{Die, Kind, Unit, stats};
-    use crate::hex::Board;
     use crate::rng::doubles::Zero;
     use crate::view::{CameraInput, Framing, OrbitCamera, hex_corner, placements, world_of};
     use macroquad::math::vec3;

@@ -1,4 +1,5 @@
 mod attack;
+mod board;
 mod deployment;
 mod game;
 mod hex;

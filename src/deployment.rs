@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use crate::hex::{Board, Footing, Hex, Terrain, Traffic};
+use crate::board::{Board, Footing, Terrain, Traffic};
+use crate::hex::Hex;
 use crate::rng::Rng;
 
 /// Where each side starts: distinct open hexes in one walkable area.
