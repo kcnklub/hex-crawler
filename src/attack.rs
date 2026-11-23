@@ -1,6 +1,6 @@
 use crate::rng::Rng;
 
-/// One row of the attack table: attacks out to `max_distance` hexes hit on a d6 roll of
+/// One row of an attack table: attacks out to `max_distance` hexes hit on a d6 roll of
 /// `min_hit_roll` or more, and crit on `min_crit_roll` or more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttackOdds {
@@ -9,65 +9,117 @@ pub struct AttackOdds {
     pub min_crit_roll: u8,
 }
 
-const ATTACK_ODDS: [AttackOdds; 3] = [
-    AttackOdds {
-        max_distance: 1,
-        min_hit_roll: 1,
-        min_crit_roll: 6,
-    },
-    AttackOdds {
-        max_distance: 3,
-        min_hit_roll: 3,
-        min_crit_roll: 6,
-    },
-    AttackOdds {
-        max_distance: 6,
-        min_hit_roll: 5,
-        min_crit_roll: 6,
-    },
-];
+/// The odds of one attack, nearest row first. Built only by `AttackTable::new`, so a bad table
+/// in a const fails the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttackTable {
+    rows: &'static [AttackOdds],
+}
 
-const HIT_DAMAGE: i32 = 1;
-const CRIT_DAMAGE: i32 = 3;
-
-pub const MAX_ATTACK_DISTANCE: u32 = ATTACK_ODDS[ATTACK_ODDS.len() - 1].max_distance;
-
-const _: () = check_table(&ATTACK_ODDS);
-
-const fn check_table(rows: &[AttackOdds]) {
-    assert!(
-        !rows.is_empty() && rows[0].max_distance >= 1,
-        "the first row must reach an adjacent enemy"
-    );
-    let mut i = 0;
-    while i < rows.len() {
-        let row = rows[i];
+impl AttackTable {
+    pub const fn new(rows: &'static [AttackOdds]) -> AttackTable {
         assert!(
-            1 <= row.min_hit_roll
-                && row.min_hit_roll <= row.min_crit_roll
-                && row.min_crit_roll <= 6,
-            "rolls must be d6 faces and a crit must also be a hit"
+            !rows.is_empty() && rows[0].max_distance >= 1,
+            "the first row must reach an adjacent enemy"
         );
-        if i > 0 {
-            let nearer = rows[i - 1];
+        let mut i = 0;
+        while i < rows.len() {
+            let row = rows[i];
             assert!(
-                row.max_distance > nearer.max_distance,
-                "rows must reach farther in order"
+                1 <= row.min_hit_roll
+                    && row.min_hit_roll <= row.min_crit_roll
+                    && row.min_crit_roll <= 6,
+                "rolls must be d6 faces and a crit must also be a hit"
             );
-            assert!(
-                row.min_hit_roll >= nearer.min_hit_roll,
-                "miss chance must not fall with distance"
-            );
+            if i > 0 {
+                let nearer = rows[i - 1];
+                assert!(
+                    row.max_distance > nearer.max_distance,
+                    "rows must reach farther in order"
+                );
+                assert!(
+                    row.min_hit_roll >= nearer.min_hit_roll,
+                    "miss chance must not fall with distance"
+                );
+            }
+            i += 1;
         }
-        i += 1;
+        AttackTable { rows }
+    }
+
+    pub const fn max_distance(self) -> u32 {
+        self.rows[self.rows.len() - 1].max_distance
+    }
+
+    /// The odds for an attack at `distance` hexes, or `None` past `max_distance`.
+    pub fn odds_at(self, distance: u32) -> Option<AttackOdds> {
+        self.rows
+            .iter()
+            .copied()
+            .find(|row| distance <= row.max_distance)
+    }
+
+    /// One side-panel line per row, such as "  2-3 hexes: hit on 3+, crit on 6".
+    pub fn rules_lines(self) -> Vec<String> {
+        let at_least = |face: u8| {
+            if face == 6 {
+                "6".to_string()
+            } else {
+                format!("{face}+")
+            }
+        };
+        self.rows
+            .iter()
+            .scan(1, |min_distance, row| {
+                let distance = match (*min_distance, row.max_distance) {
+                    (1, 1) => "1 hex".to_string(),
+                    (lo, hi) if lo == hi => format!("{hi} hexes"),
+                    (lo, hi) => format!("{lo}-{hi} hexes"),
+                };
+                *min_distance = row.max_distance + 1;
+                let hit = if row.min_hit_roll == 1 {
+                    "always hits".to_string()
+                } else {
+                    format!("hit on {}", at_least(row.min_hit_roll))
+                };
+                Some(format!(
+                    "  {distance}: {hit}, crit on {}",
+                    at_least(row.min_crit_roll)
+                ))
+            })
+            .collect()
     }
 }
 
-/// The odds for an attack at `distance` hexes, or `None` past `MAX_ATTACK_DISTANCE`.
-pub fn odds_at(distance: u32) -> Option<AttackOdds> {
-    ATTACK_ODDS
-        .into_iter()
-        .find(|row| distance <= row.max_distance)
+/// An attack: its odds by distance and the damage a hit and a crit deal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attack {
+    pub table: AttackTable,
+    pub hit_damage: i32,
+    pub crit_damage: i32,
+}
+
+impl Attack {
+    pub fn damage(self, outcome: Outcome) -> i32 {
+        match outcome {
+            Outcome::Miss => 0,
+            Outcome::Hit => self.hit_damage,
+            Outcome::Crit => self.crit_damage,
+        }
+    }
+
+    /// The side-panel lines for the table rows and the damage.
+    pub fn rules_lines(self) -> Vec<String> {
+        let damage = format!(
+            "  hit {} damage, crit {}",
+            self.hit_damage, self.crit_damage
+        );
+        self.table
+            .rules_lines()
+            .into_iter()
+            .chain([damage])
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,14 +130,6 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub fn damage(self) -> i32 {
-        match self {
-            Outcome::Miss => 0,
-            Outcome::Hit => HIT_DAMAGE,
-            Outcome::Crit => CRIT_DAMAGE,
-        }
-    }
-
     pub fn verb(self) -> &'static str {
         match self {
             Outcome::Miss => "misses",
@@ -121,59 +165,27 @@ impl AttackOdds {
     }
 }
 
-/// The attack rules the side panel prints, one line per table row. `min_attack_die` is the
-/// action die an attack needs.
-pub fn rules_lines(min_attack_die: u8) -> Vec<String> {
-    let at_least = |face: u8| {
-        if face == 6 {
-            "6".to_string()
-        } else {
-            format!("{face}+")
-        }
-    };
-    let header =
-        format!("Attack: die {min_attack_die}+, up to {MAX_ATTACK_DISTANCE} hexes in sight");
-    let rows = ATTACK_ODDS.iter().scan(1, |min_distance, row| {
-        let distance = match (*min_distance, row.max_distance) {
-            (1, 1) => "1 hex".to_string(),
-            (lo, hi) if lo == hi => format!("{hi} hexes"),
-            (lo, hi) => format!("{lo}-{hi} hexes"),
-        };
-        *min_distance = row.max_distance + 1;
-        let hit = if row.min_hit_roll == 1 {
-            "always hits".to_string()
-        } else {
-            format!("hit on {}", at_least(row.min_hit_roll))
-        };
-        Some(format!(
-            "  {distance}: {hit}, crit on {}",
-            at_least(row.min_crit_roll)
-        ))
-    });
-    let damage = format!("  hit {HIT_DAMAGE} damage, crit {CRIT_DAMAGE}");
-    std::iter::once(header)
-        .chain(rows)
-        .chain([damage])
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::EXPLORER_ATTACK;
     use crate::rng::doubles::Script;
 
+    const TABLE: AttackTable = EXPLORER_ATTACK.table;
+
     fn misses(distance: u32) -> u8 {
-        odds_at(distance).unwrap().min_hit_roll - 1
+        TABLE.odds_at(distance).unwrap().min_hit_roll - 1
     }
 
     #[test]
     fn odds_at_uses_the_first_row_that_reaches_the_distance() {
-        assert_eq!(odds_at(1), Some(ATTACK_ODDS[0]));
-        assert_eq!(odds_at(2), Some(ATTACK_ODDS[1]));
-        assert_eq!(odds_at(3), Some(ATTACK_ODDS[1]));
-        assert_eq!(odds_at(4), Some(ATTACK_ODDS[2]));
-        assert_eq!(odds_at(MAX_ATTACK_DISTANCE), Some(ATTACK_ODDS[2]));
-        assert_eq!(odds_at(MAX_ATTACK_DISTANCE + 1), None);
+        assert_eq!(TABLE.odds_at(1), Some(TABLE.rows[0]));
+        assert_eq!(TABLE.odds_at(2), Some(TABLE.rows[1]));
+        assert_eq!(TABLE.odds_at(3), Some(TABLE.rows[1]));
+        assert_eq!(TABLE.odds_at(4), Some(TABLE.rows[2]));
+        assert_eq!(TABLE.max_distance(), 6);
+        assert_eq!(TABLE.odds_at(6), Some(TABLE.rows[2]));
+        assert_eq!(TABLE.odds_at(7), None);
     }
 
     #[test]
@@ -198,7 +210,7 @@ mod tests {
     #[test]
     fn a_crit_deals_three_a_hit_one_a_miss_nothing() {
         assert_eq!(
-            [Outcome::Miss, Outcome::Hit, Outcome::Crit].map(Outcome::damage),
+            [Outcome::Miss, Outcome::Hit, Outcome::Crit].map(|o| EXPLORER_ATTACK.damage(o)),
             [0, 1, 3]
         );
     }
@@ -207,7 +219,7 @@ mod tests {
     fn roll_draws_one_d6_and_reports_the_face() {
         let mut rng = Script(vec![4, 0]);
         assert_eq!(
-            ATTACK_ODDS[1].roll(&mut rng),
+            TABLE.rows[1].roll(&mut rng),
             AttackRoll {
                 roll: 5,
                 outcome: Outcome::Hit
@@ -217,11 +229,10 @@ mod tests {
     }
 
     #[test]
-    fn rules_lines_list_every_row_of_the_table() {
+    fn rules_lines_list_every_row_of_the_table_then_the_damage() {
         assert_eq!(
-            rules_lines(3),
+            EXPLORER_ATTACK.rules_lines(),
             [
-                "Attack: die 3+, up to 6 hexes in sight",
                 "  1 hex: always hits, crit on 6",
                 "  2-3 hexes: hit on 3+, crit on 6",
                 "  4-6 hexes: hit on 5+, crit on 6",

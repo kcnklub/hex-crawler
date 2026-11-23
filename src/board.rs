@@ -197,7 +197,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attack::MAX_ATTACK_DISTANCE;
+    use crate::game::EXPLORER_ATTACK;
     use crate::map;
     use crate::rng::doubles::Lcg;
 
@@ -403,7 +403,7 @@ mod tests {
             for &a in &open {
                 for &b in open
                     .iter()
-                    .filter(|&&b| a.distance(b) <= MAX_ATTACK_DISTANCE)
+                    .filter(|&&b| a.distance(b) <= EXPLORER_ATTACK.table.max_distance())
                 {
                     assert_eq!(
                         board.has_line_of_sight(a, b),

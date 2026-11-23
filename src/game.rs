@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::attack::{self, AttackOdds, AttackRoll};
+use crate::attack::{Attack, AttackOdds, AttackRoll, AttackTable};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::hex::Hex;
@@ -116,6 +116,27 @@ const MAX_GROUPS: usize = 4;
 const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
 pub const MIN_ATTACK_DIE: u8 = 3;
+pub const EXPLORER_ATTACK: Attack = Attack {
+    table: AttackTable::new(&[
+        AttackOdds {
+            max_distance: 1,
+            min_hit_roll: 1,
+            min_crit_roll: 6,
+        },
+        AttackOdds {
+            max_distance: 3,
+            min_hit_roll: 3,
+            min_crit_roll: 6,
+        },
+        AttackOdds {
+            max_distance: 6,
+            min_hit_roll: 5,
+            min_crit_roll: 6,
+        },
+    ]),
+    hit_damage: 1,
+    crit_damage: 3,
+};
 const ENEMY_DELAY: f32 = 0.7;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
@@ -460,7 +481,7 @@ impl Game {
             .iter()
             .filter(|u| u.kind == Kind::Drone)
             .filter_map(|u| {
-                let odds = attack::odds_at(u.pos.distance(pos))?;
+                let odds = EXPLORER_ATTACK.table.odds_at(u.pos.distance(pos))?;
                 self.board
                     .has_line_of_sight(pos, u.pos)
                     .then_some(AttackTarget { id: u.id, odds })
@@ -520,7 +541,7 @@ impl Game {
             "{attacker} {} {victim} (rolled {roll})",
             outcome.verb()
         ));
-        self.damage(target, outcome.damage());
+        self.damage(target, EXPLORER_ATTACK.damage(outcome));
         self.outcome_reached();
         Ok(())
     }
@@ -605,7 +626,6 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attack::MAX_ATTACK_DISTANCE;
     use crate::board::{Cell, Terrain};
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
@@ -786,7 +806,7 @@ mod tests {
 
     #[test]
     fn attack_rejects_a_drone_past_the_longest_attack() {
-        let mut game = drone_at(MAX_ATTACK_DISTANCE as i32 + 1);
+        let mut game = drone_at(EXPLORER_ATTACK.table.max_distance() as i32 + 1);
         game.select_die(0);
         assert_eq!(
             game.try_attack(2, &mut roll(6)),

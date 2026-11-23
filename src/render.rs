@@ -7,9 +7,10 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::attack;
 use crate::board::Terrain;
-use crate::game::{AttackTarget, Game, Kind, MIN_ATTACK_DIE, Phase, Turn, UnitId, stats};
+use crate::game::{
+    AttackTarget, EXPLORER_ATTACK, Game, Kind, MIN_ATTACK_DIE, Phase, Turn, UnitId, stats,
+};
 use crate::hex::Hex;
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
@@ -445,8 +446,13 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
     draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
-    let rules = std::iter::once("Move: any die, up to 3 hexes".to_string())
-        .chain(attack::rules_lines(MIN_ATTACK_DIE))
+    let attack_header = format!(
+        "Attack: die {MIN_ATTACK_DIE}+, up to {} hexes in sight",
+        EXPLORER_ATTACK.table.max_distance()
+    );
+    let rules = ["Move: any die, up to 3 hexes".to_string(), attack_header]
+        .into_iter()
+        .chain(EXPLORER_ATTACK.rules_lines())
         .chain(["Drones: move 2, hit on 4+".to_string()]);
     for (i, line) in rules.enumerate() {
         draw_text(line, x, p.y + (290.0 + i as f32 * 22.0) * s, 18.0 * s, GRAY);
