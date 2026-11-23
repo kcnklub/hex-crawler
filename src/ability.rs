@@ -20,8 +20,8 @@ pub enum Effect {
     Move { max_distance: u32 },
     /// Roll one d6 against an enemy in sight, with odds by distance.
     Attack(Attack),
-    /// Restore up to `hp` to a wounded friend in sight within `max_distance` hexes, the user included.
-    Heal { max_distance: u32, hp: i32 },
+    /// Restore up to `hp` to the user. Only the user can be healed, never a friend.
+    Heal { hp: i32 },
 }
 
 /// What an ability is used on.
@@ -60,16 +60,9 @@ impl Ability {
                     .chain(attack.rules_lines())
                     .collect()
             }
-            Effect::Heal {
-                max_distance: 0,
-                hp,
-            } => vec![
+            Effect::Heal { hp } => vec![
                 format!("{}: {cost}, yourself only", self.name),
                 format!("  restores {hp} hp"),
-            ],
-            Effect::Heal { max_distance, hp } => vec![
-                header(format!("{} in sight", hexes(max_distance))),
-                format!("  restores up to {hp} hp"),
             ],
         }
     }
@@ -99,7 +92,7 @@ impl Loadout {
                 Effect::Move { max_distance } => {
                     assert!(max_distance >= 1, "a move must reach at least one hex")
                 }
-                Effect::Heal { hp, .. } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
+                Effect::Heal { hp } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
                 Effect::Attack(_) => {}
             }
             i += 1;
@@ -166,10 +159,7 @@ pub const ATTACK: Ability = Ability {
 pub const HEAL: Ability = Ability {
     name: "Heal",
     min_die: 1,
-    effect: Effect::Heal {
-        max_distance: 0,
-        hp: 1,
-    },
+    effect: Effect::Heal { hp: 1 },
 };
 pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAL]);
 
@@ -189,17 +179,7 @@ pub const HEAVY_ATTACK: Ability = Ability {
 };
 
 #[cfg(test)]
-pub const RANGED_HEAL: Ability = Ability {
-    name: "Ranged heal",
-    min_die: 4,
-    effect: Effect::Heal {
-        max_distance: 2,
-        hp: 2,
-    },
-};
-
-#[cfg(test)]
-pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, RANGED_HEAL]);
+pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, HEAL]);
 
 #[cfg(test)]
 mod tests {
@@ -234,17 +214,6 @@ mod tests {
             [false, false, true, true, true, true]
         );
         assert!((1..=6).all(|d| MOVE.can_pay(d)));
-    }
-
-    #[test]
-    fn a_heal_that_reaches_friends_names_its_reach() {
-        assert_eq!(
-            RANGED_HEAL.rules_lines(),
-            [
-                "Ranged heal: die 4+, up to 2 hexes in sight",
-                "  restores up to 2 hp"
-            ]
-        );
     }
 
     #[test]

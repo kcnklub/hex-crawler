@@ -276,7 +276,7 @@ mod tests {
     const ATTACK_SLOT: usize = 1;
     const HEAL_SLOT: usize = 2;
     const HEAVY_ATTACK_SLOT: usize = 2;
-    const RANGED_HEAL_SLOT: usize = 3;
+    const TEST_HEAL_SLOT: usize = 3;
 
     /// Unit 2 is active holding one selected die of `value`.
     fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
@@ -418,7 +418,7 @@ mod tests {
             "move does not take a unit"
         );
         assert_eq!(
-            aim_at(&game, drone, Some(RANGED_HEAL_SLOT)).click(),
+            aim_at(&game, drone, Some(TEST_HEAL_SLOT)).click(),
             use_on(ATTACK_SLOT, Target::Unit(1)),
             "heal does not take a drone"
         );
@@ -449,36 +449,20 @@ mod tests {
     }
 
     #[test]
-    fn with_a_ranged_heal_clicking_a_wounded_friend_heals_it_and_its_tile_moves_there() {
-        let friend_hex = Hex::from_offset(3, 1);
-        let with_friend_hp = |hp| {
-            let units = vec![
-                Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
-                Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
-                Unit {
-                    hp,
-                    ..Unit::new(3, Kind::Explorer, friend_hex)
-                },
-            ];
-            explorer_2_holds(units, 4)
-        };
-        let wounded = with_friend_hp(1);
-        let (_, view) = default_view(&wounded);
-        let sphere = sphere_px(&wounded, &view, 3);
-        assert_eq!(
-            aim_at(&wounded, sphere, None).click(),
-            use_on(RANGED_HEAL_SLOT, Target::Unit(3))
-        );
-        assert_eq!(
-            aim_at(&wounded, ground_px(&wounded, &view, friend_hex), None).click(),
-            use_on(MOVE_SLOT, Target::Hex(friend_hex))
-        );
-        let unhurt = with_friend_hp(stats(Kind::Explorer).max_hp);
-        assert_eq!(
-            aim_at(&unhurt, sphere, None).click(),
-            use_on(MOVE_SLOT, Target::Hex(friend_hex)),
-            "a friend at max hp is not offered a heal"
-        );
+    fn clicking_a_wounded_friend_on_your_hex_never_heals_it() {
+        let home = Hex::from_offset(1, 1);
+        let units = vec![
+            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(2, Kind::Explorer, home),
+            Unit {
+                hp: 1,
+                ..Unit::new(3, Kind::Explorer, home)
+            },
+        ];
+        let game = explorer_2_holds(units, 6);
+        let (_, view) = default_view(&game);
+        let click = aim_at(&game, sphere_px(&game, &view, 3), None).click();
+        assert_eq!(click, None, "no heal and no move onto your own hex");
     }
 
     #[test]

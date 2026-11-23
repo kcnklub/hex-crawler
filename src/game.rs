@@ -495,17 +495,13 @@ impl Game {
                 .into_iter()
                 .map(Target::Unit)
                 .collect(),
-            Effect::Heal { max_distance, .. } => {
-                let side = stats(self.unit(user).unwrap().kind).side();
-                self.units
-                    .iter()
-                    .filter(|u| stats(u.kind).side() == side && u.hp < stats(u.kind).max_hp)
-                    .filter(|u| {
-                        u.pos.distance(pos) <= max_distance
-                            && self.board.has_line_of_sight(pos, u.pos)
-                    })
-                    .map(|u| Target::Unit(u.id))
-                    .collect()
+            Effect::Heal { .. } => {
+                let healer = self.unit(user).expect("a living user");
+                if healer.hp < stats(healer.kind).max_hp {
+                    vec![Target::Unit(user)]
+                } else {
+                    vec![]
+                }
             }
         }
     }
@@ -585,12 +581,12 @@ impl Game {
                 self.change_hp(victim, -attack.damage(outcome));
                 self.outcome_reached();
             }
-            (Effect::Heal { hp, .. }, Target::Unit(friend)) => {
-                let healed = self.unit(friend).unwrap();
-                let restored = hp.min(stats(healed.kind).max_hp - healed.hp);
-                let (healer, friend_label) = (self.unit(user).unwrap().label(), healed.label());
-                self.say(format!("{healer} heals {friend_label} for {restored}"));
-                self.change_hp(friend, hp);
+            (Effect::Heal { hp }, Target::Unit(_)) => {
+                let healer = self.unit(user).unwrap();
+                let restored = hp.min(stats(healer.kind).max_hp - healer.hp);
+                let label = healer.label();
+                self.say(format!("{label} heals {label} for {restored}"));
+                self.change_hp(user, hp);
             }
             _ => unreachable!("targets_of offers each effect only the target kind it takes"),
         }
@@ -717,7 +713,6 @@ mod tests {
     const ATTACK_SLOT: usize = 1;
     const HEAL_SLOT: usize = 2;
     const HEAVY_ATTACK_SLOT: usize = 2;
-    const RANGED_HEAL_SLOT: usize = 3;
 
     fn move_to(game: &mut Game, dest: Hex) -> Result<(), ActionError> {
         let chosen = AbilityUse {
@@ -1133,23 +1128,30 @@ mod tests {
     }
 
     #[test]
-    fn a_wounded_friend_is_never_offered_a_heal() {
+    fn a_wounded_friend_is_never_offered_a_heal_even_on_your_hex() {
         let mut game = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit {
                     hp: 1,
-                    ..Unit::new(2, Kind::Explorer, h(1))
+                    ..Unit::new(2, Kind::Explorer, h(0))
+                },
+                Unit {
+                    hp: 1,
+                    ..Unit::new(3, Kind::Explorer, h(1))
                 },
             ],
             [6, 6, 6, 6],
         );
         game.select_die(0);
         assert!(targets(&game, HEAL_SLOT).is_empty());
-        assert_eq!(
-            heal(&mut game, 2, &mut Script(vec![])),
-            Err(ActionError::NotATarget)
-        );
+        for friend in [2, 3] {
+            assert_eq!(
+                heal(&mut game, friend, &mut Script(vec![])),
+                Err(ActionError::NotATarget),
+                "friend {friend}"
+            );
+        }
         assert_eq!(spent_count(&game), 0);
     }
 
@@ -1166,65 +1168,6 @@ mod tests {
         let mut rng = Script(vec![5, 5]);
         heal(&mut game, 1, &mut rng).unwrap();
         assert_eq!(rng.0, [5, 5]);
-    }
-
-    #[test]
-    fn a_ranged_heal_restores_a_friend_and_stops_at_max_hp() {
-        let mut game = explorer_turn(
-            vec![
-                Unit::new(1, Kind::TestExplorer, h(0)),
-                Unit {
-                    hp: 1,
-                    ..Unit::new(2, Kind::Explorer, h(2))
-                },
-            ],
-            [4, 4, 4, 4],
-        );
-        game.select_die(0);
-        heal_with(&mut game, RANGED_HEAL_SLOT, 2, &mut Script(vec![])).unwrap();
-        assert_eq!(game.unit(2).unwrap().hp, 3);
-        assert_eq!(
-            game.log.last().unwrap(),
-            "Test Explorer 1 heals Explorer 2 for 2"
-        );
-        game.select_die(1);
-        heal_with(&mut game, RANGED_HEAL_SLOT, 2, &mut Script(vec![])).unwrap();
-        assert_eq!(game.unit(2).unwrap().hp, 4, "capped at max hp");
-        assert_eq!(
-            game.log.last().unwrap(),
-            "Test Explorer 1 heals Explorer 2 for 1"
-        );
-        assert_eq!(spent_count(&game), 2);
-    }
-
-    #[test]
-    fn a_ranged_heal_reaches_only_wounded_friends_in_range() {
-        let units = vec![
-            Unit {
-                hp: 1,
-                ..Unit::new(1, Kind::TestExplorer, h(0))
-            },
-            Unit {
-                hp: 1,
-                ..Unit::new(2, Kind::Explorer, h(2))
-            },
-            Unit {
-                hp: 1,
-                ..Unit::new(3, Kind::Explorer, h(3))
-            },
-            Unit {
-                hp: 1,
-                ..Unit::new(4, Kind::Drone, h(1))
-            },
-            Unit::new(5, Kind::Explorer, h(2)),
-        ];
-        let mut game = explorer_turn(units, [4, 4, 4, 4]);
-        game.select_die(0);
-        assert_eq!(
-            targets(&game, RANGED_HEAL_SLOT),
-            [Target::Unit(1), Target::Unit(2)],
-            "the user and the wounded friend 2 hexes away, not the drone"
-        );
     }
 
     #[test]
