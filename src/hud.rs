@@ -274,8 +274,9 @@ mod tests {
 
     const MOVE_SLOT: usize = 0;
     const ATTACK_SLOT: usize = 1;
+    const HEAL_SLOT: usize = 2;
     const HEAVY_ATTACK_SLOT: usize = 2;
-    const HEAL_SLOT: usize = 3;
+    const RANGED_HEAL_SLOT: usize = 3;
 
     /// Unit 2 is active holding one selected die of `value`.
     fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
@@ -417,7 +418,7 @@ mod tests {
             "move does not take a unit"
         );
         assert_eq!(
-            aim_at(&game, drone, Some(HEAL_SLOT)).click(),
+            aim_at(&game, drone, Some(RANGED_HEAL_SLOT)).click(),
             use_on(ATTACK_SLOT, Target::Unit(1)),
             "heal does not take a drone"
         );
@@ -448,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_wounded_friend_heals_it_and_the_ground_of_its_tile_moves_there() {
+    fn with_a_ranged_heal_clicking_a_wounded_friend_heals_it_and_its_tile_moves_there() {
         let friend_hex = Hex::from_offset(3, 1);
         let with_friend_hp = |hp| {
             let units = vec![
@@ -466,7 +467,7 @@ mod tests {
         let sphere = sphere_px(&wounded, &view, 3);
         assert_eq!(
             aim_at(&wounded, sphere, None).click(),
-            use_on(HEAL_SLOT, Target::Unit(3))
+            use_on(RANGED_HEAL_SLOT, Target::Unit(3))
         );
         assert_eq!(
             aim_at(&wounded, ground_px(&wounded, &view, friend_hex), None).click(),
@@ -477,6 +478,52 @@ mod tests {
             aim_at(&unhurt, sphere, None).click(),
             use_on(MOVE_SLOT, Target::Hex(friend_hex)),
             "a friend at max hp is not offered a heal"
+        );
+    }
+
+    #[test]
+    fn a_wounded_explorer_clicking_its_own_sphere_or_tile_heals_itself() {
+        let home = Hex::from_offset(1, 1);
+        let units = vec![
+            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit {
+                hp: 2,
+                ..Unit::new(2, Kind::Explorer, home)
+            },
+        ];
+        let mut game = explorer_2_holds(units, 1);
+        let (_, view) = default_view(&game);
+        let heal_self = use_on(HEAL_SLOT, Target::Unit(2));
+        assert_eq!(
+            aim_at(&game, ground_px(&game, &view, home), None).click(),
+            heal_self
+        );
+        let cmd = aim_at(&game, sphere_px(&game, &view, 2), None).click();
+        assert_eq!(cmd, heal_self);
+        cmd.unwrap().apply(&mut game, &mut Zero);
+        assert_eq!(game.unit(2).unwrap().hp, 3);
+        assert!(matches!(
+            &game.phase,
+            Phase::ExplorerActivation { dice, .. } if dice[0].spent
+        ));
+    }
+
+    #[test]
+    fn clicking_a_wounded_friend_moves_onto_its_hex() {
+        let friend_hex = Hex::from_offset(2, 1);
+        let units = vec![
+            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit {
+                hp: 1,
+                ..Unit::new(3, Kind::Explorer, friend_hex)
+            },
+        ];
+        let game = explorer_2_holds(units, 6);
+        let (_, view) = default_view(&game);
+        assert_eq!(
+            aim_at(&game, sphere_px(&game, &view, 3), None).click(),
+            use_on(MOVE_SLOT, Target::Hex(friend_hex))
         );
     }
 

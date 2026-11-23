@@ -21,10 +21,6 @@ pub enum Effect {
     /// Roll one d6 against an enemy in sight, with odds by distance.
     Attack(Attack),
     /// Restore up to `hp` to a wounded friend in sight within `max_distance` hexes, the user included.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no shipped loadout heals yet; tests cover it")
-    )]
     Heal { max_distance: u32, hp: i32 },
 }
 
@@ -64,12 +60,17 @@ impl Ability {
                     .chain(attack.rules_lines())
                     .collect()
             }
-            Effect::Heal { max_distance, hp } => {
-                vec![
-                    header(format!("{} in sight", hexes(max_distance))),
-                    format!("  restores up to {hp} hp"),
-                ]
-            }
+            Effect::Heal {
+                max_distance: 0,
+                hp,
+            } => vec![
+                format!("{}: {cost}, yourself only", self.name),
+                format!("  restores {hp} hp"),
+            ],
+            Effect::Heal { max_distance, hp } => vec![
+                header(format!("{} in sight", hexes(max_distance))),
+                format!("  restores up to {hp} hp"),
+            ],
         }
     }
 }
@@ -162,7 +163,15 @@ pub const ATTACK: Ability = Ability {
     min_die: 3,
     effect: Effect::Attack(EXPLORER_ATTACK),
 };
-pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK]);
+pub const HEAL: Ability = Ability {
+    name: "Heal",
+    min_die: 1,
+    effect: Effect::Heal {
+        max_distance: 0,
+        hp: 1,
+    },
+};
+pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAL]);
 
 #[cfg(test)]
 pub const HEAVY_ATTACK: Ability = Ability {
@@ -180,8 +189,8 @@ pub const HEAVY_ATTACK: Ability = Ability {
 };
 
 #[cfg(test)]
-pub const HEAL: Ability = Ability {
-    name: "Heal",
+pub const RANGED_HEAL: Ability = Ability {
+    name: "Ranged heal",
     min_die: 4,
     effect: Effect::Heal {
         max_distance: 2,
@@ -190,14 +199,14 @@ pub const HEAL: Ability = Ability {
 };
 
 #[cfg(test)]
-pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, HEAL]);
+pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, RANGED_HEAL]);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn explorer_rules_read_as_before() {
+    fn explorer_rules_list_move_attack_and_heal() {
         let lines: Vec<String> = EXPLORER_ABILITIES
             .abilities()
             .iter()
@@ -212,6 +221,8 @@ mod tests {
                 "  2-3 hexes: hit on 3+, crit on 6",
                 "  4-6 hexes: hit on 5+, crit on 6",
                 "  hit 1 damage, crit 3",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
             ]
         );
     }
@@ -226,11 +237,11 @@ mod tests {
     }
 
     #[test]
-    fn heal_rules_name_cost_reach_and_amount() {
+    fn a_heal_that_reaches_friends_names_its_reach() {
         assert_eq!(
-            HEAL.rules_lines(),
+            RANGED_HEAL.rules_lines(),
             [
-                "Heal: die 4+, up to 2 hexes in sight",
+                "Ranged heal: die 4+, up to 2 hexes in sight",
                 "  restores up to 2 hp"
             ]
         );
