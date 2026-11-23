@@ -197,7 +197,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::EXPLORER_ATTACK;
+    use crate::ability::EXPLORER_ATTACK;
     use crate::map;
     use crate::rng::doubles::Lcg;
 

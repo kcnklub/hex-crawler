@@ -168,7 +168,7 @@ impl AttackOdds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::EXPLORER_ATTACK;
+    use crate::ability::EXPLORER_ATTACK;
     use crate::rng::doubles::Script;
 
     const TABLE: AttackTable = EXPLORER_ATTACK.table;
