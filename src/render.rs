@@ -8,8 +8,9 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::attack;
+use crate::board::Terrain;
 use crate::game::{AttackTarget, Game, Kind, MIN_ATTACK_DIE, Phase, Turn, UnitId, stats};
-use crate::hex::{Hex, Terrain};
+use crate::hex::Hex;
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
