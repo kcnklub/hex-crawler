@@ -21,7 +21,10 @@ const Z_FAR: f32 = 400.0;
 const FILL: f32 = 0.92;
 /// Magnification over the fit distance: 1 fits the whole board from any angle.
 const ZOOM_RANGE: (f32, f32) = (0.6, 8.0);
-const PITCH_RANGE: (f32, f32) = (12.0 * std::f32::consts::PI / 180.0, 85.0 * std::f32::consts::PI / 180.0);
+const PITCH_RANGE: (f32, f32) = (
+    12.0 * std::f32::consts::PI / 180.0,
+    85.0 * std::f32::consts::PI / 180.0,
+);
 const DEFAULT_PITCH: f32 = 55.0 * std::f32::consts::PI / 180.0;
 const DRAG_RAD_PER_PX: f32 = 0.006;
 const KEY_ORBIT_RAD_PER_S: f32 = 1.6;
@@ -76,7 +79,13 @@ pub fn placements(game: &Game) -> Vec<Placement> {
         let sizes: Vec<Size> = stack.iter().map(|u| stats(u.kind).size).collect();
         for (slot, (u, (x, radius))) in stack.iter().zip(row(&sizes)).enumerate() {
             let centre = world_of(hex) + vec3(x, radius, 0.0);
-            out.push(Placement { id: u.id, hex, slot, centre, radius });
+            out.push(Placement {
+                id: u.id,
+                hex,
+                slot,
+                centre,
+                radius,
+            });
         }
     }
     out
@@ -130,7 +139,11 @@ impl Framing {
         let centre = (lo + hi) / 2.0;
         let radius = pts.iter().map(|p| p.distance(centre)).fold(0.0, f32::max) + HEX_R;
         let half_extents = vec2(hi.x - lo.x, hi.z - lo.z) / 2.0;
-        Framing { centre, radius, half_extents }
+        Framing {
+            centre,
+            radius,
+            half_extents,
+        }
     }
 }
 
@@ -199,8 +212,10 @@ impl OrbitCamera {
     pub fn apply(&mut self, input: &CameraInput, dt: f32, f: &Framing, c: Canvas) {
         // Grab semantics: dragging right swings the camera left so the board follows the hand;
         // dragging down raises the camera.
-        let yaw_delta = -input.orbit_drag_px.x * DRAG_RAD_PER_PX - input.key_orbit.x * KEY_ORBIT_RAD_PER_S * dt;
-        let pitch_delta = input.orbit_drag_px.y * DRAG_RAD_PER_PX + input.key_orbit.y * KEY_ORBIT_RAD_PER_S * dt;
+        let yaw_delta =
+            -input.orbit_drag_px.x * DRAG_RAD_PER_PX - input.key_orbit.x * KEY_ORBIT_RAD_PER_S * dt;
+        let pitch_delta =
+            input.orbit_drag_px.y * DRAG_RAD_PER_PX + input.key_orbit.y * KEY_ORBIT_RAD_PER_S * dt;
         self.yaw = (self.yaw + yaw_delta).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch + pitch_delta).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
 
@@ -208,14 +223,15 @@ impl OrbitCamera {
         // floor-point error puts the anchored floor point back under the cursor exactly.
         if input.pan_drag_px != Vec2::ZERO {
             let v = self.view(f, c);
-            if let (Some(grabbed), Some(now)) =
-                (v.floor_point(input.cursor - input.pan_drag_px), v.floor_point(input.cursor))
-            {
+            if let (Some(grabbed), Some(now)) = (
+                v.floor_point(input.cursor - input.pan_drag_px),
+                v.floor_point(input.cursor),
+            ) {
                 self.pan += vec2(grabbed.x - now.x, grabbed.z - now.z);
             }
         }
-        let zoom_factor =
-            WHEEL_ZOOM_PER_NOTCH.powf(input.wheel.clamp(-3.0, 3.0)) * (input.key_zoom * KEY_ZOOM_PER_S * dt).exp();
+        let zoom_factor = WHEEL_ZOOM_PER_NOTCH.powf(input.wheel.clamp(-3.0, 3.0))
+            * (input.key_zoom * KEY_ZOOM_PER_S * dt).exp();
         if zoom_factor != 1.0 {
             let before = self.view(f, c).floor_point(input.cursor);
             self.zoom = (self.zoom * zoom_factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
@@ -230,7 +246,9 @@ impl OrbitCamera {
             let right = vec2(c_, -s);
             let back = vec2(s, c_); // screen-down on the floor: from the target toward the eye
             let dir = input.key_pan.clamp_length_max(1.0);
-            let speed = KEY_PAN_SCREENS_PER_S * 2.0 * (FOVY / 2.0).tan() * Self::fit_distance(f, &c) / self.zoom;
+            let speed =
+                KEY_PAN_SCREENS_PER_S * 2.0 * (FOVY / 2.0).tan() * Self::fit_distance(f, &c)
+                    / self.zoom;
             self.pan += (right * dir.x + back * dir.y) * speed * dt;
         }
         self.pan = self.pan.clamp(-f.half_extents, f.half_extents);
@@ -245,11 +263,17 @@ impl OrbitCamera {
     /// The default angle at the tightest zoom that still shows the whole floor inside the stage.
     /// Used at startup and for the reset key; later resizes keep the zoom ratio.
     pub fn framed(f: &Framing, board: &Board, c: Canvas) -> OrbitCamera {
-        let at = |zoom: f32| OrbitCamera { zoom, ..OrbitCamera::default() };
+        let at = |zoom: f32| OrbitCamera {
+            zoom,
+            ..OrbitCamera::default()
+        };
         let fits = |zoom: f32| {
             let view = at(zoom).view(f, c);
             board.cells().all(|(h, _)| {
-                (0..6).all(|k| view.project(hex_corner(world_of(h), k, HEX_R)).is_some_and(|p| c.stage.contains(p)))
+                (0..6).all(|k| {
+                    view.project(hex_corner(world_of(h), k, HEX_R))
+                        .is_some_and(|p| c.stage.contains(p))
+                })
             })
         };
         let (mut lo, mut hi) = (1.0, ZOOM_RANGE.1); // zoom 1 always fits
@@ -278,7 +302,11 @@ impl OrbitCamera {
         // Slide the picture so the orbit target lands on the stage centre. Pre-multiplying a
         // clip-space translation adds shift * w to x/y, i.e. a constant NDC shift at any depth.
         let sc = c.stage.center();
-        let shift = vec3(sc.x / c.size.x * 2.0 - 1.0, 1.0 - sc.y / c.size.y * 2.0, 0.0);
+        let shift = vec3(
+            sc.x / c.size.x * 2.0 - 1.0,
+            1.0 - sc.y / c.size.y * 2.0,
+            0.0,
+        );
         let view_proj = Mat4::from_translation(shift) * proj * look;
         View {
             eye,
@@ -439,7 +467,11 @@ mod tests {
                 }
             }
         }
-        v.push(OrbitCamera { zoom: 3.0, pan: vec2(-6.0, 2.0), ..OrbitCamera::default() });
+        v.push(OrbitCamera {
+            zoom: 3.0,
+            pan: vec2(-6.0, 2.0),
+            ..OrbitCamera::default()
+        });
         v
     }
 
@@ -476,13 +508,21 @@ mod tests {
     #[test]
     fn wall_span_runs_between_the_two_shared_corners() {
         let h = Hex::new(2, 1);
-        let near = |p: Vec3, of: Hex| (0..6).any(|k| hex_corner(world_of(of), k, HEX_R).distance(p) < 1e-5);
+        let near = |p: Vec3, of: Hex| {
+            (0..6).any(|k| hex_corner(world_of(of), k, HEX_R).distance(p) < 1e-5)
+        };
         for n in h.neighbors() {
             let (from, to) = wall_span(Edge::between(h, n));
             for end in [from, to] {
-                assert!(near(end, h) && near(end, n), "{end:?} is not a corner {h:?} and {n:?} share");
+                assert!(
+                    near(end, h) && near(end, n),
+                    "{end:?} is not a corner {h:?} and {n:?} share"
+                );
             }
-            assert!((from.distance(to) - HEX_R).abs() < 1e-5, "both ends on one corner");
+            assert!(
+                (from.distance(to) - HEX_R).abs() < 1e-5,
+                "both ends on one corner"
+            );
         }
     }
 
@@ -499,8 +539,14 @@ mod tests {
                     let centre = world_of(hx);
                     // A point well inside the tile but off-centre (0.6 of the radius, any corner).
                     for p in [centre, hex_corner(centre, 1, 0.6 * HEX_R)] {
-                        let Some(px) = view.project(p).filter(|px| on_window(*px, &c)) else { continue };
-                        assert_eq!(view.pick(px, &game), Some(Pick::Hex(hx)), "{cam:?} {w}x{h} {hx:?}");
+                        let Some(px) = view.project(p).filter(|px| on_window(*px, &c)) else {
+                            continue;
+                        };
+                        assert_eq!(
+                            view.pick(px, &game),
+                            Some(Pick::Hex(hx)),
+                            "{cam:?} {w}x{h} {hx:?}"
+                        );
                         checked += 1;
                     }
                 }
@@ -514,10 +560,21 @@ mod tests {
         let game = bare_game();
         let f = Framing::of(&game.board);
         let c = canvas(1280.0, 800.0);
-        let cam = OrbitCamera { pitch: PITCH_RANGE.0, zoom: ZOOM_RANGE.1, ..OrbitCamera::default() };
+        let cam = OrbitCamera {
+            pitch: PITCH_RANGE.0,
+            zoom: ZOOM_RANGE.1,
+            ..OrbitCamera::default()
+        };
         let view = cam.view(&f, c);
-        let behind = game.board.cells().filter(|&(h, _)| view.project(world_of(h)).is_none()).count();
-        assert!(behind > 0, "max zoom at low pitch should put the eye inside the board");
+        let behind = game
+            .board
+            .cells()
+            .filter(|&(h, _)| view.project(world_of(h)).is_none())
+            .count();
+        assert!(
+            behind > 0,
+            "max zoom at low pitch should put the eye inside the board"
+        );
         let ray = view.ray_at(c.stage.center());
         assert_eq!(view.project(ray.origin - ray.dir * 3.0), None);
     }
@@ -538,10 +595,23 @@ mod tests {
             let framed = OrbitCamera::framed(&f, &game.board, c);
             let mut close = framed;
             for _ in 0..100 {
-                close.apply(&CameraInput { cursor: c.stage.center(), wheel: 1.0, ..Default::default() }, 0.016, &f, c);
+                close.apply(
+                    &CameraInput {
+                        cursor: c.stage.center(),
+                        wheel: 1.0,
+                        ..Default::default()
+                    },
+                    0.016,
+                    &f,
+                    c,
+                );
             }
             let ratio = tile_px(close) / tile_px(framed);
-            assert!(ratio > 3.5, "{w}x{h}: only {ratio:.2}x (framed zoom {:.2})", framed.zoom);
+            assert!(
+                ratio > 3.5,
+                "{w}x{h}: only {ratio:.2}x (framed zoom {:.2})",
+                framed.zoom
+            );
         }
     }
 
@@ -552,12 +622,20 @@ mod tests {
         let front = Hex::from_offset(2, 3);
         let game = game_with(vec![Unit::new(1, Kind::Explorer, front)]);
         let f = Framing::of(&game.board);
-        let cam = OrbitCamera { pitch: PITCH_RANGE.0 + 0.1, ..OrbitCamera::default() };
+        let cam = OrbitCamera {
+            pitch: PITCH_RANGE.0 + 0.1,
+            ..OrbitCamera::default()
+        };
         let view = cam.view(&f, canvas(1280.0, 800.0));
         let p = placements(&game)[0];
-        let aim = view.project(p.centre + vec3(0.0, 0.7 * p.radius, 0.0)).unwrap();
+        let aim = view
+            .project(p.centre + vec3(0.0, 0.7 * p.radius, 0.0))
+            .unwrap();
         let ground = hex_at(view.floor_point(aim).unwrap());
-        assert_ne!(ground, front, "the bare ground at that pixel is a different hex");
+        assert_ne!(
+            ground, front,
+            "the bare ground at that pixel is a different hex"
+        );
         assert_eq!(game.board.terrain(ground), Some(Terrain::Open));
         assert_eq!(view.pick(aim, &game), Some(Pick::Unit(1)));
     }
@@ -565,10 +643,15 @@ mod tests {
     #[test]
     fn ground_beside_the_spheres_on_an_occupied_tile_picks_the_hex() {
         let h = Hex::from_offset(2, 2);
-        let game = game_with(vec![Unit::new(7, Kind::Drone, h), Unit::new(8, Kind::Drone, h)]);
+        let game = game_with(vec![
+            Unit::new(7, Kind::Drone, h),
+            Unit::new(8, Kind::Drone, h),
+        ]);
         let f = Framing::of(&game.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
-        let corner = view.project(hex_corner(world_of(h), 3, 0.85 * HEX_R)).unwrap();
+        let corner = view
+            .project(hex_corner(world_of(h), 3, 0.85 * HEX_R))
+            .unwrap();
         assert_eq!(view.pick(corner, &game), Some(Pick::Hex(h)));
     }
 
@@ -577,15 +660,26 @@ mod tests {
         let mut rows: Vec<Vec<Size>> = Vec::new();
         let mut layer: Vec<Vec<Size>> = vec![vec![]];
         while !layer.is_empty() {
-            layer = layer.iter().flat_map(|r| Size::ALL.map(|s| [r.clone(), vec![s]].concat())).filter(|r| fits(r.iter().copied())).collect();
+            layer = layer
+                .iter()
+                .flat_map(|r| Size::ALL.map(|s| [r.clone(), vec![s]].concat()))
+                .filter(|r| fits(r.iter().copied()))
+                .collect();
             rows.extend(layer.clone());
         }
-        assert!(rows.contains(&vec![Size::Large]) && rows.contains(&vec![Size::Small; 3]) && rows.contains(&vec![Size::Medium, Size::Small]));
+        assert!(
+            rows.contains(&vec![Size::Large])
+                && rows.contains(&vec![Size::Small; 3])
+                && rows.contains(&vec![Size::Medium, Size::Small])
+        );
         let inscribed = TILE_SPAN / 2.0;
         for sizes in &rows {
             let spheres = row(sizes);
             for (i, &(x, r)) in spheres.iter().enumerate() {
-                assert!(x.abs() + r <= inscribed, "{sizes:?}: sphere {i} leaves the tile");
+                assert!(
+                    x.abs() + r <= inscribed,
+                    "{sizes:?}: sphere {i} leaves the tile"
+                );
                 for &(x2, r2) in &spheres[i + 1..] {
                     assert!((x2 - x).abs() >= r + r2, "{sizes:?}: spheres overlap");
                 }
@@ -596,14 +690,32 @@ mod tests {
     #[test]
     fn each_sphere_on_a_full_tile_is_pickable() {
         let h = Hex::from_offset(2, 2);
-        let game = game_with((5..8).map(|id| Unit::new(id, Kind::Drone, h)).chain([Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1))]).collect());
+        let game = game_with(
+            (5..8)
+                .map(|id| Unit::new(id, Kind::Drone, h))
+                .chain([Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1))])
+                .collect(),
+        );
         let f = Framing::of(&game.board);
-        let on_h: Vec<Placement> = placements(&game).into_iter().filter(|p| p.hex == h).collect();
+        let on_h: Vec<Placement> = placements(&game)
+            .into_iter()
+            .filter(|p| p.hex == h)
+            .collect();
         assert_eq!(on_h.len(), 3);
-        for cam in [OrbitCamera::default(), OrbitCamera { pitch: PITCH_RANGE.1, ..OrbitCamera::default() }] {
+        for cam in [
+            OrbitCamera::default(),
+            OrbitCamera {
+                pitch: PITCH_RANGE.1,
+                ..OrbitCamera::default()
+            },
+        ] {
             let view = cam.view(&f, canvas(1280.0, 800.0));
             for p in &on_h {
-                assert_eq!(view.pick(view.project(p.centre).unwrap(), &game), Some(Pick::Unit(p.id)), "{cam:?}");
+                assert_eq!(
+                    view.pick(view.project(p.centre).unwrap(), &game),
+                    Some(Pick::Unit(p.id)),
+                    "{cam:?}"
+                );
             }
         }
     }
@@ -612,7 +724,10 @@ mod tests {
     fn void_and_below_horizon_clicks_pick_nothing() {
         let game = bare_game();
         let f = Framing::of(&game.board);
-        let cam = OrbitCamera { pitch: PITCH_RANGE.0, ..OrbitCamera::default() };
+        let cam = OrbitCamera {
+            pitch: PITCH_RANGE.0,
+            ..OrbitCamera::default()
+        };
         let view = cam.view(&f, canvas(1280.0, 800.0));
         assert_eq!(view.pick(vec2(5.0, 5.0), &game), None, "sky");
         let far = view.project(world_of(Hex::from_offset(22, 6))).unwrap();
@@ -624,14 +739,27 @@ mod tests {
         let blocked = Hex::from_offset(2, 2);
         let open = Hex::from_offset(3, 2);
         let mut game = bare_game();
-        game.board = Board::new(game.board.cells().map(|(h, c)| {
-            let terrain = if h == blocked { Terrain::Blocked } else { c.terrain };
-            (h, Cell { terrain, ..c })
-        }), []);
+        game.board = Board::new(
+            game.board.cells().map(|(h, c)| {
+                let terrain = if h == blocked {
+                    Terrain::Blocked
+                } else {
+                    c.terrain
+                };
+                (h, Cell { terrain, ..c })
+            }),
+            [],
+        );
         let f = Framing::of(&game.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
-        assert_eq!(view.pick(view.project(world_of(blocked)).unwrap(), &game), None);
-        assert_eq!(view.pick(view.project(world_of(open)).unwrap(), &game), Some(Pick::Hex(open)));
+        assert_eq!(
+            view.pick(view.project(world_of(blocked)).unwrap(), &game),
+            None
+        );
+        assert_eq!(
+            view.pick(view.project(world_of(open)).unwrap(), &game),
+            Some(Pick::Hex(open))
+        );
     }
 
     #[test]
@@ -643,7 +771,11 @@ mod tests {
             for cam in cameras() {
                 let target = f.centre + vec3(cam.pan.x, 0.0, cam.pan.y);
                 let p = cam.view(&f, c).project(target).unwrap();
-                assert!(p.distance(c.stage.center()) < 0.5, "{p:?} vs {:?}", c.stage.center());
+                assert!(
+                    p.distance(c.stage.center()) < 0.5,
+                    "{p:?} vs {:?}",
+                    c.stage.center()
+                );
             }
         }
     }
@@ -655,11 +787,20 @@ mod tests {
         for (w, h) in SCREENS {
             let c = canvas(w, h);
             for cam in cameras() {
-                let view = OrbitCamera { zoom: 1.0, pan: Vec2::ZERO, ..cam }.view(&f, c);
+                let view = OrbitCamera {
+                    zoom: 1.0,
+                    pan: Vec2::ZERO,
+                    ..cam
+                }
+                .view(&f, c);
                 for (hx, _) in game.board.cells() {
                     for k in 0..6 {
                         let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
-                        assert!(c.stage.contains(p), "{cam:?} {w}x{h} {p:?} not in {:?}", c.stage);
+                        assert!(
+                            c.stage.contains(p),
+                            "{cam:?} {w}x{h} {p:?} not in {:?}",
+                            c.stage
+                        );
                     }
                 }
             }
@@ -683,7 +824,12 @@ mod tests {
                     hi = hi.max(p.x);
                 }
             }
-            assert!((hi - lo) > 0.8 * c.stage.w, "{w}x{h}: spans {} of {}", hi - lo, c.stage.w);
+            assert!(
+                (hi - lo) > 0.8 * c.stage.w,
+                "{w}x{h}: spans {} of {}",
+                hi - lo,
+                c.stage.w
+            );
         }
     }
 
@@ -695,19 +841,30 @@ mod tests {
             for (w, h) in SCREENS {
                 let c = canvas(w, h);
                 let cam = OrbitCamera::framed(&f, &board, c);
-                assert!(cam.zoom * 3.5 < ZOOM_RANGE.1, "seed {seed} {w}x{h}: framed at zoom {}", cam.zoom);
+                assert!(
+                    cam.zoom * 3.5 < ZOOM_RANGE.1,
+                    "seed {seed} {w}x{h}: framed at zoom {}",
+                    cam.zoom
+                );
                 let view = cam.view(&f, c);
                 let (mut lo, mut hi) = (vec2(f32::MAX, f32::MAX), vec2(f32::MIN, f32::MIN));
                 for (hx, _) in board.cells() {
                     for k in 0..6 {
                         let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
-                        assert!(c.stage.contains(p), "seed {seed} {w}x{h} {p:?} not in {:?}", c.stage);
+                        assert!(
+                            c.stage.contains(p),
+                            "seed {seed} {w}x{h} {p:?} not in {:?}",
+                            c.stage
+                        );
                         lo = lo.min(p);
                         hi = hi.max(p);
                     }
                 }
                 let span = (hi - lo) / vec2(c.stage.w, c.stage.h);
-                assert!(span.max_element() > 0.8, "seed {seed} {w}x{h}: spans {span:?} of the stage");
+                assert!(
+                    span.max_element() > 0.8,
+                    "seed {seed} {w}x{h}: spans {span:?} of the stage"
+                );
             }
         }
     }
@@ -719,24 +876,69 @@ mod tests {
         let mut cam = OrbitCamera::default();
         let before = cam;
         let apply = |cam: &mut OrbitCamera, input: CameraInput| cam.apply(&input, 0.016, &f, c);
-        apply(&mut cam, CameraInput { cursor: vec2(400.0, 300.0), ..Default::default() });
+        apply(
+            &mut cam,
+            CameraInput {
+                cursor: vec2(400.0, 300.0),
+                ..Default::default()
+            },
+        );
         assert_eq!(cam, before, "no input is a no-op");
 
-        apply(&mut cam, CameraInput { orbit_drag_px: vec2(100.0, 0.0), ..Default::default() });
-        assert!(cam.yaw > std::f32::consts::PI, "drag right wraps to a negative yaw delta");
-        apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, 100.0), ..Default::default() });
+        apply(
+            &mut cam,
+            CameraInput {
+                orbit_drag_px: vec2(100.0, 0.0),
+                ..Default::default()
+            },
+        );
+        assert!(
+            cam.yaw > std::f32::consts::PI,
+            "drag right wraps to a negative yaw delta"
+        );
+        apply(
+            &mut cam,
+            CameraInput {
+                orbit_drag_px: vec2(0.0, 100.0),
+                ..Default::default()
+            },
+        );
         assert!(cam.pitch > before.pitch);
-        apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, 1e6), ..Default::default() });
+        apply(
+            &mut cam,
+            CameraInput {
+                orbit_drag_px: vec2(0.0, 1e6),
+                ..Default::default()
+            },
+        );
         assert_eq!(cam.pitch, PITCH_RANGE.1);
-        apply(&mut cam, CameraInput { orbit_drag_px: vec2(0.0, -1e6), ..Default::default() });
+        apply(
+            &mut cam,
+            CameraInput {
+                orbit_drag_px: vec2(0.0, -1e6),
+                ..Default::default()
+            },
+        );
         assert_eq!(cam.pitch, PITCH_RANGE.0);
 
         for _ in 0..100 {
-            apply(&mut cam, CameraInput { wheel: 1.0, ..Default::default() });
+            apply(
+                &mut cam,
+                CameraInput {
+                    wheel: 1.0,
+                    ..Default::default()
+                },
+            );
         }
         assert_eq!(cam.zoom, ZOOM_RANGE.1);
         for _ in 0..100 {
-            apply(&mut cam, CameraInput { wheel: -1.0, ..Default::default() });
+            apply(
+                &mut cam,
+                CameraInput {
+                    wheel: -1.0,
+                    ..Default::default()
+                },
+            );
         }
         assert_eq!(cam.zoom, ZOOM_RANGE.0);
     }
@@ -759,21 +961,57 @@ mod tests {
                 };
                 cam.apply(&wild, 10.0, &f, c);
                 assert!((ZOOM_RANGE.0..=ZOOM_RANGE.1).contains(&cam.zoom), "{cam:?}");
-                assert!((PITCH_RANGE.0..=PITCH_RANGE.1).contains(&cam.pitch), "{cam:?}");
-                assert!(cam.pan.abs().cmple(f.half_extents).all(), "{cam:?} vs {:?}", f.half_extents);
+                assert!(
+                    (PITCH_RANGE.0..=PITCH_RANGE.1).contains(&cam.pitch),
+                    "{cam:?}"
+                );
+                assert!(
+                    cam.pan.abs().cmple(f.half_extents).all(),
+                    "{cam:?} vs {:?}",
+                    f.half_extents
+                );
             }
         }
         let c = canvas(1280.0, 800.0);
         for drag in [vec2(150.0, 0.0), vec2(-150.0, 90.0), vec2(0.0, -120.0)] {
-            let mut cam = OrbitCamera { zoom: 3.0, ..OrbitCamera::default() };
+            let mut cam = OrbitCamera {
+                zoom: 3.0,
+                ..OrbitCamera::default()
+            };
             for _ in 0..200 {
                 let cursor = c.stage.center();
-                cam.apply(&CameraInput { cursor, pan_drag_px: drag, ..Default::default() }, 0.016, &f, c);
+                cam.apply(
+                    &CameraInput {
+                        cursor,
+                        pan_drag_px: drag,
+                        ..Default::default()
+                    },
+                    0.016,
+                    &f,
+                    c,
+                );
                 let edge = c.stage.point() + vec2(5.0, 5.0);
-                cam.apply(&CameraInput { cursor: edge, wheel: 1.0, ..Default::default() }, 0.016, &f, c);
+                cam.apply(
+                    &CameraInput {
+                        cursor: edge,
+                        wheel: 1.0,
+                        ..Default::default()
+                    },
+                    0.016,
+                    &f,
+                    c,
+                );
             }
-            assert!(cam.pan.abs().cmple(f.half_extents + 1e-4).all(), "{drag:?}: {:?} vs {:?}", cam.pan, f.half_extents);
-            assert!(cam.pan.abs().max_element() > 0.99 * f.half_extents.min_element(), "the drag reached a bound");
+            assert!(
+                cam.pan.abs().cmple(f.half_extents + 1e-4).all(),
+                "{drag:?}: {:?} vs {:?}",
+                cam.pan,
+                f.half_extents
+            );
+            assert!(
+                cam.pan.abs().max_element() > 0.99 * f.half_extents.min_element(),
+                "the drag reached a bound"
+            );
         }
     }
 
@@ -783,15 +1021,39 @@ mod tests {
         for (w, h) in SCREENS {
             let c = canvas(w, h);
             let s = c.stage;
-            for start in [OrbitCamera::default(), OrbitCamera { yaw: 2.1, pitch: 0.45, zoom: 2.0, ..OrbitCamera::default() }] {
-                for cursor in [s.center(), s.center() + vec2(-0.2 * s.w, 0.1 * s.h), s.center() + vec2(0.15 * s.w, -0.15 * s.h)] {
+            for start in [
+                OrbitCamera::default(),
+                OrbitCamera {
+                    yaw: 2.1,
+                    pitch: 0.45,
+                    zoom: 2.0,
+                    ..OrbitCamera::default()
+                },
+            ] {
+                for cursor in [
+                    s.center(),
+                    s.center() + vec2(-0.2 * s.w, 0.1 * s.h),
+                    s.center() + vec2(0.15 * s.w, -0.15 * s.h),
+                ] {
                     for wheel in [1.0, -1.0, 3.0] {
                         let mut cam = start;
                         let before = cam.view(&f, c).floor_point(cursor).unwrap();
-                        cam.apply(&CameraInput { cursor, wheel, ..Default::default() }, 0.016, &f, c);
+                        cam.apply(
+                            &CameraInput {
+                                cursor,
+                                wheel,
+                                ..Default::default()
+                            },
+                            0.016,
+                            &f,
+                            c,
+                        );
                         assert_ne!(cam.zoom, start.zoom);
                         let after = cam.view(&f, c).floor_point(cursor).unwrap();
-                        assert!(before.distance(after) < 1e-3, "{w}x{h} {cursor:?} {before} -> {after}");
+                        assert!(
+                            before.distance(after) < 1e-3,
+                            "{w}x{h} {cursor:?} {before} -> {after}"
+                        );
                     }
                 }
             }
@@ -802,12 +1064,29 @@ mod tests {
     fn middle_drag_keeps_the_grabbed_floor_point_under_the_cursor() {
         let f = Framing::of(&Board::dungeon());
         let c = canvas(1280.0, 800.0);
-        for start in [OrbitCamera::default(), OrbitCamera { yaw: 4.0, pitch: 0.5, zoom: 2.5, ..OrbitCamera::default() }] {
+        for start in [
+            OrbitCamera::default(),
+            OrbitCamera {
+                yaw: 4.0,
+                pitch: 0.5,
+                zoom: 2.5,
+                ..OrbitCamera::default()
+            },
+        ] {
             let mut cam = start;
             let grab = c.stage.center() + vec2(-40.0, 30.0);
             let to = grab + vec2(70.0, -25.0);
             let grabbed = cam.view(&f, c).floor_point(grab).unwrap();
-            cam.apply(&CameraInput { cursor: to, pan_drag_px: to - grab, ..Default::default() }, 0.016, &f, c);
+            cam.apply(
+                &CameraInput {
+                    cursor: to,
+                    pan_drag_px: to - grab,
+                    ..Default::default()
+                },
+                0.016,
+                &f,
+                c,
+            );
             let under = cam.view(&f, c).floor_point(to).unwrap();
             assert!(grabbed.distance(under) < 1e-3, "{grabbed} vs {under}");
         }
@@ -820,7 +1099,15 @@ mod tests {
         let front = world_of(Hex::from_offset(7, 11)); // a near-edge hex
         let mut cam = OrbitCamera::default();
         let x0 = cam.view(&f, c).project(front).unwrap().x;
-        cam.apply(&CameraInput { orbit_drag_px: vec2(60.0, 0.0), ..Default::default() }, 0.016, &f, c);
+        cam.apply(
+            &CameraInput {
+                orbit_drag_px: vec2(60.0, 0.0),
+                ..Default::default()
+            },
+            0.016,
+            &f,
+            c,
+        );
         let x1 = cam.view(&f, c).project(front).unwrap().x;
         assert!(x1 > x0, "{x0} -> {x1}");
     }
@@ -829,7 +1116,16 @@ mod tests {
     fn old_target_after(cam: OrbitCamera, key_pan: Vec2, dt: f32, f: &Framing, c: Canvas) -> Vec2 {
         let target = f.centre + vec3(cam.pan.x, 0.0, cam.pan.y);
         let mut moved = cam;
-        moved.apply(&CameraInput { cursor: c.stage.center(), key_pan, ..Default::default() }, dt, f, c);
+        moved.apply(
+            &CameraInput {
+                cursor: c.stage.center(),
+                key_pan,
+                ..Default::default()
+            },
+            dt,
+            f,
+            c,
+        );
         moved.view(f, c).project(target).unwrap() - c.stage.center()
     }
 
@@ -839,13 +1135,27 @@ mod tests {
         let c = canvas(1280.0, 800.0);
         for yaw in 0..16 {
             for pitch in [PITCH_RANGE.0, DEFAULT_PITCH, PITCH_RANGE.1] {
-                let cam = OrbitCamera::posed(yaw as f32 * std::f32::consts::TAU / 16.0 + 0.05, pitch, 2.0);
+                let cam = OrbitCamera::posed(
+                    yaw as f32 * std::f32::consts::TAU / 16.0 + 0.05,
+                    pitch,
+                    2.0,
+                );
                 // The view moving toward screen-up carries the old centre down the screen, etc.
-                for (key, board_goes) in [(vec2(0.0, -1.0), vec2(0.0, 1.0)), (vec2(0.0, 1.0), vec2(0.0, -1.0)),
-                                          (vec2(1.0, 0.0), vec2(-1.0, 0.0)), (vec2(-1.0, 0.0), vec2(1.0, 0.0))] {
+                for (key, board_goes) in [
+                    (vec2(0.0, -1.0), vec2(0.0, 1.0)),
+                    (vec2(0.0, 1.0), vec2(0.0, -1.0)),
+                    (vec2(1.0, 0.0), vec2(-1.0, 0.0)),
+                    (vec2(-1.0, 0.0), vec2(1.0, 0.0)),
+                ] {
                     let d = old_target_after(cam, key, 0.05, &f, c);
-                    assert!(d.length() > 5.0, "yaw {yaw} pitch {pitch} key {key}: barely moved {d}");
-                    assert!(d.normalize().dot(board_goes) > 0.999, "yaw {yaw} pitch {pitch} key {key}: {d}");
+                    assert!(
+                        d.length() > 5.0,
+                        "yaw {yaw} pitch {pitch} key {key}: barely moved {d}"
+                    );
+                    assert!(
+                        d.normalize().dot(board_goes) > 0.999,
+                        "yaw {yaw} pitch {pitch} key {key}: {d}"
+                    );
                 }
             }
         }
@@ -861,7 +1171,10 @@ mod tests {
                     let cam = OrbitCamera::posed(1.3, pitch, zoom);
                     let px = old_target_after(cam, vec2(1.0, 0.0), 0.02, &f, c).length();
                     let want = KEY_PAN_SCREENS_PER_S * h * 0.02;
-                    assert!((px - want).abs() < 0.02 * want, "{w}x{h} zoom {zoom}: {px} px, want {want}");
+                    assert!(
+                        (px - want).abs() < 0.02 * want,
+                        "{w}x{h} zoom {zoom}: {px} px, want {want}"
+                    );
                 }
             }
         }
@@ -874,12 +1187,23 @@ mod tests {
         let cam = OrbitCamera::posed(0.7, PITCH_RANGE.1, 2.0);
         let one = cam_pan_after(cam, vec2(1.0, 0.0), &f, c);
         let both = cam_pan_after(cam, vec2(1.0, -1.0), &f, c);
-        assert!((one.length() - both.length()).abs() < 1e-4, "{one} vs {both}");
+        assert!(
+            (one.length() - both.length()).abs() < 1e-4,
+            "{one} vs {both}"
+        );
     }
 
     fn cam_pan_after(cam: OrbitCamera, key_pan: Vec2, f: &Framing, c: Canvas) -> Vec2 {
         let mut moved = cam;
-        moved.apply(&CameraInput { key_pan, ..Default::default() }, 0.05, f, c);
+        moved.apply(
+            &CameraInput {
+                key_pan,
+                ..Default::default()
+            },
+            0.05,
+            f,
+            c,
+        );
         moved.pan - cam.pan
     }
 
@@ -887,16 +1211,45 @@ mod tests {
     fn a_held_pan_key_adds_its_slide_on_top_of_a_middle_drag_and_wheel_zoom() {
         let f = Framing::of(&Board::dungeon());
         let c = canvas(1280.0, 800.0);
-        let start = OrbitCamera { yaw: 4.0, pitch: 0.5, zoom: 2.5, ..OrbitCamera::default() };
+        let start = OrbitCamera {
+            yaw: 4.0,
+            pitch: 0.5,
+            zoom: 2.5,
+            ..OrbitCamera::default()
+        };
         let grab = c.stage.center() + vec2(-40.0, 30.0);
         let to = grab + vec2(70.0, -25.0);
-        let mouse = CameraInput { cursor: to, pan_drag_px: to - grab, wheel: 1.0, ..Default::default() };
+        let mouse = CameraInput {
+            cursor: to,
+            pan_drag_px: to - grab,
+            wheel: 1.0,
+            ..Default::default()
+        };
         let (mut both, mut then_key) = (start, start);
-        both.apply(&CameraInput { key_pan: vec2(1.0, -1.0), ..mouse }, 0.016, &f, c);
+        both.apply(
+            &CameraInput {
+                key_pan: vec2(1.0, -1.0),
+                ..mouse
+            },
+            0.016,
+            &f,
+            c,
+        );
         then_key.apply(&mouse, 0.016, &f, c);
-        then_key.apply(&CameraInput { key_pan: vec2(1.0, -1.0), ..Default::default() }, 0.016, &f, c);
+        then_key.apply(
+            &CameraInput {
+                key_pan: vec2(1.0, -1.0),
+                ..Default::default()
+            },
+            0.016,
+            &f,
+            c,
+        );
         assert_eq!(both.zoom, then_key.zoom);
-        assert!(both.pan.distance(then_key.pan) < 1e-4, "{both:?} vs {then_key:?}");
+        assert!(
+            both.pan.distance(then_key.pan) < 1e-4,
+            "{both:?} vs {then_key:?}"
+        );
     }
 
     #[test]
@@ -905,13 +1258,37 @@ mod tests {
         let c = canvas(1280.0, 800.0);
         let mut cam = OrbitCamera::posed(std::f32::consts::FRAC_PI_4 * 3.0, DEFAULT_PITCH, 2.0);
         for _ in 0..600 {
-            cam.apply(&CameraInput { key_pan: vec2(0.0, -1.0), ..Default::default() }, 0.016, &f, c);
+            cam.apply(
+                &CameraInput {
+                    key_pan: vec2(0.0, -1.0),
+                    ..Default::default()
+                },
+                0.016,
+                &f,
+                c,
+            );
         }
-        assert!((cam.pan.abs() - f.half_extents).abs().max_element() < 1e-4, "{:?} vs {:?}", cam.pan, f.half_extents);
+        assert!(
+            (cam.pan.abs() - f.half_extents).abs().max_element() < 1e-4,
+            "{:?} vs {:?}",
+            cam.pan,
+            f.half_extents
+        );
 
-        let mut cam = OrbitCamera { pan: vec2(-f.half_extents.x, 0.0), ..OrbitCamera::posed(0.5, DEFAULT_PITCH, 2.0) };
+        let mut cam = OrbitCamera {
+            pan: vec2(-f.half_extents.x, 0.0),
+            ..OrbitCamera::posed(0.5, DEFAULT_PITCH, 2.0)
+        };
         let before = cam.pan;
-        cam.apply(&CameraInput { key_pan: vec2(0.0, -1.0), ..Default::default() }, 0.1, &f, c);
+        cam.apply(
+            &CameraInput {
+                key_pan: vec2(0.0, -1.0),
+                ..Default::default()
+            },
+            0.1,
+            &f,
+            c,
+        );
         assert_eq!(cam.pan.x, before.x, "pinned on the bound axis");
         assert_ne!(cam.pan.y, before.y, "W still moves the free axis");
     }
