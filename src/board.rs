@@ -119,25 +119,25 @@ impl Board {
         self.terrain(hex) == Some(Terrain::Open) && traffic.footing(hex) == Footing::Free
     }
 
-    pub fn reachable(&self, from: Hex, max_steps: u32, traffic: &Traffic) -> HashSet<Hex> {
-        self.walk_distances(&[from], max_steps, traffic)
+    pub fn reachable(&self, from: Hex, max_distance: u32, traffic: &Traffic) -> HashSet<Hex> {
+        self.walk_distances(&[from], max_distance, traffic)
             .into_keys()
             .filter(|&h| h != from && self.stoppable(h, traffic))
             .collect()
     }
 
-    /// Walking distance from the nearest of `from` to every hex reachable within `max_steps`.
+    /// Walking distance from the nearest of `from` to every hex reachable within `max_distance`.
     pub(crate) fn walk_distances(
         &self,
         from: &[Hex],
-        max_steps: u32,
+        max_distance: u32,
         traffic: &Traffic,
     ) -> HashMap<Hex, u32> {
         let mut dist: HashMap<Hex, u32> = from.iter().map(|&h| (h, 0)).collect();
         let mut queue: VecDeque<Hex> = from.iter().copied().collect();
         while let Some(cur) = queue.pop_front() {
             let d = dist[&cur];
-            if d == max_steps {
+            if d == max_distance {
                 continue;
             }
             for n in cur.neighbors() {
@@ -160,13 +160,13 @@ impl Board {
             .any(|mut line| line.all(|h| self.terrain(h) == Some(Terrain::Open)))
     }
 
-    /// The hex within `max_steps` of `from` that is closest by walking distance to any of
+    /// The hex within `max_distance` of `from` that is closest by walking distance to any of
     /// `targets`. Returns `from` when no reachable hex gets any closer.
     pub fn step_toward(
         &self,
         from: Hex,
         targets: &[Hex],
-        max_steps: u32,
+        max_distance: u32,
         traffic: &Traffic,
     ) -> Hex {
         let to_target = self.walk_distances(targets, u32::MAX, traffic);
@@ -182,7 +182,7 @@ impl Board {
         };
         let mut best = from;
         let mut candidates: Vec<Hex> = self
-            .reachable(from, max_steps, traffic)
+            .reachable(from, max_distance, traffic)
             .into_iter()
             .collect();
         candidates.sort();
