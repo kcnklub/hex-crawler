@@ -2,6 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::{Add, Sub};
 
+use crate::rng::Rng;
+
 const SQRT3: f32 = 1.732_050_8;
 
 /// Axial coordinates on a pointy-top hex grid.
@@ -65,6 +67,20 @@ impl Sub for Hex {
     fn sub(self, o: Hex) -> Hex {
         Hex::new(self.q - o.q, self.r - o.r)
     }
+}
+
+#[cfg(test)]
+pub fn connected(hexes: &BTreeSet<Hex>) -> bool {
+    let Some(&start) = hexes.first() else { return true };
+    let (mut seen, mut stack) = (BTreeSet::from([start]), vec![start]);
+    while let Some(h) = stack.pop() {
+        for n in h.neighbors() {
+            if hexes.contains(&n) && seen.insert(n) {
+                stack.push(n);
+            }
+        }
+    }
+    seen.len() == hexes.len()
 }
 
 fn cube_round(fq: f32, fr: f32) -> Hex {
@@ -141,8 +157,16 @@ impl Traffic {
 #[derive(Debug)]
 pub struct Deployment {
     pub explorers: Vec<Hex>,
-    pub drones: Vec<Hex>,
+    pub groups: Vec<Vec<Hex>>,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct SpawnGap {
+    pub min_center_distance: u32,
+    pub min_enemy_distance: u32,
+}
+
+const MAX_CENTER_SLACK: u32 = 3;
 
 impl Board {
     /// Later cell entries for the same hex win. Panics unless every cover edge separates two
@@ -177,32 +201,52 @@ impl Board {
         self.cover.contains(&Edge::between(a, b))
     }
 
-    /// Panics if the open area holding the first open hex has fewer than `explorers + drones`
-    /// hexes.
-    pub fn deployment(&self, explorers: usize, drones: usize) -> Deployment {
-        let none = Traffic::default();
-        let open: Vec<Hex> = self.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
-        let farthest = |dist: &HashMap<Hex, u32>| {
-            let best = open.iter().filter(|h| dist.contains_key(h)).max_by_key(|&&h| (dist[&h], Reverse(h)));
-            *best.expect("a board with open floor")
-        };
-        let end = farthest(&self.walk_distances(&[open[0]], u32::MAX, &none));
-        let from_end = self.walk_distances(&[end], u32::MAX, &none);
-        let mut nearest: Vec<Hex> = open.iter().copied().filter(|h| from_end.contains_key(h)).collect();
-        nearest.sort_by_key(|h| (from_end[h], *h));
-        assert!(nearest.len() >= explorers + drones, "{} open hexes cannot fit {explorers} + {drones} units", nearest.len());
-        nearest.truncate(explorers);
+    pub fn deployment(&self, explorers: usize, groups: &[usize], gap: SpawnGap, rng: &mut impl Rng) -> Deployment {
+        let explorers = self.place_explorers(explorers);
+        let groups = self.place_groups(&explorers, groups, gap, rng);
+        Deployment { explorers, groups }
+    }
 
-        let mut dist = self.walk_distances(&nearest, u32::MAX, &none);
-        let mut placed = Vec::new();
-        for _ in 0..drones {
-            let d = farthest(&dist);
-            for (h, n) in self.walk_distances(&[d], u32::MAX, &none) {
-                dist.entry(h).and_modify(|old| *old = (*old).min(n));
+    fn place_explorers(&self, count: usize) -> Vec<Hex> {
+        let from_far_end = self.walk_distances(&[self.find_far_end()], u32::MAX, &Traffic::default());
+        take_nearest(&from_far_end, count)
+            .unwrap_or_else(|| panic!("{} open hexes cannot fit {count} explorers", from_far_end.len()))
+    }
+
+    fn find_far_end(&self) -> Hex {
+        let first_open = self.cells().find(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).expect("a board with open floor");
+        let from_first_open = self.walk_distances(&[first_open], u32::MAX, &Traffic::default());
+        let (&far_end, _) = from_first_open.iter().max_by_key(|&(&h, &d)| (d, Reverse(h))).unwrap();
+        far_end
+    }
+
+    fn place_groups(&self, explorers: &[Hex], sizes: &[usize], gap: SpawnGap, rng: &mut impl Rng) -> Vec<Vec<Hex>> {
+        let no_traffic = Traffic::default();
+        let distance_to_explorers = self.walk_distances(explorers, u32::MAX, &no_traffic);
+        let mut distance_to_units = distance_to_explorers.clone();
+        let mut off_limits: HashSet<Hex> =
+            distance_to_explorers.iter().filter(|&(_, &d)| d < gap.min_enemy_distance).map(|(&h, _)| h).collect();
+        let mut groups = Vec::new();
+        for &size in sizes {
+            let possible_centers: Vec<Hex> = distance_to_units
+                .keys()
+                .copied()
+                .filter(|h| !off_limits.contains(h) && distance_to_explorers[h] >= gap.min_center_distance)
+                .collect();
+            let Some(center) = pick_center(&possible_centers, &distance_to_units, rng) else { break };
+            let Some(group) = self.grow_group(center, size, &off_limits) else { break };
+            for (h, d) in self.walk_distances(&group, u32::MAX, &no_traffic) {
+                distance_to_units.entry(h).and_modify(|old| *old = (*old).min(d));
             }
-            placed.push(d);
+            off_limits.extend(&group);
+            groups.push(group);
         }
-        Deployment { explorers: nearest, drones: placed }
+        groups
+    }
+
+    fn grow_group(&self, center: Hex, size: usize, off_limits: &HashSet<Hex>) -> Option<Vec<Hex>> {
+        let walls: Traffic = off_limits.iter().map(|&h| (h, Footing::Wall)).collect();
+        take_nearest(&self.walk_distances(&[center], u32::MAX, &walls), size)
     }
 
     #[cfg(test)]
@@ -258,20 +302,20 @@ impl Board {
         dist
     }
 
-    /// The hex within `max_steps` of `from` that is closest to `target` by walking distance.
-    /// Returns `from` when no reachable hex gets any closer.
+    /// The hex within `max_steps` of `from` that is closest by walking distance to any of
+    /// `targets`. Returns `from` when no reachable hex gets any closer.
     pub fn step_toward(
         &self,
         from: Hex,
-        target: Hex,
+        targets: &[Hex],
         max_steps: u32,
         traffic: &Traffic,
     ) -> Hex {
-        let to_target = self.walk_distances(&[target], u32::MAX, traffic);
+        let to_target = self.walk_distances(targets, u32::MAX, traffic);
         let score = |h: Hex| {
             (
                 to_target.get(&h).copied().unwrap_or(u32::MAX),
-                h.distance(target),
+                targets.iter().map(|&t| h.distance(t)).min().unwrap_or(u32::MAX),
             )
         };
         let mut best = from;
@@ -287,6 +331,25 @@ impl Board {
         }
         best
     }
+}
+
+fn pick_center(possible_centers: &[Hex], distance_to_units: &HashMap<Hex, u32>, rng: &mut impl Rng) -> Option<Hex> {
+    let farthest = possible_centers.iter().map(|h| distance_to_units[h]).max()?;
+    let slack = MAX_CENTER_SLACK.min(farthest / 5);
+    let mut farthest_centers: Vec<Hex> =
+        possible_centers.iter().copied().filter(|h| distance_to_units[h] + slack >= farthest).collect();
+    farthest_centers.sort();
+    rng.choose(&farthest_centers).copied()
+}
+
+fn take_nearest(distances: &HashMap<Hex, u32>, count: usize) -> Option<Vec<Hex>> {
+    if distances.len() < count {
+        return None;
+    }
+    let mut hexes: Vec<Hex> = distances.keys().copied().collect();
+    hexes.sort_by_key(|h| (distances[h], *h));
+    hexes.truncate(count);
+    Some(hexes)
 }
 
 #[cfg(test)]
@@ -382,11 +445,11 @@ mod tests {
         let target = Hex::new(5, 0);
         let blocked = Traffic::from_iter([(target, Footing::Wall)]);
         assert_eq!(
-            board.step_toward(Hex::new(0, 0), target, 2, &blocked),
+            board.step_toward(Hex::new(0, 0), &[target], 2, &blocked),
             Hex::new(2, 0)
         );
         assert_eq!(
-            board.step_toward(Hex::new(3, 0), target, 2, &blocked),
+            board.step_toward(Hex::new(3, 0), &[target], 2, &blocked),
             Hex::new(4, 0)
         );
     }
@@ -428,7 +491,7 @@ mod tests {
         let board = Board::new(line_cells(6), [Edge::between(h(1, 0), h(2, 0)), Edge::between(h(3, 0), h(4, 0))]);
         let none = Traffic::default();
         assert_eq!(board.reachable(h(0, 0), 5, &none), line_board(6).reachable(h(0, 0), 5, &none));
-        assert_eq!(board.step_toward(h(0, 0), h(5, 0), 5, &none), h(5, 0));
+        assert_eq!(board.step_toward(h(0, 0), &[h(5, 0)], 5, &none), h(5, 0));
         assert!(board.cover_between(h(2, 0), h(1, 0)));
         assert!(!board.cover_between(h(2, 0), h(3, 0)));
     }

@@ -260,8 +260,8 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::game::{Kind, stats};
-    use crate::hex::Traffic;
+    use crate::game::spawn_gap;
+    use crate::hex::{Deployment, SpawnGap, Traffic, connected};
     use crate::rng::doubles::{Lcg, Script, Zero};
     use crate::view::wall_span;
 
@@ -273,19 +273,6 @@ mod tests {
         out.push(generate(&mut Script(vec![])));
         out
     });
-
-    fn connected(hexes: &BTreeSet<Hex>) -> bool {
-        let Some(&start) = hexes.first() else { return true };
-        let (mut seen, mut stack) = (BTreeSet::from([start]), vec![start]);
-        while let Some(h) = stack.pop() {
-            for n in h.neighbors() {
-                if hexes.contains(&n) && seen.insert(n) {
-                    stack.push(n);
-                }
-            }
-        }
-        seen.len() == hexes.len()
-    }
 
     fn open_hexes<'a>(cells: impl IntoIterator<Item = &'a (Hex, Terrain)>) -> BTreeSet<Hex> {
         cells.into_iter().filter(|(_, t)| *t == Terrain::Open).map(|&(h, _)| h).collect()
@@ -474,24 +461,67 @@ mod tests {
         assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
     }
 
+    fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
+        BOARDS.iter().zip(0..).map(move |(b, s)| (b, b.deployment(4, groups, spawn_gap(), &mut Lcg(s))))
+    }
+
+    fn assert_spawns_open_reachable_and_distinct(board: &Board, d: &Deployment) {
+        let spawns: Vec<Hex> = d.explorers.iter().chain(d.groups.iter().flatten()).copied().collect();
+        assert_eq!(spawns.iter().collect::<HashSet<_>>().len(), spawns.len(), "{d:?}");
+        assert!(spawns.iter().all(|&h| board.terrain(h) == Some(Terrain::Open)), "{d:?}");
+        let everywhere = board.reachable(d.explorers[0], u32::MAX, &Traffic::default());
+        assert!(spawns[1..].iter().all(|h| everywhere.contains(h)), "{d:?}");
+        for g in &d.groups {
+            assert!(connected(&g.iter().copied().collect()), "group {g:?} is split");
+        }
+    }
+
+    fn assert_groups_keep_spawn_gap(board: &Board, d: &Deployment) {
+        let none = Traffic::default();
+        let SpawnGap { min_center_distance, min_enemy_distance } = spawn_gap();
+        for &e in &d.explorers {
+            let too_close_for_enemies = board.reachable(e, min_enemy_distance - 1, &none);
+            assert!(d.groups.iter().flatten().all(|z| !too_close_for_enemies.contains(z)), "a drone can zap {e:?} on its first activation");
+            let too_close_for_centers = board.reachable(e, min_center_distance - 1, &none);
+            assert!(d.groups.iter().all(|g| !too_close_for_centers.contains(&g[0])), "a group reaches {e:?} in one exchange");
+        }
+    }
+
     #[test]
     fn generated_maps_deploy_both_sides_apart_on_open_floor() {
-        let none = Traffic::default();
-        let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
-        let zap_reach = drone_move + 1;
-        let one_exchange = explorer_move + drone_move + 1;
-        for board in BOARDS.iter() {
-            let d = board.deployment(4, 4);
-            let spawns: Vec<Hex> = d.explorers.iter().chain(&d.drones).copied().collect();
-            assert_eq!(spawns.iter().collect::<HashSet<_>>().len(), 8, "{d:?}");
-            assert!(spawns.iter().all(|&h| board.terrain(h) == Some(Terrain::Open)), "{d:?}");
-            let everywhere = board.reachable(d.explorers[0], u32::MAX, &none);
-            assert!(spawns[1..].iter().all(|h| everywhere.contains(h)), "{d:?}");
-            for &e in &d.explorers {
-                let near = board.reachable(e, zap_reach, &none);
-                assert!(d.drones.iter().all(|z| !near.contains(z)), "a drone can zap {e:?} on its first activation");
-                assert!(!board.reachable(e, one_exchange, &none).contains(&d.drones[0]), "first drone reaches {e:?} in one exchange");
-            }
+        let mut full = 0;
+        for (board, d) in deployments(&[4; 4]) {
+            assert_eq!(d.explorers.len(), 4);
+            assert!((2..=4).contains(&d.groups.len()), "{} groups", d.groups.len());
+            assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
+            assert_spawns_open_reachable_and_distinct(board, &d);
+            assert_groups_keep_spawn_gap(board, &d);
+            full += usize::from(d.groups.len() == 4);
         }
+        assert!(full >= BOARDS.len() * 95 / 100, "only {full} of {} boards fit 4 groups", BOARDS.len());
+    }
+
+    #[test]
+    fn deployment_places_several_groups_disjoint_and_contiguous() {
+        for (board, d) in deployments(&[3, 2]) {
+            assert_eq!(d.groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![3, 2]);
+            assert_spawns_open_reachable_and_distinct(board, &d);
+        }
+    }
+
+    #[test]
+    fn deployment_stops_when_no_safe_room() {
+        for (board, d) in deployments(&[4; 20]) {
+            assert!((1..20).contains(&d.groups.len()), "{} groups", d.groups.len());
+            assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
+            assert_spawns_open_reachable_and_distinct(board, &d);
+            assert_groups_keep_spawn_gap(board, &d);
+        }
+    }
+
+    #[test]
+    fn group_center_varies_with_rng_on_some_board() {
+        let varies = |b: &Board| (0..8).map(|s| b.deployment(4, &[4], spawn_gap(), &mut Lcg(s)).groups[0][0]).collect::<HashSet<_>>().len() > 1;
+        assert!(BOARDS.iter().any(varies));
     }
 }
