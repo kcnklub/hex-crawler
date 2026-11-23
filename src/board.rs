@@ -126,7 +126,6 @@ impl Board {
             .collect()
     }
 
-    /// Walking distance from the nearest of `from` to every hex reachable within `max_distance`.
     pub(crate) fn walk_distances(
         &self,
         from: &[Hex],
@@ -155,7 +154,7 @@ impl Board {
     /// not checked, so neighbours always see each other. Where the line runs exactly along a
     /// border, one open side is enough, so sight is the same in both directions.
     pub fn has_line_of_sight(&self, from: Hex, to: Hex) -> bool {
-        from.hexes_between(to)
+        from.hexes_between_on_each_side(to)
             .into_iter()
             .any(|mut line| line.all(|h| self.terrain(h) == Some(Terrain::Open)))
     }

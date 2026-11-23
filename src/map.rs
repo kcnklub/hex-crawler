@@ -293,7 +293,6 @@ mod tests {
 
     use super::*;
     use crate::hex::connected;
-    use crate::rng::doubles::Lcg;
     use crate::view::wall_span;
 
     fn open_hexes<'a>(cells: impl IntoIterator<Item = &'a (Hex, Terrain)>) -> BTreeSet<Hex> {

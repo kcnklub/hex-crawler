@@ -52,9 +52,7 @@ impl Hex {
         (0..turns % 6).fold(self, |h, _| Hex::new(-h.r, h.q + h.r))
     }
 
-    /// The hexes a straight line between the two centres passes through, ends excluded, traced
-    /// once nudged to each side of any border it runs along.
-    pub fn hexes_between(self, to: Hex) -> [impl Iterator<Item = Hex>; 2] {
+    pub fn hexes_between_on_each_side(self, to: Hex) -> [impl Iterator<Item = Hex>; 2] {
         NUDGE_TO_EACH_SIDE.map(|nudge| line(self, to, nudge))
     }
 }
