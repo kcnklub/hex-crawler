@@ -94,7 +94,7 @@ impl Command {
             Command::SelectDie(i) => game.select_die(i),
             Command::EndActivation => game.end_activation(rng),
             Command::Move(h) => drop(game.try_move(h)),
-            Command::Attack(id) => drop(game.try_attack(id)),
+            Command::Attack(id) => drop(game.try_attack(id, rng)),
         }
     }
 }

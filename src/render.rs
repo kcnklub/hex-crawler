@@ -7,7 +7,8 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::game::{Game, Kind, Phase, Turn, UnitId, stats};
+use crate::attack;
+use crate::game::{AttackTarget, Game, Kind, MIN_ATTACK_DIE, Phase, Turn, UnitId, stats};
 use crate::hex::{Hex, Terrain};
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
@@ -148,7 +149,7 @@ pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
     moves: &HashSet<Hex>,
-    attacks: &[UnitId],
+    attacks: &[AttackTarget],
     hover: Option<Pick>,
 ) {
     let hex = DrawCylinderParams { sides: 6, ..Default::default() };
@@ -181,7 +182,7 @@ pub fn draw_world(
     for p in &placed {
         let (g, r) = (p.base(), p.radius);
         flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
-        if attacks.contains(&p.id) {
+        if attacks.iter().any(|t| t.id == p.id) {
             flat_ring(g, r + 0.06, r + 0.14, 24, HINT_Y + 0.005, ATTACK_HINT);
         }
         if active == Some(p.id) {
@@ -318,13 +319,10 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
     draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
-    let rules = [
-        "Move: any die, up to 3 hexes",
-        "Attack: die 3+ vs adjacent drone",
-        "  1 damage, 2 on a 6",
-        "Drones: move 2, hit on 4+",
-    ];
-    for (i, line) in rules.iter().enumerate() {
+    let rules = std::iter::once("Move: any die, up to 3 hexes".to_string())
+        .chain(attack::rules_lines(MIN_ATTACK_DIE))
+        .chain(["Drones: move 2, hit on 4+".to_string()]);
+    for (i, line) in rules.enumerate() {
         draw_text(line, x, p.y + (290.0 + i as f32 * 22.0) * s, 18.0 * s, GRAY);
     }
 }

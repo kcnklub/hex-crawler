@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
+use crate::attack::{self, AttackOdds, AttackRoll};
 use crate::hex::{Board, Deployment, Footing, Hex, SpawnGap, Traffic};
 use crate::map;
 use crate::rng::Rng;
@@ -103,6 +104,7 @@ const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
 const DICE_PER_ACTIVATION: usize = 4;
 const DRONE_TO_HIT: u8 = 4;
+pub const MIN_ATTACK_DIE: u8 = 3;
 const ENEMY_DELAY: f32 = 0.7;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
@@ -155,7 +157,7 @@ impl Action {
     pub fn can_pay(self, die_value: u8) -> bool {
         match self {
             Action::Move => true,
-            Action::Attack => die_value >= 3,
+            Action::Attack => die_value >= MIN_ATTACK_DIE,
         }
     }
 }
@@ -166,7 +168,14 @@ pub enum ActionError {
     NoDieSelected,
     DieCannotPay,
     OutOfReach,
-    NotAnAdjacentEnemy,
+    NotAnAttackTarget,
+}
+
+/// An enemy the active explorer can attack with the selected die, and the odds of the attack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttackTarget {
+    pub id: UnitId,
+    pub odds: AttackOdds,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -400,8 +409,9 @@ impl Game {
         )
     }
 
-    /// Drones the active explorer can attack with the selected die.
-    pub fn attack_targets(&self) -> Vec<UnitId> {
+    /// Enemies the active explorer can attack with the selected die: in range of the attack
+    /// table and in line of sight.
+    pub fn attack_targets(&self) -> Vec<AttackTarget> {
         let Some((id, die)) = self.selected() else {
             return Vec::new();
         };
@@ -411,8 +421,11 @@ impl Game {
         let pos = self.unit(id).unwrap().pos;
         self.units
             .iter()
-            .filter(|u| u.kind == Kind::Drone && u.pos.distance(pos) == 1)
-            .map(|u| u.id)
+            .filter(|u| u.kind == Kind::Drone)
+            .filter_map(|u| {
+                let odds = attack::odds_at(u.pos.distance(pos))?;
+                self.board.has_line_of_sight(pos, u.pos).then_some(AttackTarget { id: u.id, odds })
+            })
             .collect()
     }
 
@@ -448,19 +461,21 @@ impl Game {
         Ok(())
     }
 
-    pub fn try_attack(&mut self, target: UnitId) -> Result<(), ActionError> {
-        let (id, die) = self.check_selected(Action::Attack)?;
-        if !self.attack_targets().contains(&target) {
-            return Err(ActionError::NotAnAdjacentEnemy);
-        }
+    /// Spends the selected die and rolls one attack d6 against the target's odds. The action
+    /// die only pays for the attack. A rejected attack spends nothing and rolls nothing.
+    pub fn try_attack(&mut self, target: UnitId, rng: &mut impl Rng) -> Result<(), ActionError> {
+        let (id, _) = self.check_selected(Action::Attack)?;
+        let odds = self
+            .attack_targets()
+            .into_iter()
+            .find(|t| t.id == target)
+            .ok_or(ActionError::NotAnAttackTarget)?
+            .odds;
         self.spend_selected();
-        let damage = if die.value == 6 { 2 } else { 1 };
-        let attacker = self.unit(id).unwrap().label();
-        self.say(format!(
-            "{attacker} strikes with a {} for {damage}",
-            die.value
-        ));
-        self.damage(target, damage);
+        let AttackRoll { roll, outcome } = odds.roll(rng);
+        let (attacker, victim) = (self.unit(id).unwrap().label(), self.unit(target).unwrap().label());
+        self.say(format!("{attacker} {} {victim} (rolled {roll})", outcome.verb()));
+        self.damage(target, outcome.damage());
         self.outcome_reached();
         Ok(())
     }
@@ -545,6 +560,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attack::MAX_ATTACK_DISTANCE;
     use crate::hex::{Cell, Terrain, connected};
     use crate::rng::doubles::{Lcg, Script};
 
@@ -661,40 +677,94 @@ mod tests {
             [2, 3, 4, 5],
         );
         game.select_die(0);
-        assert_eq!(game.try_attack(2), Err(ActionError::DieCannotPay));
+        assert_eq!(game.try_attack(2, &mut Script(vec![])), Err(ActionError::DieCannotPay));
         assert_eq!(game.unit(2).unwrap().hp, 3);
     }
 
-    #[test]
-    fn attack_rejects_non_adjacent_target() {
-        let mut game = explorer_turn(
-            vec![
-                Unit::new(1, Kind::Explorer, h(0)),
-                Unit::new(2, Kind::Drone, h(2)),
-            ],
-            [3, 3, 4, 5],
-        );
-        game.select_die(0);
-        assert_eq!(game.try_attack(2), Err(ActionError::NotAnAdjacentEnemy));
-        assert_eq!(game.unit(2).unwrap().hp, 3);
+    fn drone_at(q: i32) -> Game {
+        explorer_turn(vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(q))], [3, 3, 4, 5])
+    }
+
+    fn roll(face: u32) -> Script {
+        Script(vec![face - 1])
+    }
+
+    fn target_ids(game: &Game) -> Vec<UnitId> {
+        game.attack_targets().iter().map(|t| t.id).collect()
     }
 
     #[test]
-    fn attack_deals_one_or_two_on_a_six() {
+    fn attack_reaches_a_drone_two_hexes_away() {
+        let mut game = drone_at(2);
+        game.select_die(0);
+        assert_eq!(target_ids(&game), [2]);
+        assert_eq!(game.try_attack(2, &mut roll(3)), Ok(()));
+        assert_eq!(spent_count(&game), 1);
+    }
+
+    #[test]
+    fn attack_rejects_a_drone_past_the_longest_attack() {
+        let mut game = drone_at(MAX_ATTACK_DISTANCE as i32 + 1);
+        game.select_die(0);
+        assert_eq!(game.try_attack(2, &mut roll(6)), Err(ActionError::NotAnAttackTarget));
+        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
+    }
+
+    #[test]
+    fn attack_rejects_a_drone_behind_a_blocked_hex() {
+        let cells = (0..6).map(|q| {
+            let terrain = if q == 2 { Terrain::Blocked } else { Terrain::Open };
+            (h(q), Cell { terrain, piece: 0 })
+        });
+        let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(4))];
+        let mut game = Game::with_units(Board::new(cells, []), units, &mut Script(vec![]));
+        game.begin_activation(1, &mut Script(vec![2, 2, 2, 2]));
+        game.select_die(0);
+        assert!(game.attack_targets().is_empty());
+        let mut attack_roll = roll(6);
+        assert_eq!(game.try_attack(2, &mut attack_roll), Err(ActionError::NotAnAttackTarget));
+        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
+        assert_eq!(attack_roll.0, [5], "no attack roll drawn");
+    }
+
+    #[test]
+    fn adjacent_attack_never_misses_and_a_six_on_the_action_die_deals_one() {
         let mut game = explorer_turn(
-            vec![
-                Unit::new(1, Kind::Explorer, h(0)),
-                Unit::new(2, Kind::Drone, h(1)),
-            ],
-            [3, 6, 1, 1],
+            vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(1))],
+            [6, 3, 1, 1],
         );
         game.select_die(0);
-        game.try_attack(2).unwrap();
+        game.try_attack(2, &mut roll(1)).unwrap();
         assert_eq!(game.unit(2).unwrap().hp, 2);
-        game.select_die(1);
-        game.try_attack(2).unwrap();
-        assert!(game.unit(2).is_none(), "drone destroyed");
+    }
+
+    #[test]
+    fn crit_deals_three_and_destroys_a_drone() {
+        let mut game = drone_at(1);
+        game.select_die(0);
+        game.try_attack(2, &mut roll(6)).unwrap();
+        assert!(game.unit(2).is_none());
         assert_eq!(game.phase, Phase::Victory);
+        assert!(game.log.iter().any(|l| l == "Explorer 1 crits Spindle Drone 2 (rolled 6)"), "{:?}", game.log);
+        assert!(game.log.iter().any(|l| l == "Spindle Drone 2 is destroyed"), "{:?}", game.log);
+    }
+
+    #[test]
+    fn long_attack_can_miss_and_still_spends_the_die() {
+        let mut game = drone_at(4);
+        game.select_die(0);
+        game.try_attack(2, &mut roll(4)).unwrap();
+        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 1));
+        assert_eq!(game.log.last().unwrap(), "Explorer 1 misses Spindle Drone 2 (rolled 4)");
+    }
+
+    #[test]
+    fn attack_log_names_attacker_outcome_target_and_roll() {
+        let mut game = drone_at(3);
+        game.select_die(0);
+        game.try_attack(2, &mut roll(3)).unwrap();
+        assert_eq!(game.unit(2).unwrap().hp, 2);
+        assert_eq!(game.log.last().unwrap(), "Explorer 1 hits Spindle Drone 2 (rolled 3)");
     }
 
     #[test]
@@ -770,13 +840,11 @@ mod tests {
             Unit::new(3, Kind::Drone, h(11)),
         ];
         let keep_shuffle_order = [2, 1];
-        let roll_3_and_6 = [2, 5];
-        let mut game = Game::with_units(line_board(12), units, &mut Script([keep_shuffle_order, roll_3_and_6].concat()));
+        let roll_a_3 = [2];
+        let mut game = Game::with_units(line_board(12), units, &mut Script([&keep_shuffle_order[..], &roll_a_3].concat()));
         assert_eq!(game.round.order, [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]);
         game.select_die(0);
-        game.try_attack(2).unwrap();
-        game.select_die(1);
-        game.try_attack(2).unwrap();
+        game.try_attack(2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
         game.end_activation(&mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(3));
