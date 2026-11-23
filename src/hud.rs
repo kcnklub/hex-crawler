@@ -275,6 +275,7 @@ mod tests {
     const MOVE_SLOT: usize = 0;
     const ATTACK_SLOT: usize = 1;
     const HEAVY_ATTACK_SLOT: usize = 2;
+    const HEAL_SLOT: usize = 3;
 
     /// Unit 2 is active holding one selected die of `value`.
     fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
@@ -416,9 +417,9 @@ mod tests {
             "move does not take a unit"
         );
         assert_eq!(
-            aim_at(&game, drone, Some(3)).click(),
+            aim_at(&game, drone, Some(HEAL_SLOT)).click(),
             use_on(ATTACK_SLOT, Target::Unit(1)),
-            "the loadout has no slot 3"
+            "heal does not take a drone"
         );
     }
 
@@ -444,6 +445,39 @@ mod tests {
         );
         let far_hex = ground_px(&game, &view, Hex::from_offset(12, 1));
         assert_eq!(aim_at(&game, far_hex, None).label(&uses, &game), None);
+    }
+
+    #[test]
+    fn clicking_a_wounded_friend_heals_it_and_the_ground_of_its_tile_moves_there() {
+        let friend_hex = Hex::from_offset(3, 1);
+        let with_friend_hp = |hp| {
+            let units = vec![
+                Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+                Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
+                Unit {
+                    hp,
+                    ..Unit::new(3, Kind::Explorer, friend_hex)
+                },
+            ];
+            explorer_2_holds(units, 4)
+        };
+        let wounded = with_friend_hp(1);
+        let (_, view) = default_view(&wounded);
+        let sphere = sphere_px(&wounded, &view, 3);
+        assert_eq!(
+            aim_at(&wounded, sphere, None).click(),
+            use_on(HEAL_SLOT, Target::Unit(3))
+        );
+        assert_eq!(
+            aim_at(&wounded, ground_px(&wounded, &view, friend_hex), None).click(),
+            use_on(MOVE_SLOT, Target::Hex(friend_hex))
+        );
+        let unhurt = with_friend_hp(stats(Kind::Explorer).max_hp);
+        assert_eq!(
+            aim_at(&unhurt, sphere, None).click(),
+            use_on(MOVE_SLOT, Target::Hex(friend_hex)),
+            "a friend at max hp is not offered a heal"
+        );
     }
 
     #[test]

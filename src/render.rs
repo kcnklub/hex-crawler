@@ -37,6 +37,7 @@ const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
 const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
+const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
 const SHADOW: Color = Color::new(0.0, 0.0, 0.0, 0.35);
 const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
 pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
@@ -54,6 +55,7 @@ fn hint_color(effect: Effect) -> Color {
     match effect {
         Effect::Move { .. } => MOVE_HINT,
         Effect::Attack(_) => ATTACK_HINT,
+        Effect::Heal { .. } => HEAL_HINT,
     }
 }
 
