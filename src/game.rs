@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::attack::{self, AttackOdds, AttackRoll};
-use crate::hex::{Board, Deployment, Footing, Hex, SpawnGap, Traffic};
+use crate::deployment::{Deployment, SpawnGap};
+use crate::hex::{Board, Footing, Hex, Traffic};
 use crate::map;
 use crate::rng::Rng;
 
@@ -223,8 +224,13 @@ impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
-        let Deployment { explorers, groups } =
-            board.deployment(EXPLORERS, &vec![GROUP_SIZE; count], spawn_gap(), rng);
+        let Deployment { explorers, groups } = Deployment::place(
+            &board,
+            EXPLORERS,
+            &vec![GROUP_SIZE; count],
+            spawn_gap(),
+            rng,
+        );
         let explorers = explorers
             .into_iter()
             .map(|h| Unit::new(0, Kind::Explorer, h));

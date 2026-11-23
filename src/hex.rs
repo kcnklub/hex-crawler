@@ -1,8 +1,5 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::{Add, Sub};
-
-use crate::rng::Rng;
 
 const SQRT3: f32 = 1.732_050_8;
 
@@ -158,21 +155,6 @@ impl Traffic {
     }
 }
 
-/// Where each side starts: distinct open hexes in one walkable area.
-#[derive(Debug)]
-pub struct Deployment {
-    pub explorers: Vec<Hex>,
-    pub groups: Vec<Vec<Hex>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct SpawnGap {
-    pub min_center_distance: u32,
-    pub min_enemy_distance: u32,
-}
-
-const MAX_CENTER_SLACK: u32 = 3;
-
 impl Board {
     /// Later cell entries for the same hex win. Panics unless every cover edge separates two
     /// Open cells.
@@ -210,89 +192,6 @@ impl Board {
     #[cfg(test)]
     pub fn cover_between(&self, a: Hex, b: Hex) -> bool {
         self.cover.contains(&Edge::between(a, b))
-    }
-
-    pub fn deployment(
-        &self,
-        explorers: usize,
-        groups: &[usize],
-        gap: SpawnGap,
-        rng: &mut impl Rng,
-    ) -> Deployment {
-        let explorers = self.place_explorers(explorers);
-        let groups = self.place_groups(&explorers, groups, gap, rng);
-        Deployment { explorers, groups }
-    }
-
-    fn place_explorers(&self, count: usize) -> Vec<Hex> {
-        let from_far_end =
-            self.walk_distances(&[self.find_far_end()], u32::MAX, &Traffic::default());
-        take_nearest(&from_far_end, count).unwrap_or_else(|| {
-            panic!(
-                "{} open hexes cannot fit {count} explorers",
-                from_far_end.len()
-            )
-        })
-    }
-
-    fn find_far_end(&self) -> Hex {
-        let first_open = self
-            .cells()
-            .find(|(_, c)| c.terrain == Terrain::Open)
-            .map(|(h, _)| h)
-            .expect("a board with open floor");
-        let from_first_open = self.walk_distances(&[first_open], u32::MAX, &Traffic::default());
-        let (&far_end, _) = from_first_open
-            .iter()
-            .max_by_key(|&(&h, &d)| (d, Reverse(h)))
-            .unwrap();
-        far_end
-    }
-
-    fn place_groups(
-        &self,
-        explorers: &[Hex],
-        sizes: &[usize],
-        gap: SpawnGap,
-        rng: &mut impl Rng,
-    ) -> Vec<Vec<Hex>> {
-        let no_traffic = Traffic::default();
-        let distance_to_explorers = self.walk_distances(explorers, u32::MAX, &no_traffic);
-        let mut distance_to_units = distance_to_explorers.clone();
-        let mut off_limits: HashSet<Hex> = distance_to_explorers
-            .iter()
-            .filter(|&(_, &d)| d < gap.min_enemy_distance)
-            .map(|(&h, _)| h)
-            .collect();
-        let mut groups = Vec::new();
-        for &size in sizes {
-            let possible_centers: Vec<Hex> = distance_to_units
-                .keys()
-                .copied()
-                .filter(|h| {
-                    !off_limits.contains(h) && distance_to_explorers[h] >= gap.min_center_distance
-                })
-                .collect();
-            let Some(center) = pick_center(&possible_centers, &distance_to_units, rng) else {
-                break;
-            };
-            let Some(group) = self.grow_group(center, size, &off_limits) else {
-                break;
-            };
-            for (h, d) in self.walk_distances(&group, u32::MAX, &no_traffic) {
-                distance_to_units
-                    .entry(h)
-                    .and_modify(|old| *old = (*old).min(d));
-            }
-            off_limits.extend(&group);
-            groups.push(group);
-        }
-        groups
-    }
-
-    fn grow_group(&self, center: Hex, size: usize, off_limits: &HashSet<Hex>) -> Option<Vec<Hex>> {
-        let walls: Traffic = off_limits.iter().map(|&h| (h, Footing::Wall)).collect();
-        take_nearest(&self.walk_distances(&[center], u32::MAX, &walls), size)
     }
 
     #[cfg(test)]
@@ -341,7 +240,13 @@ impl Board {
             .collect()
     }
 
-    fn walk_distances(&self, from: &[Hex], max_steps: u32, traffic: &Traffic) -> HashMap<Hex, u32> {
+    /// Walking distance from the nearest of `from` to every hex reachable within `max_steps`.
+    pub(crate) fn walk_distances(
+        &self,
+        from: &[Hex],
+        max_steps: u32,
+        traffic: &Traffic,
+    ) -> HashMap<Hex, u32> {
         let mut dist: HashMap<Hex, u32> = from.iter().map(|&h| (h, 0)).collect();
         let mut queue: VecDeque<Hex> = from.iter().copied().collect();
         while let Some(cur) = queue.pop_front() {
@@ -414,35 +319,6 @@ fn hexes_between(from: Hex, to: Hex, (nudge_q, nudge_r): (f32, f32)) -> impl Ite
         let t = i as f32 / n as f32;
         cube_round(q0 + dq * t, r0 + dr * t)
     })
-}
-
-fn pick_center(
-    possible_centers: &[Hex],
-    distance_to_units: &HashMap<Hex, u32>,
-    rng: &mut impl Rng,
-) -> Option<Hex> {
-    let farthest = possible_centers
-        .iter()
-        .map(|h| distance_to_units[h])
-        .max()?;
-    let slack = MAX_CENTER_SLACK.min(farthest / 5);
-    let mut farthest_centers: Vec<Hex> = possible_centers
-        .iter()
-        .copied()
-        .filter(|h| distance_to_units[h] + slack >= farthest)
-        .collect();
-    farthest_centers.sort();
-    rng.choose(&farthest_centers).copied()
-}
-
-fn take_nearest(distances: &HashMap<Hex, u32>, count: usize) -> Option<Vec<Hex>> {
-    if distances.len() < count {
-        return None;
-    }
-    let mut hexes: Vec<Hex> = distances.keys().copied().collect();
-    hexes.sort_by_key(|h| (distances[h], *h));
-    hexes.truncate(count);
-    Some(hexes)
 }
 
 #[cfg(test)]
