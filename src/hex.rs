@@ -377,6 +377,7 @@ fn take_nearest(distances: &HashMap<Hex, u32>, count: usize) -> Option<Vec<Hex>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attack::MAX_ATTACK_DISTANCE;
     use crate::map;
     use crate::rng::doubles::Lcg;
 
@@ -586,7 +587,7 @@ mod tests {
             let board = map::generate(&mut Lcg(seed));
             let open: Vec<Hex> = board.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
             for &a in &open {
-                for &b in open.iter().filter(|&&b| a.distance(b) <= 6) {
+                for &b in open.iter().filter(|&&b| a.distance(b) <= MAX_ATTACK_DISTANCE) {
                     assert_eq!(board.has_line_of_sight(a, b), board.has_line_of_sight(b, a), "seed {seed}: {a:?} and {b:?}");
                 }
             }

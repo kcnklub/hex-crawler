@@ -1,3 +1,4 @@
+mod attack;
 mod game;
 mod hex;
 mod hud;
