@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust stable with Clippy and rustfmt
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Branches read main's cache but never write their own, so they can't evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build
+        id: build
+        run: cargo build --all-targets --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Clippy
+        # Still lint when tests fail, so one run reports both.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: cargo fmt --check

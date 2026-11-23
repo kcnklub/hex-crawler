@@ -24,7 +24,10 @@ pub enum Kind {
 pub enum Size {
     Small,
     Medium,
-    #[cfg_attr(not(test), expect(dead_code, reason = "no Large kind yet; tests cover it"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no Large kind yet; tests cover it")
+    )]
     Large,
 }
 
@@ -92,10 +95,16 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
 }
 
 pub fn spawn_gap() -> SpawnGap {
-    let (explorer_move, drone_move) = (stats(Kind::Explorer).move_hexes, stats(Kind::Drone).move_hexes);
+    let (explorer_move, drone_move) = (
+        stats(Kind::Explorer).move_hexes,
+        stats(Kind::Drone).move_hexes,
+    );
     let zap_reach = drone_move + 1;
     let one_exchange = explorer_move + zap_reach;
-    SpawnGap { min_center_distance: one_exchange + 1, min_enemy_distance: zap_reach + 1 }
+    SpawnGap {
+        min_center_distance: one_exchange + 1,
+        min_enemy_distance: zap_reach + 1,
+    }
 }
 
 const EXPLORERS: usize = 4;
@@ -129,7 +138,10 @@ impl Unit {
     }
 
     pub fn in_group(self, group: GroupId) -> Unit {
-        Unit { group: Some(group), ..self }
+        Unit {
+            group: Some(group),
+            ..self
+        }
     }
 
     pub fn turn(&self) -> Turn {
@@ -211,20 +223,38 @@ impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
-        let Deployment { explorers, groups } = board.deployment(EXPLORERS, &vec![GROUP_SIZE; count], spawn_gap(), rng);
-        let explorers = explorers.into_iter().map(|h| Unit::new(0, Kind::Explorer, h));
+        let Deployment { explorers, groups } =
+            board.deployment(EXPLORERS, &vec![GROUP_SIZE; count], spawn_gap(), rng);
+        let explorers = explorers
+            .into_iter()
+            .map(|h| Unit::new(0, Kind::Explorer, h));
         let drones = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
-            hexes.into_iter().map(move |h| Unit::new(0, Kind::Drone, h).in_group(g))
+            hexes
+                .into_iter()
+                .map(move |h| Unit::new(0, Kind::Drone, h).in_group(g))
         });
-        let units = explorers.chain(drones).zip(1..).map(|(u, id)| Unit { id, ..u }).collect();
+        let units = explorers
+            .chain(drones)
+            .zip(1..)
+            .map(|(u, id)| Unit { id, ..u })
+            .collect();
         Game::with_units(board, units, rng)
     }
 
     pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Game {
         for u in &units {
-            let others: Vec<&Unit> = units.iter().filter(|o| o.pos == u.pos && o.id != u.id).collect();
+            let others: Vec<&Unit> = units
+                .iter()
+                .filter(|o| o.pos == u.pos && o.id != u.id)
+                .collect();
             let s = stats(u.kind);
-            assert_eq!(footing(s.size, s.side, &others), Footing::Free, "{} cannot stand on {:?}", u.label(), u.pos);
+            assert_eq!(
+                footing(s.size, s.side, &others),
+                Footing::Free,
+                "{} cannot stand on {:?}",
+                u.label(),
+                u.pos
+            );
         }
         let mut game = Game {
             board,
@@ -263,7 +293,10 @@ impl Game {
     }
 
     fn next_member(&self, turn: Turn, after: Option<UnitId>) -> Option<UnitId> {
-        self.members(turn).into_iter().map(|u| u.id).find(|&id| after.is_none_or(|a| id > a))
+        self.members(turn)
+            .into_iter()
+            .map(|u| u.id)
+            .find(|&id| after.is_none_or(|a| id > a))
     }
 
     pub fn active_unit(&self) -> Option<UnitId> {
@@ -402,11 +435,8 @@ impl Game {
         if !Action::Move.can_pay(die.value) {
             return HashSet::new();
         }
-        self.board.reachable(
-            unit.pos,
-            stats(unit.kind).move_hexes,
-            &self.traffic(id),
-        )
+        self.board
+            .reachable(unit.pos, stats(unit.kind).move_hexes, &self.traffic(id))
     }
 
     /// Enemies the active explorer can attack with the selected die: in range of the attack
@@ -424,7 +454,9 @@ impl Game {
             .filter(|u| u.kind == Kind::Drone)
             .filter_map(|u| {
                 let odds = attack::odds_at(u.pos.distance(pos))?;
-                self.board.has_line_of_sight(pos, u.pos).then_some(AttackTarget { id: u.id, odds })
+                self.board
+                    .has_line_of_sight(pos, u.pos)
+                    .then_some(AttackTarget { id: u.id, odds })
             })
             .collect()
     }
@@ -473,8 +505,14 @@ impl Game {
             .odds;
         self.spend_selected();
         let AttackRoll { roll, outcome } = odds.roll(rng);
-        let (attacker, victim) = (self.unit(id).unwrap().label(), self.unit(target).unwrap().label());
-        self.say(format!("{attacker} {} {victim} (rolled {roll})", outcome.verb()));
+        let (attacker, victim) = (
+            self.unit(id).unwrap().label(),
+            self.unit(target).unwrap().label(),
+        );
+        self.say(format!(
+            "{attacker} {} {victim} (rolled {roll})",
+            outcome.verb()
+        ));
         self.damage(target, outcome.damage());
         self.outcome_reached();
         Ok(())
@@ -565,7 +603,18 @@ mod tests {
     use crate::rng::doubles::{Lcg, Script};
 
     fn line_board(len: i32) -> Board {
-        Board::new((0..len).map(|q| (h(q), Cell { terrain: Terrain::Open, piece: 0 })), [])
+        Board::new(
+            (0..len).map(|q| {
+                (
+                    h(q),
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            }),
+            [],
+        )
     }
 
     fn h(q: i32) -> Hex {
@@ -591,21 +640,37 @@ mod tests {
 
     #[test]
     fn new_game_places_four_explorers_and_two_to_four_groups_of_four_drones() {
-        let games = (0..50).map(|s| Game::new(&mut Lcg(s))).chain([Game::new(&mut Script(vec![]))]);
+        let games = (0..50)
+            .map(|s| Game::new(&mut Lcg(s)))
+            .chain([Game::new(&mut Script(vec![]))]);
         let mut seen = HashSet::new();
         for game in games {
-            let drones: Vec<&Unit> = game.units.iter().filter(|u| u.kind == Kind::Drone).collect();
+            let drones: Vec<&Unit> = game
+                .units
+                .iter()
+                .filter(|u| u.kind == Kind::Drone)
+                .collect();
             let n = drones.len() / 4;
             assert_eq!((game.units.len() - drones.len(), drones.len() % 4), (4, 0));
             let groups: HashSet<Option<GroupId>> = drones.iter().map(|u| u.group).collect();
             assert_eq!(groups, (1..=n as GroupId).map(Some).collect());
             for g in 1..=n as GroupId {
-                assert!(connected(&game.members(Turn::Group(g)).iter().map(|u| u.pos).collect()));
+                assert!(connected(
+                    &game.members(Turn::Group(g)).iter().map(|u| u.pos).collect()
+                ));
             }
             let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
             assert_eq!(spots.len(), game.units.len());
-            assert!(spots.iter().all(|&p| game.board.terrain(p) == Some(Terrain::Open)));
-            assert!(game.units.iter().all(|u| u.kind == Kind::Drone || u.group.is_none()));
+            assert!(
+                spots
+                    .iter()
+                    .all(|&p| game.board.terrain(p) == Some(Terrain::Open))
+            );
+            assert!(
+                game.units
+                    .iter()
+                    .all(|u| u.kind == Kind::Drone || u.group.is_none())
+            );
             assert_eq!(game.round.order.len(), 4 + n);
             seen.insert(n);
         }
@@ -677,12 +742,21 @@ mod tests {
             [2, 3, 4, 5],
         );
         game.select_die(0);
-        assert_eq!(game.try_attack(2, &mut Script(vec![])), Err(ActionError::DieCannotPay));
+        assert_eq!(
+            game.try_attack(2, &mut Script(vec![])),
+            Err(ActionError::DieCannotPay)
+        );
         assert_eq!(game.unit(2).unwrap().hp, 3);
     }
 
     fn drone_at(q: i32) -> Game {
-        explorer_turn(vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(q))], [3, 3, 4, 5])
+        explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Drone, h(q)),
+            ],
+            [3, 3, 4, 5],
+        )
     }
 
     fn roll(face: u32) -> Script {
@@ -706,23 +780,36 @@ mod tests {
     fn attack_rejects_a_drone_past_the_longest_attack() {
         let mut game = drone_at(MAX_ATTACK_DISTANCE as i32 + 1);
         game.select_die(0);
-        assert_eq!(game.try_attack(2, &mut roll(6)), Err(ActionError::NotAnAttackTarget));
+        assert_eq!(
+            game.try_attack(2, &mut roll(6)),
+            Err(ActionError::NotAnAttackTarget)
+        );
         assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
     }
 
     #[test]
     fn attack_rejects_a_drone_behind_a_blocked_hex() {
         let cells = (0..6).map(|q| {
-            let terrain = if q == 2 { Terrain::Blocked } else { Terrain::Open };
+            let terrain = if q == 2 {
+                Terrain::Blocked
+            } else {
+                Terrain::Open
+            };
             (h(q), Cell { terrain, piece: 0 })
         });
-        let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(4))];
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(4)),
+        ];
         let mut game = Game::with_units(Board::new(cells, []), units, &mut Script(vec![]));
         game.begin_activation(1, &mut Script(vec![2, 2, 2, 2]));
         game.select_die(0);
         assert!(game.attack_targets().is_empty());
         let mut attack_roll = roll(6);
-        assert_eq!(game.try_attack(2, &mut attack_roll), Err(ActionError::NotAnAttackTarget));
+        assert_eq!(
+            game.try_attack(2, &mut attack_roll),
+            Err(ActionError::NotAnAttackTarget)
+        );
         assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
         assert_eq!(attack_roll.0, [5], "no attack roll drawn");
     }
@@ -730,7 +817,10 @@ mod tests {
     #[test]
     fn adjacent_attack_never_misses_and_a_six_on_the_action_die_deals_one() {
         let mut game = explorer_turn(
-            vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(1))],
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+            ],
             [6, 3, 1, 1],
         );
         game.select_die(0);
@@ -745,8 +835,18 @@ mod tests {
         game.try_attack(2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
         assert_eq!(game.phase, Phase::Victory);
-        assert!(game.log.iter().any(|l| l == "Explorer 1 crits Spindle Drone 2 (rolled 6)"), "{:?}", game.log);
-        assert!(game.log.iter().any(|l| l == "Spindle Drone 2 is destroyed"), "{:?}", game.log);
+        assert!(
+            game.log
+                .iter()
+                .any(|l| l == "Explorer 1 crits Spindle Drone 2 (rolled 6)"),
+            "{:?}",
+            game.log
+        );
+        assert!(
+            game.log.iter().any(|l| l == "Spindle Drone 2 is destroyed"),
+            "{:?}",
+            game.log
+        );
     }
 
     #[test]
@@ -755,7 +855,10 @@ mod tests {
         game.select_die(0);
         game.try_attack(2, &mut roll(4)).unwrap();
         assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 1));
-        assert_eq!(game.log.last().unwrap(), "Explorer 1 misses Spindle Drone 2 (rolled 4)");
+        assert_eq!(
+            game.log.last().unwrap(),
+            "Explorer 1 misses Spindle Drone 2 (rolled 4)"
+        );
     }
 
     #[test]
@@ -764,7 +867,10 @@ mod tests {
         game.select_die(0);
         game.try_attack(2, &mut roll(3)).unwrap();
         assert_eq!(game.unit(2).unwrap().hp, 2);
-        assert_eq!(game.log.last().unwrap(), "Explorer 1 hits Spindle Drone 2 (rolled 3)");
+        assert_eq!(
+            game.log.last().unwrap(),
+            "Explorer 1 hits Spindle Drone 2 (rolled 3)"
+        );
     }
 
     #[test]
@@ -776,9 +882,15 @@ mod tests {
                 _ => Unit::new(id, Kind::Drone, h(id as i32)).in_group(2),
             })
             .collect();
-        let game = Game::with_units(line_board(12), units, &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]));
+        let game = Game::with_units(
+            line_board(12),
+            units,
+            &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]),
+        );
         let order = &game.round.order;
-        let want = (1..=4).map(Turn::Unit).chain([Turn::Group(1), Turn::Group(2)]);
+        let want = (1..=4)
+            .map(Turn::Unit)
+            .chain([Turn::Group(1), Turn::Group(2)]);
         assert_eq!(order.len(), 6, "{order:?}");
         assert!(want.into_iter().all(|s| order.contains(&s)), "{order:?}");
     }
@@ -796,11 +908,27 @@ mod tests {
             Unit::new(2, Kind::Drone, h(8)).in_group(1),
             Unit::new(3, Kind::Drone, h(10)).in_group(1),
         ]);
-        assert_eq!(game.phase, Phase::EnemyActivation { unit: 2, timer: ENEMY_DELAY });
+        assert_eq!(
+            game.phase,
+            Phase::EnemyActivation {
+                unit: 2,
+                timer: ENEMY_DELAY
+            }
+        );
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.unit(2).unwrap().pos, h(6));
-        assert_eq!(game.unit(3).unwrap().pos, h(10), "the next member waits out its own delay");
-        assert_eq!(game.phase, Phase::EnemyActivation { unit: 3, timer: ENEMY_DELAY });
+        assert_eq!(
+            game.unit(3).unwrap().pos,
+            h(10),
+            "the next member waits out its own delay"
+        );
+        assert_eq!(
+            game.phase,
+            Phase::EnemyActivation {
+                unit: 3,
+                timer: ENEMY_DELAY
+            }
+        );
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.unit(3).unwrap().pos, h(8));
         assert_eq!(game.active_unit(), Some(1));
@@ -822,7 +950,10 @@ mod tests {
     #[test]
     fn defeat_mid_group_leaves_later_members_unmoved() {
         let mut game = start_game_with_group_first(vec![
-            Unit { hp: 1, ..Unit::new(1, Kind::Explorer, h(0)) },
+            Unit {
+                hp: 1,
+                ..Unit::new(1, Kind::Explorer, h(0))
+            },
             Unit::new(2, Kind::Drone, h(1)).in_group(1),
             Unit::new(3, Kind::Drone, h(5)).in_group(1),
         ]);
@@ -841,8 +972,15 @@ mod tests {
         ];
         let keep_shuffle_order = [2, 1];
         let roll_a_3 = [2];
-        let mut game = Game::with_units(line_board(12), units, &mut Script([&keep_shuffle_order[..], &roll_a_3].concat()));
-        assert_eq!(game.round.order, [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]);
+        let mut game = Game::with_units(
+            line_board(12),
+            units,
+            &mut Script([&keep_shuffle_order[..], &roll_a_3].concat()),
+        );
+        assert_eq!(
+            game.round.order,
+            [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]
+        );
         game.select_die(0);
         game.try_attack(2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
@@ -866,8 +1004,21 @@ mod tests {
     #[test]
     fn enemy_walks_around_to_an_explorer_it_can_reach() {
         // Two corridors joined at q = 6; the gap between them is void.
-        let hook = (0..7).flat_map(|q| [Hex::new(q, 0), Hex::new(q, -2)]).chain([Hex::new(6, -1)]);
-        let board = Board::new(hook.map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })), []);
+        let hook = (0..7)
+            .flat_map(|q| [Hex::new(q, 0), Hex::new(q, -2)])
+            .chain([Hex::new(6, -1)]);
+        let board = Board::new(
+            hook.map(|h| {
+                (
+                    h,
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            }),
+            [],
+        );
         let units = vec![
             Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
             Unit::new(2, Kind::Explorer, Hex::new(1, 0)),
@@ -896,7 +1047,10 @@ mod tests {
     #[test]
     fn fits_table_covers_every_size() {
         use Size::{Large as L, Medium as M, Small as S};
-        assert!(Size::ALL.iter().all(|&s| fits([s])), "any one unit fits an empty hex");
+        assert!(
+            Size::ALL.iter().all(|&s| fits([s])),
+            "any one unit fits an empty hex"
+        );
         for ok in [&[S, S, S][..], &[M, M], &[L], &[M, S], &[S, S]] {
             assert!(fits(ok.iter().copied()), "{ok:?} should fit");
         }
@@ -910,23 +1064,49 @@ mod tests {
         let e = |id| Unit::new(id, Kind::Explorer, h(0));
         let d = |id| Unit::new(id, Kind::Drone, h(0));
         let (e1, e2, d1, d2) = (e(1), e(2), d(3), d(4));
-        assert_eq!(footing(Size::Medium, Side::Explorers, &[&d1]), Footing::Wall, "a foe walls even with room");
-        assert_eq!(footing(Size::Medium, Side::Explorers, &[&e1, &e2]), Footing::PassOnly);
-        assert_eq!(footing(Size::Medium, Side::Explorers, &[&e1]), Footing::Free);
-        assert_eq!(footing(Size::Small, Side::Enemies, &[&d1, &d2]), Footing::Free);
-        assert_eq!(footing(Size::Large, Side::Enemies, &[&d1]), Footing::PassOnly);
+        assert_eq!(
+            footing(Size::Medium, Side::Explorers, &[&d1]),
+            Footing::Wall,
+            "a foe walls even with room"
+        );
+        assert_eq!(
+            footing(Size::Medium, Side::Explorers, &[&e1, &e2]),
+            Footing::PassOnly
+        );
+        assert_eq!(
+            footing(Size::Medium, Side::Explorers, &[&e1]),
+            Footing::Free
+        );
+        assert_eq!(
+            footing(Size::Small, Side::Enemies, &[&d1, &d2]),
+            Footing::Free
+        );
+        assert_eq!(
+            footing(Size::Large, Side::Enemies, &[&d1]),
+            Footing::PassOnly
+        );
         assert_eq!(footing(Size::Large, Side::Enemies, &[]), Footing::Free);
     }
 
     #[test]
     fn explorer_may_join_one_friend() {
         let mut game = explorer_turn(
-            vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Explorer, h(2)), Unit::new(3, Kind::Drone, h(11))],
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Explorer, h(2)),
+                Unit::new(3, Kind::Drone, h(11)),
+            ],
             [1, 2, 3, 4],
         );
         game.select_die(0);
         assert_eq!(game.try_move(h(2)), Ok(()));
-        assert_eq!(game.stacks()[&h(2)].iter().map(|u| u.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(
+            game.stacks()[&h(2)]
+                .iter()
+                .map(|u| u.id)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
     }
 
     #[test]
@@ -949,7 +1129,10 @@ mod tests {
     #[test]
     fn explorers_cannot_enter_or_cross_a_drone_hex() {
         let mut game = explorer_turn(
-            vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(1))],
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+            ],
             [1, 2, 3, 4],
         );
         game.select_die(0);
@@ -989,14 +1172,19 @@ mod tests {
     #[test]
     #[should_panic(expected = "cannot stand on")]
     fn with_units_rejects_foes_on_one_hex() {
-        let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, Kind::Drone, h(0))];
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Drone, h(0)),
+        ];
         Game::with_units(line_board(3), units, &mut Script(vec![]));
     }
 
     #[test]
     #[should_panic(expected = "cannot stand on")]
     fn with_units_rejects_an_overfull_hex() {
-        let units = (1..=3).map(|id| Unit::new(id, Kind::Explorer, h(0))).collect();
+        let units = (1..=3)
+            .map(|id| Unit::new(id, Kind::Explorer, h(0)))
+            .collect();
         Game::with_units(line_board(3), units, &mut Script(vec![]));
     }
 }

@@ -34,13 +34,23 @@ fn window_conf() -> Conf {
 /// Right-drag orbits, middle-drag pans, wheel zooms, arrows orbit, WASD pans, `-`/`=` zoom.
 /// Pure device reads, no policy.
 fn read_camera_input(cursor: Vec2, last_cursor: Vec2) -> CameraInput {
-    let axis = |neg: KeyCode, pos: KeyCode| is_key_down(pos) as i8 as f32 - is_key_down(neg) as i8 as f32;
-    let drag = |button| if is_mouse_button_down(button) { cursor - last_cursor } else { Vec2::ZERO };
+    let axis =
+        |neg: KeyCode, pos: KeyCode| is_key_down(pos) as i8 as f32 - is_key_down(neg) as i8 as f32;
+    let drag = |button| {
+        if is_mouse_button_down(button) {
+            cursor - last_cursor
+        } else {
+            Vec2::ZERO
+        }
+    };
     CameraInput {
         cursor,
         orbit_drag_px: drag(MouseButton::Right),
         pan_drag_px: drag(MouseButton::Middle),
-        key_orbit: vec2(axis(KeyCode::Left, KeyCode::Right), axis(KeyCode::Up, KeyCode::Down)),
+        key_orbit: vec2(
+            axis(KeyCode::Left, KeyCode::Right),
+            axis(KeyCode::Up, KeyCode::Down),
+        ),
         wheel: mouse_wheel().1,
         key_zoom: axis(KeyCode::Minus, KeyCode::Equal),
         key_pan: vec2(axis(KeyCode::A, KeyCode::D), axis(KeyCode::W, KeyCode::S)),
@@ -50,9 +60,18 @@ fn read_camera_input(cursor: Vec2, last_cursor: Vec2) -> CameraInput {
 /// `HEX_CRAWLER_PROBE="yaw,pitch,zoom"` (degrees, degrees, magnification) pins the camera so a
 /// screenshot shows a known pose; synthetic input cannot reach the window to orbit it.
 fn parse_probe(s: &str) -> Option<OrbitCamera> {
-    let v: Vec<f32> = s.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
-    let [yaw, pitch, zoom] = v[..] else { return None };
-    Some(OrbitCamera::posed(yaw.to_radians(), pitch.to_radians(), zoom))
+    let v: Vec<f32> = s
+        .split(',')
+        .map(|p| p.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    let [yaw, pitch, zoom] = v[..] else {
+        return None;
+    };
+    Some(OrbitCamera::posed(
+        yaw.to_radians(),
+        pitch.to_radians(),
+        zoom,
+    ))
 }
 
 fn parse_seed(s: &str) -> Option<u64> {
@@ -81,13 +100,18 @@ async fn main() {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0)
     };
-    let seed = std::env::var("HEX_CRAWLER_SEED").ok().map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>")).unwrap_or_else(clock);
+    let seed = std::env::var("HEX_CRAWLER_SEED")
+        .ok()
+        .map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>"))
+        .unwrap_or_else(clock);
     eprintln!("seed {seed}");
     macroquad::rand::srand(seed);
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
-    let probe = std::env::var("HEX_CRAWLER_PROBE").ok().map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
+    let probe = std::env::var("HEX_CRAWLER_PROBE")
+        .ok()
+        .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
     let mut camera = probe; // otherwise framed on the first frame, when the live size is known
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
@@ -100,7 +124,12 @@ async fn main() {
             if is_key_pressed(KeyCode::Home) {
                 *cam = framed();
             }
-            cam.apply(&read_camera_input(cursor, last_cursor), get_frame_time(), &framing, hud.canvas());
+            cam.apply(
+                &read_camera_input(cursor, last_cursor),
+                get_frame_time(),
+                &framing,
+                hud.canvas(),
+            );
         }
         last_cursor = cursor;
         let view = cam.view(&framing, hud.canvas());
@@ -113,8 +142,11 @@ async fn main() {
                 camera = probe;
             }
         } else {
-            let command = read_keyboard_command(&game)
-                .or_else(|| is_mouse_button_pressed(MouseButton::Left).then(|| aim.click()).flatten());
+            let command = read_keyboard_command(&game).or_else(|| {
+                is_mouse_button_pressed(MouseButton::Left)
+                    .then(|| aim.click())
+                    .flatten()
+            });
             if let Some(c) = command {
                 c.apply(&mut game, &mut rng);
             }
@@ -123,7 +155,11 @@ async fn main() {
 
         let moves = game.move_targets();
         let attacks = game.attack_targets();
-        let hover = if let Aim::Board(p) = aim { Some(p) } else { None };
+        let hover = if let Aim::Board(p) = aim {
+            Some(p)
+        } else {
+            None
+        };
 
         clear_background(SKY);
         set_camera(&view);
@@ -142,7 +178,10 @@ mod tests {
     #[test]
     fn probe_parses_degrees_and_rejects_malformed_input() {
         let cam = parse_probe("120, 25, 3").unwrap();
-        assert_eq!(cam, OrbitCamera::posed(120f32.to_radians(), 25f32.to_radians(), 3.0));
+        assert_eq!(
+            cam,
+            OrbitCamera::posed(120f32.to_radians(), 25f32.to_radians(), 3.0)
+        );
         assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
         for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
             assert_eq!(parse_probe(bad), None, "{bad:?}");

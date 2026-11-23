@@ -38,7 +38,9 @@ impl HudLayout {
         let top_bar = Rect::new(0.0, 0.0, screen.x, 70.0 * s);
         let die = 64.0 * s;
         let dice_y = screen.y - 118.0 * s;
-        let dice = std::array::from_fn(|i| Rect::new(30.0 * s + i as f32 * (die + 12.0 * s), dice_y, die, die));
+        let dice = std::array::from_fn(|i| {
+            Rect::new(30.0 * s + i as f32 * (die + 12.0 * s), dice_y, die, die)
+        });
         let end_x = dice[3].right() + 24.0 * s;
         let panel_w = (365.0 * s).min(0.4 * screen.x);
         let panel_top = top_bar.h + m;
@@ -47,11 +49,19 @@ impl HudLayout {
             screen,
             scale: s,
             top_bar,
-            side_panel: Rect::new(screen.x - panel_w - m, panel_top, panel_w, tray.y - m - panel_top),
+            side_panel: Rect::new(
+                screen.x - panel_w - m,
+                panel_top,
+                panel_w,
+                tray.y - m - panel_top,
+            ),
             tray,
             dice,
             end_button: Rect::new(end_x, dice_y + 10.0 * s, 190.0 * s, 44.0 * s),
-            help: [vec2(20.0 * s, screen.y - 30.0 * s), vec2(20.0 * s, screen.y - 10.0 * s)],
+            help: [
+                vec2(20.0 * s, screen.y - 30.0 * s),
+                vec2(20.0 * s, screen.y - 10.0 * s),
+            ],
         }
     }
 
@@ -75,7 +85,10 @@ impl HudLayout {
                 return Some(HudHit::EndButton);
             }
         }
-        [self.top_bar, self.side_panel, self.tray].iter().any(|r| r.contains(mouse)).then_some(HudHit::Chrome)
+        [self.top_bar, self.side_panel, self.tray]
+            .iter()
+            .any(|r| r.contains(mouse))
+            .then_some(HudHit::Chrome)
     }
 }
 
@@ -154,10 +167,10 @@ impl Aim {
 mod tests {
     use super::*;
     use crate::game::{Die, Kind, Unit, stats};
-    use macroquad::math::vec3;
     use crate::hex::Board;
     use crate::rng::doubles::Zero;
     use crate::view::{CameraInput, Framing, OrbitCamera, hex_corner, placements, world_of};
+    use macroquad::math::vec3;
 
     const SIZES: [(f32, f32); 6] = [
         (1280.0, 800.0),
@@ -175,20 +188,33 @@ mod tests {
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
         ];
         let game = Game::with_units(Board::dungeon(), units, &mut Zero);
-        assert!(matches!(game.phase, Phase::ExplorerActivation { unit: 2, .. }));
+        assert!(matches!(
+            game.phase,
+            Phase::ExplorerActivation { unit: 2, .. }
+        ));
         game
     }
 
     fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
         let mut game = Game::with_units(Board::dungeon(), units, &mut Zero);
-        game.phase = Phase::ExplorerActivation { unit: 2, dice: vec![Die { value, spent: false }], selected_die: Some(0) };
+        game.phase = Phase::ExplorerActivation {
+            unit: 2,
+            dice: vec![Die {
+                value,
+                spent: false,
+            }],
+            selected_die: Some(0),
+        };
         game
     }
 
     fn default_view(game: &Game) -> (HudLayout, View) {
         let hud = HudLayout::new(vec2(1280.0, 800.0));
         let f = Framing::of(&game.board);
-        (hud, OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas()))
+        (
+            hud,
+            OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas()),
+        )
     }
 
     fn sphere_px(game: &Game, view: &View, id: UnitId) -> Vec2 {
@@ -197,7 +223,8 @@ mod tests {
     }
 
     fn ground_px(view: &View, h: Hex) -> Vec2 {
-        view.project(hex_corner(world_of(h), 3, 0.8 * crate::view::HEX_R)).unwrap()
+        view.project(hex_corner(world_of(h), 3, 0.8 * crate::view::HEX_R))
+            .unwrap()
     }
 
     #[test]
@@ -211,7 +238,10 @@ mod tests {
         ];
         let mut game = explorer_2_holds(units, 1);
         let (hud, view) = default_view(&game);
-        assert_eq!(Aim::resolve(sphere_px(&game, &view, 3), &hud, &view, &game).click(), Some(Command::Move(dest)));
+        assert_eq!(
+            Aim::resolve(sphere_px(&game, &view, 3), &hud, &view, &game).click(),
+            Some(Command::Move(dest))
+        );
         let cmd = Aim::resolve(ground_px(&view, dest), &hud, &view, &game).click();
         assert_eq!(cmd, Some(Command::Move(dest)));
         cmd.unwrap().apply(&mut game, &mut Zero);
@@ -247,8 +277,14 @@ mod tests {
         ];
         let game = explorer_2_holds(units, 6);
         let (hud, view) = default_view(&game);
-        assert_eq!(Aim::resolve(ground_px(&view, target), &hud, &view, &game).click(), Some(Command::Attack(1)));
-        assert_eq!(Aim::resolve(sphere_px(&game, &view, 4), &hud, &view, &game).click(), Some(Command::Attack(4)));
+        assert_eq!(
+            Aim::resolve(ground_px(&view, target), &hud, &view, &game).click(),
+            Some(Command::Attack(1))
+        );
+        assert_eq!(
+            Aim::resolve(sphere_px(&game, &view, 4), &hud, &view, &game).click(),
+            Some(Command::Attack(4))
+        );
     }
 
     #[test]
@@ -259,7 +295,10 @@ mod tests {
             let mut rects = vec![l.side_panel, l.end_button];
             rects.extend(l.dice);
             for r in &rects {
-                assert!(screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())), "{w}x{h} {r:?}");
+                assert!(
+                    screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
+                    "{w}x{h} {r:?}"
+                );
             }
             for (i, a) in rects.iter().enumerate() {
                 for b in &rects[i + 1..] {
@@ -267,15 +306,25 @@ mod tests {
                 }
             }
             for p in l.help {
-                assert!(p.y > l.dice[0].bottom() + 12.0 * l.scale && p.y < h, "{w}x{h} help {p:?}");
+                assert!(
+                    p.y > l.dice[0].bottom() + 12.0 * l.scale && p.y < h,
+                    "{w}x{h} help {p:?}"
+                );
             }
             let c = l.canvas();
             assert!(c.stage.right() <= l.side_panel.x && c.stage.y >= l.top_bar.bottom());
             assert!(c.stage.bottom() <= l.tray.y && l.side_panel.bottom() <= l.tray.y);
             for r in l.dice.iter().chain([&l.end_button]) {
-                assert!(l.tray.contains(r.point()) && l.tray.contains(vec2(r.right(), r.bottom())), "{w}x{h} {r:?}");
+                assert!(
+                    l.tray.contains(r.point()) && l.tray.contains(vec2(r.right(), r.bottom())),
+                    "{w}x{h} {r:?}"
+                );
             }
-            assert!(c.stage.w > 0.35 * w && c.stage.h > 0.35 * h, "{w}x{h} stage {:?}", c.stage);
+            assert!(
+                c.stage.w > 0.35 * w && c.stage.h > 0.35 * h,
+                "{w}x{h} stage {:?}",
+                c.stage
+            );
         }
     }
 
@@ -287,17 +336,32 @@ mod tests {
             let hud = HudLayout::new(vec2(w, h));
             let view = OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas());
             let d2 = hud.dice[2].center();
-            assert_eq!(Aim::resolve(d2, &hud, &view, &game).click(), Some(Command::SelectDie(2)));
+            assert_eq!(
+                Aim::resolve(d2, &hud, &view, &game).click(),
+                Some(Command::SelectDie(2))
+            );
             let e = hud.end_button.center();
-            assert_eq!(Aim::resolve(e, &hud, &view, &game).click(), Some(Command::EndActivation));
-            assert_eq!(Aim::resolve(hud.side_panel.center(), &hud, &view, &game).click(), None);
+            assert_eq!(
+                Aim::resolve(e, &hud, &view, &game).click(),
+                Some(Command::EndActivation)
+            );
+            assert_eq!(
+                Aim::resolve(hud.side_panel.center(), &hud, &view, &game).click(),
+                None
+            );
             let tray_gap = vec2(hud.end_button.right() + 20.0, hud.tray.center().y);
-            assert_eq!(Aim::resolve(tray_gap, &hud, &view, &game), Aim::Hud(HudHit::Chrome));
+            assert_eq!(
+                Aim::resolve(tray_gap, &hud, &view, &game),
+                Aim::Hud(HudHit::Chrome)
+            );
         }
         game.phase = Phase::Victory;
         let hud = HudLayout::new(vec2(1280.0, 800.0));
         let view = OrbitCamera::default().view(&f, hud.canvas());
-        assert_eq!(Aim::resolve(hud.dice[0].center(), &hud, &view, &game), Aim::Nothing);
+        assert_eq!(
+            Aim::resolve(hud.dice[0].center(), &hud, &view, &game),
+            Aim::Nothing
+        );
     }
 
     /// The whole input path minus the window: pixel -> Aim -> Command -> Game.
@@ -309,7 +373,10 @@ mod tests {
                 let mut game = explorer_turn();
                 let hud = HudLayout::new(vec2(w, h));
                 let mut cam = OrbitCamera::default(); // zoom 1 keeps the whole board on stage at any yaw
-                let orbit = CameraInput { orbit_drag_px: vec2(-yaw / 0.006, 0.0), ..Default::default() };
+                let orbit = CameraInput {
+                    orbit_drag_px: vec2(-yaw / 0.006, 0.0),
+                    ..Default::default()
+                };
                 cam.apply(&orbit, 0.0, &f, hud.canvas());
                 let view = cam.view(&f, hud.canvas());
 
@@ -324,7 +391,11 @@ mod tests {
                 click(&mut game, hud.dice[0].center());
                 let dest = Hex::from_offset(3, 1);
                 let p = view.project(world_of(dest)).unwrap();
-                assert_eq!(click(&mut game, p), Some(Command::Move(dest)), "{w}x{h} yaw {yaw}");
+                assert_eq!(
+                    click(&mut game, p),
+                    Some(Command::Move(dest)),
+                    "{w}x{h} yaw {yaw}"
+                );
                 assert_eq!(game.unit(2).unwrap().pos, dest);
             }
         }
@@ -335,28 +406,64 @@ mod tests {
         let target = Hex::from_offset(2, 1);
         let mut game = Game::with_units(
             Board::dungeon(),
-            vec![Unit::new(1, Kind::Drone, target), Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1))],
+            vec![
+                Unit::new(1, Kind::Drone, target),
+                Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
+            ],
             &mut Zero,
         );
-        game.phase = Phase::ExplorerActivation { unit: 2, dice: vec![Die { value: 6, spent: false }], selected_die: None };
+        game.phase = Phase::ExplorerActivation {
+            unit: 2,
+            dice: vec![Die {
+                value: 6,
+                spent: false,
+            }],
+            selected_die: None,
+        };
         let f = Framing::of(&game.board);
         let hud = HudLayout::new(vec2(1280.0, 800.0));
         let c = hud.canvas();
         let mut cam = OrbitCamera::framed(&f, &game.board, c);
         let toward = cam.view(&f, c).project(world_of(target)).unwrap();
         for _ in 0..12 {
-            cam.apply(&CameraInput { cursor: toward, wheel: 1.0, ..Default::default() }, 0.016, &f, c);
+            cam.apply(
+                &CameraInput {
+                    cursor: toward,
+                    wheel: 1.0,
+                    ..Default::default()
+                },
+                0.016,
+                &f,
+                c,
+            );
         }
         let mid = c.stage.center();
-        cam.apply(&CameraInput { cursor: mid, pan_drag_px: vec2(80.0, 40.0), ..Default::default() }, 0.016, &f, c);
+        cam.apply(
+            &CameraInput {
+                cursor: mid,
+                pan_drag_px: vec2(80.0, 40.0),
+                ..Default::default()
+            },
+            0.016,
+            &f,
+            c,
+        );
         let view = cam.view(&f, c);
 
         let drone = placements(&game).into_iter().find(|p| p.id == 1).unwrap();
-        for p in [hud.dice[0].center(), view.project(drone.centre + vec3(0.0, 0.5 * drone.radius, 0.0)).unwrap()] {
+        for p in [
+            hud.dice[0].center(),
+            view.project(drone.centre + vec3(0.0, 0.5 * drone.radius, 0.0))
+                .unwrap(),
+        ] {
             if let Some(cmd) = Aim::resolve(p, &hud, &view, &game).click() {
                 cmd.apply(&mut game, &mut Zero);
             }
         }
-        assert!(game.unit(1).is_none_or(|u| u.hp < stats(Kind::Drone).max_hp), "drone took the hit");
+        assert!(
+            game.unit(1)
+                .is_none_or(|u| u.hp < stats(Kind::Drone).max_hp),
+            "drone took the hit"
+        );
     }
 }

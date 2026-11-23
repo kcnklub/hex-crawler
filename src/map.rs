@@ -24,91 +24,84 @@ struct Piece {
 /// Cover must stand between two Open hexes of the piece. Panics, naming the piece, on any
 /// violation.
 const CATALOGUE: &[Piece] = &[
-    Piece { name: "Plinth", art: &[
-        r"    .   .",
-        r"",
-        r"  .   #   .",
-        r"",
-        r"    .   .",
-    ]},
-    Piece { name: "Gantry", art: &[
-        r".   .   .",
-        r" / \ / \ /",
-        r"  .   .   .",
-    ]},
-    Piece { name: "Causeway", art: &[
-        r".   .   .   .",
-        r"     / \ /",
-        r"  .   .   .   .",
-    ]},
-    Piece { name: "Rampart", art: &[
-        r"#   #   #",
-        r"",
-        r"  . | . | .",
-        r"",
-        r"    .   .",
-    ]},
-    Piece { name: "Doorway", art: &[
-        r"    .   .   .",
-        r"     / \ / \",
-        r"  #   .   .   #",
-    ]},
-    Piece { name: "Stair", art: &[
-        r". | .",
-        r"",
-        r"  . | .   .",
-        r"",
-        r"    . | .   #",
-    ]},
-    Piece { name: "Wedge", art: &[
-        r".   .   .",
-        r"",
-        r"  .   .",
-        r"   / \",
-        r"    .",
-    ]},
-    Piece { name: "Bastion", art: &[
-        r"    #   .",
-        r"",
-        r"  . | .   .",
-        r"     \ /",
-        r"    .   .   #",
-    ]},
-    Piece { name: "Bulwark", art: &[
-        r".   .   .   #",
-        r" / \ / \",
-        r"  .   .   #",
-    ]},
-    Piece { name: "Cloister", art: &[
-        r"    .   .",
-        r"     / \",
-        r"  . | . | .",
-        r"",
-        r"    #   #",
-    ]},
-    Piece { name: "Spur", art: &[
-        r"#",
-        r"",
-        r"  . | .",
-        r"     \",
-        r"    . | .",
-        r"       \",
-        r"      . | .",
-    ]},
-    Piece { name: "Gatehouse", art: &[
-        r"    .   .",
-        r"       \",
-        r"  #   . | .   #",
-        r"       /",
-        r"    .   .",
-    ]},
-    Piece { name: "Redoubt", art: &[
-        r"    .   .",
-        r"     / \",
-        r"  . | . | .",
-        r"     \ /",
-        r"    .   .",
-    ]},
+    Piece {
+        name: "Plinth",
+        art: &[r"    .   .", r"", r"  .   #   .", r"", r"    .   ."],
+    },
+    Piece {
+        name: "Gantry",
+        art: &[r".   .   .", r" / \ / \ /", r"  .   .   ."],
+    },
+    Piece {
+        name: "Causeway",
+        art: &[r".   .   .   .", r"     / \ /", r"  .   .   .   ."],
+    },
+    Piece {
+        name: "Rampart",
+        art: &[r"#   #   #", r"", r"  . | . | .", r"", r"    .   ."],
+    },
+    Piece {
+        name: "Doorway",
+        art: &[r"    .   .   .", r"     / \ / \", r"  #   .   .   #"],
+    },
+    Piece {
+        name: "Stair",
+        art: &[r". | .", r"", r"  . | .   .", r"", r"    . | .   #"],
+    },
+    Piece {
+        name: "Wedge",
+        art: &[r".   .   .", r"", r"  .   .", r"   / \", r"    ."],
+    },
+    Piece {
+        name: "Bastion",
+        art: &[
+            r"    #   .",
+            r"",
+            r"  . | .   .",
+            r"     \ /",
+            r"    .   .   #",
+        ],
+    },
+    Piece {
+        name: "Bulwark",
+        art: &[r".   .   .   #", r" / \ / \", r"  .   .   #"],
+    },
+    Piece {
+        name: "Cloister",
+        art: &[r"    .   .", r"     / \", r"  . | . | .", r"", r"    #   #"],
+    },
+    Piece {
+        name: "Spur",
+        art: &[
+            r"#",
+            r"",
+            r"  . | .",
+            r"     \",
+            r"    . | .",
+            r"       \",
+            r"      . | .",
+        ],
+    },
+    Piece {
+        name: "Gatehouse",
+        art: &[
+            r"    .   .",
+            r"       \",
+            r"  #   . | .   #",
+            r"       /",
+            r"    .   .",
+        ],
+    },
+    Piece {
+        name: "Redoubt",
+        art: &[
+            r"    .   .",
+            r"     / \",
+            r"  . | . | .",
+            r"     \ /",
+            r"    .   .",
+        ],
+    },
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -135,7 +128,10 @@ impl Shape {
     }
 
     fn open(&self) -> impl Iterator<Item = Hex> + '_ {
-        self.cells.iter().filter(|&(_, &t)| t == Terrain::Open).map(|(&h, _)| h)
+        self.cells
+            .iter()
+            .filter(|&(_, &t)| t == Terrain::Open)
+            .map(|(&h, _)| h)
     }
 }
 
@@ -149,7 +145,10 @@ impl Piece {
                     continue;
                 }
                 let (x, l) = (x as i32, l as i32);
-                assert!((x - l).rem_euclid(2) == 0, "{name}: line {l} column {x} is between sites");
+                assert!(
+                    (x - l).rem_euclid(2) == 0,
+                    "{name}: line {l} column {x} is between sites"
+                );
                 let (sq, sr) = ((x - l) / 2, l);
                 let pair = |a: Hex, step: Hex| Edge::between(a, a + step);
                 match (sq.rem_euclid(2), sr.rem_euclid(2), ch) {
@@ -169,7 +168,8 @@ impl Piece {
                         cover.insert(pair(Hex::new(sq / 2, (sr - 1) / 2), Hex::new(0, 1)));
                     }
                     (pq, pr, _) => {
-                        let site = ["hex", "NW/SE border", "E/W border", "NE/SW border"][(2 * pq + pr) as usize];
+                        let site = ["hex", "NW/SE border", "E/W border", "NE/SW border"]
+                            [(2 * pq + pr) as usize];
                         panic!("{name}: {ch:?} at line {l} column {x} does not fit a {site}")
                     }
                 }
@@ -177,7 +177,10 @@ impl Piece {
         }
         for e in &cover {
             for h in e.hexes() {
-                assert!(cells.get(&h) == Some(&Terrain::Open), "{name}: cover {e:?} faces {h:?}, not an open hex of the piece");
+                assert!(
+                    cells.get(&h) == Some(&Terrain::Open),
+                    "{name}: cover {e:?} faces {h:?}, not an open hex of the piece"
+                );
             }
         }
         Shape { cells, cover }
@@ -186,10 +189,17 @@ impl Piece {
 
 pub fn generate(rng: &mut impl Rng) -> Board {
     let placed = assemble(rng);
-    let cells = placed
-        .iter()
-        .enumerate()
-        .flat_map(|(i, s)| s.cells.iter().map(move |(&h, &terrain)| (h, Cell { terrain, piece: i as u8 })));
+    let cells = placed.iter().enumerate().flat_map(|(i, s)| {
+        s.cells.iter().map(move |(&h, &terrain)| {
+            (
+                h,
+                Cell {
+                    terrain,
+                    piece: i as u8,
+                },
+            )
+        })
+    });
     let cover = placed.iter().flat_map(|s| s.cover.iter().copied());
     Board::new(cells, cover)
 }
@@ -227,9 +237,16 @@ fn placements(piece: &Shape, map: &BTreeMap<Hex, Terrain>) -> Vec<Shape> {
     let mut out = BTreeSet::new();
     for turns in 0..6 {
         let rotated = piece.moved(turns, ORIGIN);
-        let shifts: BTreeSet<Hex> = rotated.open().flat_map(|anchor| frontier.iter().map(move |&f| f - anchor)).collect();
+        let shifts: BTreeSet<Hex> = rotated
+            .open()
+            .flat_map(|anchor| frontier.iter().map(move |&f| f - anchor))
+            .collect();
         for shift in shifts {
-            if rotated.cells.keys().any(|&h| map.contains_key(&(h + shift))) {
+            if rotated
+                .cells
+                .keys()
+                .any(|&h| map.contains_key(&(h + shift)))
+            {
                 continue;
             }
             let cand = rotated.moved(0, shift);
@@ -275,7 +292,11 @@ mod tests {
     });
 
     fn open_hexes<'a>(cells: impl IntoIterator<Item = &'a (Hex, Terrain)>) -> BTreeSet<Hex> {
-        cells.into_iter().filter(|(_, t)| *t == Terrain::Open).map(|&(h, _)| h).collect()
+        cells
+            .into_iter()
+            .filter(|(_, t)| *t == Terrain::Open)
+            .map(|&(h, _)| h)
+            .collect()
     }
 
     fn normalised(s: &Shape) -> Shape {
@@ -308,7 +329,9 @@ mod tests {
     fn each_cover_glyph_names_the_border_it_pictures() {
         let h = Hex::new;
         let only = |a: &'static [&'static str]| -> Edge {
-            let [e] = art(a).cover.into_iter().collect::<Vec<_>>()[..] else { panic!("{a:?} is not one cover glyph") };
+            let [e] = art(a).cover.into_iter().collect::<Vec<_>>()[..] else {
+                panic!("{a:?} is not one cover glyph")
+            };
             e
         };
         let bar = only(&[r". | ."]);
@@ -322,7 +345,10 @@ mod tests {
             to - from
         };
         assert!(run(bar).x.abs() < 1e-5, "`|` stands upright in the art");
-        assert!(run(back).x * run(back).z > 0.0, "`\\` falls left to right, art down being world +z");
+        assert!(
+            run(back).x * run(back).z > 0.0,
+            "`\\` falls left to right, art down being world +z"
+        );
         assert!(run(slash).x * run(slash).z < 0.0, "`/` rises left to right");
     }
 
@@ -360,7 +386,12 @@ mod tests {
                 for shift in [ORIGIN, Hex::new(3, -2), Hex::new(-5, 7)] {
                     let m = s.moved(t, shift);
                     let open: BTreeSet<Hex> = m.open().collect();
-                    assert!(m.cover.iter().all(|e| e.hexes().iter().all(|h| open.contains(h))), "{m:?}");
+                    assert!(
+                        m.cover
+                            .iter()
+                            .all(|e| e.hexes().iter().all(|h| open.contains(h))),
+                        "{m:?}"
+                    );
                     assert_eq!(m.cover.len(), s.cover.len());
                     assert_eq!(normalised(&m.moved(6 - t, ORIGIN)), normalised(&s));
                 }
@@ -376,24 +407,47 @@ mod tests {
             let shape = p.shape();
             let open: BTreeSet<Hex> = shape.open().collect();
             let cells = &shape.cells;
-            assert!((5..=8).contains(&cells.len()), "{}: {} hexes", p.name, cells.len());
+            assert!(
+                (5..=8).contains(&cells.len()),
+                "{}: {} hexes",
+                p.name,
+                cells.len()
+            );
             assert!(open.len() >= 4, "{}: {} open", p.name, open.len());
             for &h in &open {
                 let mut rest = open.clone();
                 rest.remove(&h);
-                assert!(connected(&rest), "{}: removing {h:?} splits its floor", p.name);
+                assert!(
+                    connected(&rest),
+                    "{}: removing {h:?} splits its floor",
+                    p.name
+                );
             }
-            assert_eq!(matching_pieces(&shape), vec![p.name], "{} is congruent to another piece", p.name);
+            assert_eq!(
+                matching_pieces(&shape),
+                vec![p.name],
+                "{} is congruent to another piece",
+                p.name
+            );
         }
         let shapes: Vec<Shape> = CATALOGUE.iter().map(|p| p.shape()).collect();
-        assert!(shapes.iter().filter(|s| !s.cover.is_empty()).count() * 3 >= CATALOGUE.len() * 2, "most pieces carry cover");
         assert!(
-            shapes.iter().any(|s| s.open().any(|h| h.neighbors().iter().all(|&n| s.cover.contains(&Edge::between(h, n))))),
+            shapes.iter().filter(|s| !s.cover.is_empty()).count() * 3 >= CATALOGUE.len() * 2,
+            "most pieces carry cover"
+        );
+        assert!(
+            shapes.iter().any(|s| s.open().any(|h| h
+                .neighbors()
+                .iter()
+                .all(|&n| s.cover.contains(&Edge::between(h, n))))),
             "some hex is covered on all six sides"
         );
         let total: usize = shapes.iter().map(|s| s.cells.len()).sum();
         let largest = shapes.iter().map(|s| s.cells.len()).max().unwrap();
-        assert!(total > TARGET_HEXES + largest, "the box holds only {total} hexes");
+        assert!(
+            total > TARGET_HEXES + largest,
+            "the box holds only {total} hexes"
+        );
     }
 
     #[test]
@@ -406,7 +460,10 @@ mod tests {
             for &h in &open {
                 let mut rest = open.clone();
                 rest.remove(&h);
-                assert!(connected(&rest), "a hostile unit on {h:?} would cut the map");
+                assert!(
+                    connected(&rest),
+                    "a hostile unit on {h:?} would cut the map"
+                );
             }
         }
     }
@@ -417,14 +474,24 @@ mod tests {
             let piece_of: BTreeMap<Hex, u8> = board.cells().map(|(h, c)| (h, c.piece)).collect();
             let mut by_piece: BTreeMap<u8, Shape> = BTreeMap::new();
             for (h, c) in board.cells() {
-                by_piece.entry(c.piece).or_default().cells.insert(h, c.terrain);
+                by_piece
+                    .entry(c.piece)
+                    .or_default()
+                    .cells
+                    .insert(h, c.terrain);
             }
             for e in board.cover_edges() {
-                by_piece.get_mut(&piece_of[&e.hexes()[0]]).unwrap().cover.insert(e);
+                by_piece
+                    .get_mut(&piece_of[&e.hexes()[0]])
+                    .unwrap()
+                    .cover
+                    .insert(e);
             }
             let mut used = HashSet::new();
             for shape in by_piece.values() {
-                let [name] = matching_pieces(shape)[..] else { panic!("{shape:?} is no whole piece") };
+                let [name] = matching_pieces(shape)[..] else {
+                    panic!("{shape:?} is no whole piece")
+                };
                 assert!(used.insert(name), "{name} used twice");
             }
         }
@@ -437,53 +504,107 @@ mod tests {
             let cells: BTreeMap<Hex, Cell> = board.cells().collect();
             for e in board.cover_edges() {
                 let [a, b] = e.hexes().map(|h| cells[&h]);
-                assert!(a.terrain == Terrain::Open && b.terrain == Terrain::Open, "cover {e:?} faces a blocked hex");
+                assert!(
+                    a.terrain == Terrain::Open && b.terrain == Terrain::Open,
+                    "cover {e:?} faces a blocked hex"
+                );
                 assert_eq!(a.piece, b.piece, "cover {e:?} spans a seam");
             }
             with_cover += usize::from(board.cover_edges().next().is_some());
         }
-        assert!(with_cover > BOARDS.len() * 9 / 10, "only {with_cover} of {} boards carry cover", BOARDS.len());
+        assert!(
+            with_cover > BOARDS.len() * 9 / 10,
+            "only {with_cover} of {} boards carry cover",
+            BOARDS.len()
+        );
     }
 
     #[test]
     fn same_seed_same_board() {
         let again = generate(&mut Lcg(42));
-        assert_eq!(BOARDS[42].cells().collect::<Vec<_>>(), again.cells().collect::<Vec<_>>());
-        assert_eq!(BOARDS[42].cover_edges().collect::<Vec<_>>(), again.cover_edges().collect::<Vec<_>>());
+        assert_eq!(
+            BOARDS[42].cells().collect::<Vec<_>>(),
+            again.cells().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            BOARDS[42].cover_edges().collect::<Vec<_>>(),
+            again.cover_edges().collect::<Vec<_>>()
+        );
     }
 
     #[test]
     fn distinct_seeds_give_many_distinct_boards() {
         let layouts: BTreeSet<Shape> = BOARDS[..SEEDS]
             .iter()
-            .map(|b| Shape { cells: b.cells().map(|(h, c)| (h, c.terrain)).collect(), cover: b.cover_edges().collect() })
+            .map(|b| Shape {
+                cells: b.cells().map(|(h, c)| (h, c.terrain)).collect(),
+                cover: b.cover_edges().collect(),
+            })
             .collect();
-        assert!(layouts.len() > SEEDS * 95 / 100, "only {} distinct layouts", layouts.len());
+        assert!(
+            layouts.len() > SEEDS * 95 / 100,
+            "only {} distinct layouts",
+            layouts.len()
+        );
     }
 
     fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
-        BOARDS.iter().zip(0..).map(move |(b, s)| (b, b.deployment(4, groups, spawn_gap(), &mut Lcg(s))))
+        BOARDS
+            .iter()
+            .zip(0..)
+            .map(move |(b, s)| (b, b.deployment(4, groups, spawn_gap(), &mut Lcg(s))))
     }
 
     fn assert_spawns_open_reachable_and_distinct(board: &Board, d: &Deployment) {
-        let spawns: Vec<Hex> = d.explorers.iter().chain(d.groups.iter().flatten()).copied().collect();
-        assert_eq!(spawns.iter().collect::<HashSet<_>>().len(), spawns.len(), "{d:?}");
-        assert!(spawns.iter().all(|&h| board.terrain(h) == Some(Terrain::Open)), "{d:?}");
+        let spawns: Vec<Hex> = d
+            .explorers
+            .iter()
+            .chain(d.groups.iter().flatten())
+            .copied()
+            .collect();
+        assert_eq!(
+            spawns.iter().collect::<HashSet<_>>().len(),
+            spawns.len(),
+            "{d:?}"
+        );
+        assert!(
+            spawns
+                .iter()
+                .all(|&h| board.terrain(h) == Some(Terrain::Open)),
+            "{d:?}"
+        );
         let everywhere = board.reachable(d.explorers[0], u32::MAX, &Traffic::default());
         assert!(spawns[1..].iter().all(|h| everywhere.contains(h)), "{d:?}");
         for g in &d.groups {
-            assert!(connected(&g.iter().copied().collect()), "group {g:?} is split");
+            assert!(
+                connected(&g.iter().copied().collect()),
+                "group {g:?} is split"
+            );
         }
     }
 
     fn assert_groups_keep_spawn_gap(board: &Board, d: &Deployment) {
         let none = Traffic::default();
-        let SpawnGap { min_center_distance, min_enemy_distance } = spawn_gap();
+        let SpawnGap {
+            min_center_distance,
+            min_enemy_distance,
+        } = spawn_gap();
         for &e in &d.explorers {
             let too_close_for_enemies = board.reachable(e, min_enemy_distance - 1, &none);
-            assert!(d.groups.iter().flatten().all(|z| !too_close_for_enemies.contains(z)), "a drone can zap {e:?} on its first activation");
+            assert!(
+                d.groups
+                    .iter()
+                    .flatten()
+                    .all(|z| !too_close_for_enemies.contains(z)),
+                "a drone can zap {e:?} on its first activation"
+            );
             let too_close_for_centers = board.reachable(e, min_center_distance - 1, &none);
-            assert!(d.groups.iter().all(|g| !too_close_for_centers.contains(&g[0])), "a group reaches {e:?} in one exchange");
+            assert!(
+                d.groups
+                    .iter()
+                    .all(|g| !too_close_for_centers.contains(&g[0])),
+                "a group reaches {e:?} in one exchange"
+            );
         }
     }
 
@@ -492,19 +613,30 @@ mod tests {
         let mut full = 0;
         for (board, d) in deployments(&[4; 4]) {
             assert_eq!(d.explorers.len(), 4);
-            assert!((2..=4).contains(&d.groups.len()), "{} groups", d.groups.len());
+            assert!(
+                (2..=4).contains(&d.groups.len()),
+                "{} groups",
+                d.groups.len()
+            );
             assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
             assert_spawns_open_reachable_and_distinct(board, &d);
             assert_groups_keep_spawn_gap(board, &d);
             full += usize::from(d.groups.len() == 4);
         }
-        assert!(full >= BOARDS.len() * 95 / 100, "only {full} of {} boards fit 4 groups", BOARDS.len());
+        assert!(
+            full >= BOARDS.len() * 95 / 100,
+            "only {full} of {} boards fit 4 groups",
+            BOARDS.len()
+        );
     }
 
     #[test]
     fn deployment_places_several_groups_disjoint_and_contiguous() {
         for (board, d) in deployments(&[3, 2]) {
-            assert_eq!(d.groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![3, 2]);
+            assert_eq!(
+                d.groups.iter().map(Vec::len).collect::<Vec<_>>(),
+                vec![3, 2]
+            );
             assert_spawns_open_reachable_and_distinct(board, &d);
         }
     }
@@ -512,7 +644,11 @@ mod tests {
     #[test]
     fn deployment_stops_when_no_safe_room() {
         for (board, d) in deployments(&[4; 20]) {
-            assert!((1..20).contains(&d.groups.len()), "{} groups", d.groups.len());
+            assert!(
+                (1..20).contains(&d.groups.len()),
+                "{} groups",
+                d.groups.len()
+            );
             assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
             assert_spawns_open_reachable_and_distinct(board, &d);
             assert_groups_keep_spawn_gap(board, &d);
@@ -521,7 +657,13 @@ mod tests {
 
     #[test]
     fn group_center_varies_with_rng_on_some_board() {
-        let varies = |b: &Board| (0..8).map(|s| b.deployment(4, &[4], spawn_gap(), &mut Lcg(s)).groups[0][0]).collect::<HashSet<_>>().len() > 1;
+        let varies = |b: &Board| {
+            (0..8)
+                .map(|s| b.deployment(4, &[4], spawn_gap(), &mut Lcg(s)).groups[0][0])
+                .collect::<HashSet<_>>()
+                .len()
+                > 1
+        };
         assert!(BOARDS.iter().any(varies));
     }
 }

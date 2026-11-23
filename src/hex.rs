@@ -71,7 +71,9 @@ impl Sub for Hex {
 
 #[cfg(test)]
 pub fn connected(hexes: &BTreeSet<Hex>) -> bool {
-    let Some(&start) = hexes.first() else { return true };
+    let Some(&start) = hexes.first() else {
+        return true;
+    };
     let (mut seen, mut stack) = (BTreeSet::from([start]), vec![start]);
     while let Some(h) = stack.pop() {
         for n in h.neighbors() {
@@ -118,7 +120,10 @@ impl Edge {
     /// Panics unless `a` and `b` are neighbours.
     pub fn between(a: Hex, b: Hex) -> Edge {
         assert_eq!(a.distance(b), 1, "{a:?} and {b:?} share no border");
-        Edge { lo: a.min(b), hi: a.max(b) }
+        Edge {
+            lo: a.min(b),
+            hi: a.max(b),
+        }
     }
 
     pub fn hexes(self) -> [Hex; 2] {
@@ -171,12 +176,18 @@ const MAX_CENTER_SLACK: u32 = 3;
 impl Board {
     /// Later cell entries for the same hex win. Panics unless every cover edge separates two
     /// Open cells.
-    pub fn new(cells: impl IntoIterator<Item = (Hex, Cell)>, cover: impl IntoIterator<Item = Edge>) -> Board {
+    pub fn new(
+        cells: impl IntoIterator<Item = (Hex, Cell)>,
+        cover: impl IntoIterator<Item = Edge>,
+    ) -> Board {
         let cells: BTreeMap<Hex, Cell> = cells.into_iter().collect();
         let cover: BTreeSet<Edge> = cover.into_iter().collect();
         for e in &cover {
             for h in e.hexes() {
-                assert!(cells.get(&h).is_some_and(|c| c.terrain == Terrain::Open), "cover {e:?} faces {h:?}");
+                assert!(
+                    cells.get(&h).is_some_and(|c| c.terrain == Terrain::Open),
+                    "cover {e:?} faces {h:?}"
+                );
             }
         }
         Board { cells, cover }
@@ -201,42 +212,77 @@ impl Board {
         self.cover.contains(&Edge::between(a, b))
     }
 
-    pub fn deployment(&self, explorers: usize, groups: &[usize], gap: SpawnGap, rng: &mut impl Rng) -> Deployment {
+    pub fn deployment(
+        &self,
+        explorers: usize,
+        groups: &[usize],
+        gap: SpawnGap,
+        rng: &mut impl Rng,
+    ) -> Deployment {
         let explorers = self.place_explorers(explorers);
         let groups = self.place_groups(&explorers, groups, gap, rng);
         Deployment { explorers, groups }
     }
 
     fn place_explorers(&self, count: usize) -> Vec<Hex> {
-        let from_far_end = self.walk_distances(&[self.find_far_end()], u32::MAX, &Traffic::default());
-        take_nearest(&from_far_end, count)
-            .unwrap_or_else(|| panic!("{} open hexes cannot fit {count} explorers", from_far_end.len()))
+        let from_far_end =
+            self.walk_distances(&[self.find_far_end()], u32::MAX, &Traffic::default());
+        take_nearest(&from_far_end, count).unwrap_or_else(|| {
+            panic!(
+                "{} open hexes cannot fit {count} explorers",
+                from_far_end.len()
+            )
+        })
     }
 
     fn find_far_end(&self) -> Hex {
-        let first_open = self.cells().find(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).expect("a board with open floor");
+        let first_open = self
+            .cells()
+            .find(|(_, c)| c.terrain == Terrain::Open)
+            .map(|(h, _)| h)
+            .expect("a board with open floor");
         let from_first_open = self.walk_distances(&[first_open], u32::MAX, &Traffic::default());
-        let (&far_end, _) = from_first_open.iter().max_by_key(|&(&h, &d)| (d, Reverse(h))).unwrap();
+        let (&far_end, _) = from_first_open
+            .iter()
+            .max_by_key(|&(&h, &d)| (d, Reverse(h)))
+            .unwrap();
         far_end
     }
 
-    fn place_groups(&self, explorers: &[Hex], sizes: &[usize], gap: SpawnGap, rng: &mut impl Rng) -> Vec<Vec<Hex>> {
+    fn place_groups(
+        &self,
+        explorers: &[Hex],
+        sizes: &[usize],
+        gap: SpawnGap,
+        rng: &mut impl Rng,
+    ) -> Vec<Vec<Hex>> {
         let no_traffic = Traffic::default();
         let distance_to_explorers = self.walk_distances(explorers, u32::MAX, &no_traffic);
         let mut distance_to_units = distance_to_explorers.clone();
-        let mut off_limits: HashSet<Hex> =
-            distance_to_explorers.iter().filter(|&(_, &d)| d < gap.min_enemy_distance).map(|(&h, _)| h).collect();
+        let mut off_limits: HashSet<Hex> = distance_to_explorers
+            .iter()
+            .filter(|&(_, &d)| d < gap.min_enemy_distance)
+            .map(|(&h, _)| h)
+            .collect();
         let mut groups = Vec::new();
         for &size in sizes {
             let possible_centers: Vec<Hex> = distance_to_units
                 .keys()
                 .copied()
-                .filter(|h| !off_limits.contains(h) && distance_to_explorers[h] >= gap.min_center_distance)
+                .filter(|h| {
+                    !off_limits.contains(h) && distance_to_explorers[h] >= gap.min_center_distance
+                })
                 .collect();
-            let Some(center) = pick_center(&possible_centers, &distance_to_units, rng) else { break };
-            let Some(group) = self.grow_group(center, size, &off_limits) else { break };
+            let Some(center) = pick_center(&possible_centers, &distance_to_units, rng) else {
+                break;
+            };
+            let Some(group) = self.grow_group(center, size, &off_limits) else {
+                break;
+            };
             for (h, d) in self.walk_distances(&group, u32::MAX, &no_traffic) {
-                distance_to_units.entry(h).and_modify(|old| *old = (*old).min(d));
+                distance_to_units
+                    .entry(h)
+                    .and_modify(|old| *old = (*old).min(d));
             }
             off_limits.extend(&group);
             groups.push(group);
@@ -266,7 +312,18 @@ impl Board {
         rect(8, 8, 7, 4); // south room
         rect(2, 5, 1, 5); // corridor west -> south
         rect(3, 9, 5, 1);
-        Board::new(floor.into_iter().map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })), [])
+        Board::new(
+            floor.into_iter().map(|h| {
+                (
+                    h,
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            }),
+            [],
+        )
     }
 
     fn passable(&self, hex: Hex, traffic: &Traffic) -> bool {
@@ -307,9 +364,9 @@ impl Board {
     /// not checked, so neighbours always see each other. Where the line runs exactly along a
     /// border, one open side is enough, so sight is the same in both directions.
     pub fn has_line_of_sight(&self, from: Hex, to: Hex) -> bool {
-        NUDGE_TO_EACH_SIDE
-            .into_iter()
-            .any(|nudge| hexes_between(from, to, nudge).all(|h| self.terrain(h) == Some(Terrain::Open)))
+        NUDGE_TO_EACH_SIDE.into_iter().any(|nudge| {
+            hexes_between(from, to, nudge).all(|h| self.terrain(h) == Some(Terrain::Open))
+        })
     }
 
     /// The hex within `max_steps` of `from` that is closest by walking distance to any of
@@ -325,7 +382,11 @@ impl Board {
         let score = |h: Hex| {
             (
                 to_target.get(&h).copied().unwrap_or(u32::MAX),
-                targets.iter().map(|&t| h.distance(t)).min().unwrap_or(u32::MAX),
+                targets
+                    .iter()
+                    .map(|&t| h.distance(t))
+                    .min()
+                    .unwrap_or(u32::MAX),
             )
         };
         let mut best = from;
@@ -355,11 +416,21 @@ fn hexes_between(from: Hex, to: Hex, (nudge_q, nudge_r): (f32, f32)) -> impl Ite
     })
 }
 
-fn pick_center(possible_centers: &[Hex], distance_to_units: &HashMap<Hex, u32>, rng: &mut impl Rng) -> Option<Hex> {
-    let farthest = possible_centers.iter().map(|h| distance_to_units[h]).max()?;
+fn pick_center(
+    possible_centers: &[Hex],
+    distance_to_units: &HashMap<Hex, u32>,
+    rng: &mut impl Rng,
+) -> Option<Hex> {
+    let farthest = possible_centers
+        .iter()
+        .map(|h| distance_to_units[h])
+        .max()?;
     let slack = MAX_CENTER_SLACK.min(farthest / 5);
-    let mut farthest_centers: Vec<Hex> =
-        possible_centers.iter().copied().filter(|h| distance_to_units[h] + slack >= farthest).collect();
+    let mut farthest_centers: Vec<Hex> = possible_centers
+        .iter()
+        .copied()
+        .filter(|h| distance_to_units[h] + slack >= farthest)
+        .collect();
     farthest_centers.sort();
     rng.choose(&farthest_centers).copied()
 }
@@ -382,7 +453,15 @@ mod tests {
     use crate::rng::doubles::Lcg;
 
     fn line_cells(len: i32) -> impl Iterator<Item = (Hex, Cell)> {
-        (0..len).map(|q| (Hex::new(q, 0), Cell { terrain: Terrain::Open, piece: 0 }))
+        (0..len).map(|q| {
+            (
+                Hex::new(q, 0),
+                Cell {
+                    terrain: Terrain::Open,
+                    piece: 0,
+                },
+            )
+        })
     }
 
     fn line_board(len: i32) -> Board {
@@ -481,10 +560,17 @@ mod tests {
 
     #[test]
     fn blocked_hexes_stop_movement() {
-        let board = Board::new((0..6).map(|q| {
-            let terrain = if q == 2 { Terrain::Blocked } else { Terrain::Open };
-            (Hex::new(q, 0), Cell { terrain, piece: 0 })
-        }), []);
+        let board = Board::new(
+            (0..6).map(|q| {
+                let terrain = if q == 2 {
+                    Terrain::Blocked
+                } else {
+                    Terrain::Open
+                };
+                (Hex::new(q, 0), Cell { terrain, piece: 0 })
+            }),
+            [],
+        );
         let got = board.reachable(Hex::new(0, 0), 5, &Traffic::default());
         assert_eq!(got, HashSet::from([Hex::new(1, 0)]));
     }
@@ -496,9 +582,16 @@ mod tests {
                 let h = Hex::new(q, r);
                 for n in h.neighbors() {
                     assert_eq!(Edge::between(h, n), Edge::between(n, h));
-                    assert_eq!(Edge::between(h, n).hexes(), if h < n { [h, n] } else { [n, h] });
+                    assert_eq!(
+                        Edge::between(h, n).hexes(),
+                        if h < n { [h, n] } else { [n, h] }
+                    );
                 }
-                let sides: HashSet<Edge> = h.neighbors().map(|n| Edge::between(h, n)).into_iter().collect();
+                let sides: HashSet<Edge> = h
+                    .neighbors()
+                    .map(|n| Edge::between(h, n))
+                    .into_iter()
+                    .collect();
                 assert_eq!(sides.len(), 6);
             }
         }
@@ -513,9 +606,18 @@ mod tests {
     #[test]
     fn cover_stands_between_hexes_but_never_blocks_movement() {
         let h = Hex::new;
-        let board = Board::new(line_cells(6), [Edge::between(h(1, 0), h(2, 0)), Edge::between(h(3, 0), h(4, 0))]);
+        let board = Board::new(
+            line_cells(6),
+            [
+                Edge::between(h(1, 0), h(2, 0)),
+                Edge::between(h(3, 0), h(4, 0)),
+            ],
+        );
         let none = Traffic::default();
-        assert_eq!(board.reachable(h(0, 0), 5, &none), line_board(6).reachable(h(0, 0), 5, &none));
+        assert_eq!(
+            board.reachable(h(0, 0), 5, &none),
+            line_board(6).reachable(h(0, 0), 5, &none)
+        );
         assert_eq!(board.step_toward(h(0, 0), &[h(5, 0)], 5, &none), h(5, 0));
         assert!(board.cover_between(h(2, 0), h(1, 0)));
         assert!(!board.cover_between(h(2, 0), h(3, 0)));
@@ -528,25 +630,51 @@ mod tests {
 
     #[test]
     fn a_blocked_hex_between_blocks_sight() {
-        let board = Board::new((0..6).map(|q| {
-            let terrain = if q == 3 { Terrain::Blocked } else { Terrain::Open };
-            (Hex::new(q, 0), Cell { terrain, piece: 0 })
-        }), []);
+        let board = Board::new(
+            (0..6).map(|q| {
+                let terrain = if q == 3 {
+                    Terrain::Blocked
+                } else {
+                    Terrain::Open
+                };
+                (Hex::new(q, 0), Cell { terrain, piece: 0 })
+            }),
+            [],
+        );
         assert!(!board.has_line_of_sight(Hex::new(0, 0), Hex::new(5, 0)));
         assert!(board.has_line_of_sight(Hex::new(0, 0), Hex::new(2, 0)));
     }
 
     #[test]
     fn void_between_blocks_sight() {
-        let hook = (0..7).flat_map(|q| [Hex::new(q, 0), Hex::new(q, -2)]).chain([Hex::new(6, -1)]);
-        let board = Board::new(hook.map(|h| (h, Cell { terrain: Terrain::Open, piece: 0 })), []);
+        let hook = (0..7)
+            .flat_map(|q| [Hex::new(q, 0), Hex::new(q, -2)])
+            .chain([Hex::new(6, -1)]);
+        let board = Board::new(
+            hook.map(|h| {
+                (
+                    h,
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            }),
+            [],
+        );
         assert!(!board.has_line_of_sight(Hex::new(0, 0), Hex::new(0, -2)));
     }
 
     #[test]
     fn cover_never_blocks_sight() {
         let h = Hex::new;
-        let board = Board::new(line_cells(6), [Edge::between(h(1, 0), h(2, 0)), Edge::between(h(3, 0), h(4, 0))]);
+        let board = Board::new(
+            line_cells(6),
+            [
+                Edge::between(h(1, 0), h(2, 0)),
+                Edge::between(h(3, 0), h(4, 0)),
+            ],
+        );
         assert!(board.has_line_of_sight(h(0, 0), h(5, 0)));
     }
 
@@ -571,7 +699,19 @@ mod tests {
         let around = |blocked: &[Hex]| {
             let hexes = [from, to, sides[0], sides[1]];
             Board::new(
-                hexes.map(|h| (h, Cell { terrain: if blocked.contains(&h) { Terrain::Blocked } else { Terrain::Open }, piece: 0 })),
+                hexes.map(|h| {
+                    (
+                        h,
+                        Cell {
+                            terrain: if blocked.contains(&h) {
+                                Terrain::Blocked
+                            } else {
+                                Terrain::Open
+                            },
+                            piece: 0,
+                        },
+                    )
+                }),
                 [],
             )
         };
@@ -585,10 +725,21 @@ mod tests {
     fn sight_is_the_same_both_ways_on_generated_maps() {
         for seed in 0..20 {
             let board = map::generate(&mut Lcg(seed));
-            let open: Vec<Hex> = board.cells().filter(|(_, c)| c.terrain == Terrain::Open).map(|(h, _)| h).collect();
+            let open: Vec<Hex> = board
+                .cells()
+                .filter(|(_, c)| c.terrain == Terrain::Open)
+                .map(|(h, _)| h)
+                .collect();
             for &a in &open {
-                for &b in open.iter().filter(|&&b| a.distance(b) <= MAX_ATTACK_DISTANCE) {
-                    assert_eq!(board.has_line_of_sight(a, b), board.has_line_of_sight(b, a), "seed {seed}: {a:?} and {b:?}");
+                for &b in open
+                    .iter()
+                    .filter(|&&b| a.distance(b) <= MAX_ATTACK_DISTANCE)
+                {
+                    assert_eq!(
+                        board.has_line_of_sight(a, b),
+                        board.has_line_of_sight(b, a),
+                        "seed {seed}: {a:?} and {b:?}"
+                    );
                 }
             }
         }
@@ -597,7 +748,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "faces")]
     fn cover_facing_void_is_rejected() {
-        Board::new(line_cells(6), [Edge::between(Hex::new(5, 0), Hex::new(6, 0))]);
+        Board::new(
+            line_cells(6),
+            [Edge::between(Hex::new(5, 0), Hex::new(6, 0))],
+        );
     }
 
     #[test]
