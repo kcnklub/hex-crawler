@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use crate::attack::{self, AttackOdds, AttackRoll};
+use crate::ability::{self, Effect, Loadout, Target};
+use crate::attack::{Attack, AttackRoll};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::hex::Hex;
@@ -20,6 +21,8 @@ pub enum Turn {
 pub enum Kind {
     Explorer,
     Drone,
+    #[cfg(test)]
+    TestExplorer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,12 +61,34 @@ pub enum Side {
     Enemies,
 }
 
+/// Explorers are played with action dice and their kind's abilities; enemies act on their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Explorer(Loadout),
+    Enemy,
+}
+
 pub struct Stats {
     pub name: &'static str,
     pub max_hp: i32,
-    pub move_hexes: u32,
     pub size: Size,
-    pub side: Side,
+    pub role: Role,
+}
+
+impl Stats {
+    pub fn side(&self) -> Side {
+        match self.role {
+            Role::Explorer(_) => Side::Explorers,
+            Role::Enemy => Side::Enemies,
+        }
+    }
+
+    pub fn loadout(&self) -> Option<Loadout> {
+        match self.role {
+            Role::Explorer(loadout) => Some(loadout),
+            Role::Enemy => None,
+        }
+    }
 }
 
 pub fn stats(kind: Kind) -> Stats {
@@ -71,23 +96,28 @@ pub fn stats(kind: Kind) -> Stats {
         Kind::Explorer => Stats {
             name: "Explorer",
             max_hp: 4,
-            move_hexes: 3,
             size: Size::Medium,
-            side: Side::Explorers,
+            role: Role::Explorer(ability::EXPLORER_ABILITIES),
         },
         Kind::Drone => Stats {
             name: "Spindle Drone",
             max_hp: 3,
-            move_hexes: 2,
             size: Size::Small,
-            side: Side::Enemies,
+            role: Role::Enemy,
+        },
+        #[cfg(test)]
+        Kind::TestExplorer => Stats {
+            name: "Test Explorer",
+            max_hp: 4,
+            size: Size::Medium,
+            role: Role::Explorer(ability::TEST_ABILITIES),
         },
     }
 }
 
 fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     let others_stats = || others.iter().map(|u| stats(u.kind));
-    if others_stats().any(|s| s.side != side) {
+    if others_stats().any(|s| s.side() != side) {
         Footing::Wall
     } else if fits(others_stats().map(|s| s.size).chain([size])) {
         Footing::Free
@@ -97,11 +127,8 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
 }
 
 pub fn spawn_gap() -> SpawnGap {
-    let (explorer_move, drone_move) = (
-        stats(Kind::Explorer).move_hexes,
-        stats(Kind::Drone).move_hexes,
-    );
-    let zap_reach = drone_move + 1;
+    let explorer_move = ability::EXPLORER_ABILITIES.max_move_distance();
+    let zap_reach = DRONE_MAX_MOVE_DISTANCE + 1;
     let one_exchange = explorer_move + zap_reach;
     SpawnGap {
         min_center_distance: one_exchange + 1,
@@ -114,8 +141,8 @@ const GROUP_SIZE: usize = 4;
 const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
 const DICE_PER_ACTIVATION: usize = 4;
-const DRONE_TO_HIT: u8 = 4;
-pub const MIN_ATTACK_DIE: u8 = 3;
+pub const DRONE_MAX_MOVE_DISTANCE: u32 = 2;
+pub const DRONE_MIN_HIT_ROLL: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
@@ -161,19 +188,12 @@ pub struct Die {
     pub spent: bool,
 }
 
+/// One thing the active explorer can do with the selected die: the loadout slot of an ability and
+/// what it is used on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Move,
-    Attack,
-}
-
-impl Action {
-    pub fn can_pay(self, die_value: u8) -> bool {
-        match self {
-            Action::Move => true,
-            Action::Attack => die_value >= MIN_ATTACK_DIE,
-        }
-    }
+pub struct AbilityUse {
+    pub ability: usize,
+    pub target: Target,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -181,15 +201,7 @@ pub enum ActionError {
     NotExplorerTurn,
     NoDieSelected,
     DieCannotPay,
-    OutOfReach,
-    NotAnAttackTarget,
-}
-
-/// An enemy the active explorer can attack with the selected die, and the odds of the attack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AttackTarget {
-    pub id: UnitId,
-    pub odds: AttackOdds,
+    NotATarget,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,7 +268,7 @@ impl Game {
                 .collect();
             let s = stats(u.kind);
             assert_eq!(
-                footing(s.size, s.side, &others),
+                footing(s.size, s.side(), &others),
                 Footing::Free,
                 "{} cannot stand on {:?}",
                 u.label(),
@@ -321,7 +333,7 @@ impl Game {
             .into_iter()
             .map(|(h, mut stack)| {
                 stack.retain(|u| u.id != mover);
-                (h, footing(s.size, s.side, &stack))
+                (h, footing(s.size, s.side(), &stack))
             })
             .filter(|&(_, f)| f != Footing::Free)
             .collect()
@@ -362,8 +374,8 @@ impl Game {
 
     fn begin_activation(&mut self, id: UnitId, rng: &mut impl Rng) {
         let kind = self.unit(id).expect("activating a living unit").kind;
-        self.phase = match kind {
-            Kind::Explorer => {
+        self.phase = match stats(kind).role {
+            Role::Explorer(_) => {
                 let dice: Vec<Die> = (0..DICE_PER_ACTIVATION)
                     .map(|_| Die {
                         value: rng.d6(),
@@ -379,7 +391,7 @@ impl Game {
                     selected_die: None,
                 }
             }
-            Kind::Drone => Phase::EnemyActivation {
+            Role::Enemy => Phase::EnemyActivation {
                 unit: id,
                 timer: ENEMY_DELAY,
             },
@@ -387,10 +399,18 @@ impl Game {
     }
 
     fn outcome_reached(&mut self) -> bool {
-        if !self.units.iter().any(|u| u.kind == Kind::Drone) {
+        if !self
+            .units
+            .iter()
+            .any(|u| stats(u.kind).side() == Side::Enemies)
+        {
             self.phase = Phase::Victory;
             self.say("All drones destroyed. Victory!".into());
-        } else if !self.units.iter().any(|u| u.kind == Kind::Explorer) {
+        } else if !self
+            .units
+            .iter()
+            .any(|u| stats(u.kind).side() == Side::Explorers)
+        {
             self.phase = Phase::Defeat;
             self.say("All explorers have fallen. Defeat.".into());
         } else {
@@ -422,7 +442,15 @@ impl Game {
         }
     }
 
-    fn selected(&self) -> Option<(UnitId, Die)> {
+    /// The active explorer's abilities, or `None` outside an explorer's activation.
+    pub fn active_loadout(&self) -> Option<Loadout> {
+        let Phase::ExplorerActivation { unit, .. } = self.phase else {
+            return None;
+        };
+        stats(self.unit(unit)?.kind).loadout()
+    }
+
+    fn selected_die(&self) -> Option<(UnitId, Die)> {
         match &self.phase {
             Phase::ExplorerActivation {
                 unit,
@@ -433,50 +461,87 @@ impl Game {
         }
     }
 
-    /// Hexes the active explorer can move to with the selected die.
-    pub fn move_targets(&self) -> HashSet<Hex> {
-        let Some((id, die)) = self.selected() else {
-            return HashSet::new();
-        };
-        let unit = self.unit(id).unwrap();
-        if !Action::Move.can_pay(die.value) {
-            return HashSet::new();
-        }
-        self.board
-            .reachable(unit.pos, stats(unit.kind).move_hexes, &self.traffic(id))
-    }
-
-    /// Enemies the active explorer can attack with the selected die: in range of the attack
-    /// table and in line of sight.
-    pub fn attack_targets(&self) -> Vec<AttackTarget> {
-        let Some((id, die)) = self.selected() else {
+    /// Every way the active explorer can spend the selected die, in loadout order. Empty without
+    /// a selected die.
+    pub fn uses(&self) -> Vec<AbilityUse> {
+        let (Some((user, die)), Some(loadout)) = (self.selected_die(), self.active_loadout())
+        else {
             return Vec::new();
         };
-        if !Action::Attack.can_pay(die.value) {
-            return Vec::new();
-        }
-        let pos = self.unit(id).unwrap().pos;
-        self.units
+        loadout
+            .abilities()
             .iter()
-            .filter(|u| u.kind == Kind::Drone)
-            .filter_map(|u| {
-                let odds = attack::odds_at(u.pos.distance(pos))?;
-                self.board
-                    .has_line_of_sight(pos, u.pos)
-                    .then_some(AttackTarget { id: u.id, odds })
+            .enumerate()
+            .filter(|(_, ability)| ability.can_pay(die.value))
+            .flat_map(|(ability, a)| {
+                self.targets_of(user, a.effect)
+                    .into_iter()
+                    .map(move |target| AbilityUse { ability, target })
             })
             .collect()
     }
 
-    fn check_selected(&self, action: Action) -> Result<(UnitId, Die), ActionError> {
+    fn targets_of(&self, user: UnitId, effect: Effect) -> Vec<Target> {
+        let pos = self.unit(user).expect("a living user").pos;
+        match effect {
+            Effect::Move { max_distance } => self
+                .board
+                .reachable(pos, max_distance, &self.traffic(user))
+                .into_iter()
+                .map(Target::Hex)
+                .collect(),
+            Effect::Attack(attack) => self
+                .attack_targets(user, attack)
+                .into_iter()
+                .map(Target::Unit)
+                .collect(),
+            Effect::Heal { .. } => {
+                let healer = self.unit(user).expect("a living user");
+                if healer.hp < stats(healer.kind).max_hp {
+                    vec![Target::Unit(user)]
+                } else {
+                    vec![]
+                }
+            }
+        }
+    }
+
+    fn attack_targets(&self, user: UnitId, attack: Attack) -> Vec<UnitId> {
+        let attacker = self.unit(user).expect("a living attacker");
+        let side = stats(attacker.kind).side();
+        self.units
+            .iter()
+            .filter(|u| stats(u.kind).side() != side)
+            .filter(|u| attack.table.odds_at(u.pos.distance(attacker.pos)).is_some())
+            .filter(|u| self.board.has_line_of_sight(attacker.pos, u.pos))
+            .map(|u| u.id)
+            .collect()
+    }
+
+    /// Spends the selected die on `chosen`, which must be one of `uses()`. A rejected use spends
+    /// nothing and rolls nothing. The die's face only pays; it never changes the effect.
+    pub fn use_ability(
+        &mut self,
+        chosen: AbilityUse,
+        rng: &mut impl Rng,
+    ) -> Result<(), ActionError> {
         if !matches!(self.phase, Phase::ExplorerActivation { .. }) {
             return Err(ActionError::NotExplorerTurn);
         }
-        let (id, die) = self.selected().ok_or(ActionError::NoDieSelected)?;
-        if !action.can_pay(die.value) {
+        let (user, die) = self.selected_die().ok_or(ActionError::NoDieSelected)?;
+        let ability = self
+            .active_loadout()
+            .and_then(|l| l.get(chosen.ability))
+            .ok_or(ActionError::NotATarget)?;
+        if !ability.can_pay(die.value) {
             return Err(ActionError::DieCannotPay);
         }
-        Ok((id, die))
+        if !self.uses().contains(&chosen) {
+            return Err(ActionError::NotATarget);
+        }
+        self.spend_selected();
+        self.perform(user, ability.effect, chosen.target, rng);
+        Ok(())
     }
 
     fn spend_selected(&mut self) {
@@ -489,50 +554,53 @@ impl Game {
         }
     }
 
-    pub fn try_move(&mut self, dest: Hex) -> Result<(), ActionError> {
-        let (id, _) = self.check_selected(Action::Move)?;
-        if !self.move_targets().contains(&dest) {
-            return Err(ActionError::OutOfReach);
+    fn perform(&mut self, user: UnitId, effect: Effect, target: Target, rng: &mut impl Rng) {
+        match (effect, target) {
+            (Effect::Move { .. }, Target::Hex(dest)) => {
+                self.units.iter_mut().find(|u| u.id == user).unwrap().pos = dest;
+            }
+            (Effect::Attack(attack), Target::Unit(victim)) => {
+                let distance = self
+                    .unit(user)
+                    .unwrap()
+                    .pos
+                    .distance(self.unit(victim).unwrap().pos);
+                let odds = attack
+                    .table
+                    .odds_at(distance)
+                    .expect("an offered target is in reach");
+                let AttackRoll { roll, outcome } = odds.roll(rng);
+                let (attacker, victim_label) = (
+                    self.unit(user).unwrap().label(),
+                    self.unit(victim).unwrap().label(),
+                );
+                self.say(format!(
+                    "{attacker} {} {victim_label} (rolled {roll})",
+                    outcome.verb()
+                ));
+                self.change_hp(victim, -attack.damage(outcome));
+                self.outcome_reached();
+            }
+            (Effect::Heal { hp }, Target::Unit(_)) => {
+                let healer = self.unit(user).unwrap();
+                let restored = hp.min(stats(healer.kind).max_hp - healer.hp);
+                let label = healer.label();
+                self.say(format!("{label} heals {label} for {restored}"));
+                self.change_hp(user, hp);
+            }
+            _ => unreachable!("targets_of offers each effect only the target kind it takes"),
         }
-        self.spend_selected();
-        let unit = self.units.iter_mut().find(|u| u.id == id).unwrap();
-        unit.pos = dest;
-        Ok(())
     }
 
-    /// Spends the selected die and rolls one attack d6 against the target's odds. The action
-    /// die only pays for the attack. A rejected attack spends nothing and rolls nothing.
-    pub fn try_attack(&mut self, target: UnitId, rng: &mut impl Rng) -> Result<(), ActionError> {
-        let (id, _) = self.check_selected(Action::Attack)?;
-        let odds = self
-            .attack_targets()
-            .into_iter()
-            .find(|t| t.id == target)
-            .ok_or(ActionError::NotAnAttackTarget)?
-            .odds;
-        self.spend_selected();
-        let AttackRoll { roll, outcome } = odds.roll(rng);
-        let (attacker, victim) = (
-            self.unit(id).unwrap().label(),
-            self.unit(target).unwrap().label(),
-        );
-        self.say(format!(
-            "{attacker} {} {victim} (rolled {roll})",
-            outcome.verb()
-        ));
-        self.damage(target, outcome.damage());
-        self.outcome_reached();
-        Ok(())
-    }
-
-    fn damage(&mut self, target: UnitId, amount: i32) {
-        let Some(unit) = self.units.iter_mut().find(|u| u.id == target) else {
+    /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.
+    fn change_hp(&mut self, id: UnitId, delta: i32) {
+        let Some(unit) = self.units.iter_mut().find(|u| u.id == id) else {
             return;
         };
-        unit.hp -= amount;
+        unit.hp = (unit.hp + delta).min(stats(unit.kind).max_hp);
         if unit.hp <= 0 {
             let label = unit.label();
-            self.units.retain(|u| u.id != target);
+            self.units.retain(|u| u.id != id);
             self.say(format!("{label} is destroyed"));
         }
     }
@@ -558,7 +626,7 @@ impl Game {
     fn adjacent_explorer(&self, pos: Hex) -> Option<UnitId> {
         self.units
             .iter()
-            .find(|u| u.kind == Kind::Explorer && u.pos.distance(pos) == 1)
+            .find(|u| stats(u.kind).side() == Side::Explorers && u.pos.distance(pos) == 1)
             .map(|u| u.id)
     }
 
@@ -568,13 +636,13 @@ impl Game {
             let prey: Vec<Hex> = self
                 .units
                 .iter()
-                .filter(|u| u.kind == Kind::Explorer)
+                .filter(|u| stats(u.kind).side() == Side::Explorers)
                 .map(|u| u.pos)
                 .collect();
             let dest = self.board.step_toward(
                 drone.pos,
                 &prey,
-                stats(drone.kind).move_hexes,
+                DRONE_MAX_MOVE_DISTANCE,
                 &self.traffic(id),
             );
             if dest != drone.pos {
@@ -586,12 +654,12 @@ impl Game {
         if let Some(victim) = self.adjacent_explorer(pos) {
             let roll = rng.d6();
             let victim_label = self.unit(victim).unwrap().label();
-            if roll >= DRONE_TO_HIT {
+            if roll >= DRONE_MIN_HIT_ROLL {
                 self.say(format!(
                     "{} zaps {victim_label} (rolled {roll})",
                     drone.label()
                 ));
-                self.damage(victim, 1);
+                self.change_hp(victim, -1);
             } else {
                 self.say(format!(
                     "{} misses {victim_label} (rolled {roll})",
@@ -604,8 +672,10 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
-    use crate::attack::MAX_ATTACK_DISTANCE;
+    use crate::ability::EXPLORER_ATTACK;
     use crate::board::{Cell, Terrain};
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
@@ -637,6 +707,36 @@ mod tests {
             &mut Script(faces.iter().map(|&f| f as u32 - 1).collect()),
         );
         game
+    }
+
+    const MOVE_SLOT: usize = 0;
+    const ATTACK_SLOT: usize = 1;
+    const HEAL_SLOT: usize = 2;
+    const HEAVY_ATTACK_SLOT: usize = 2;
+
+    fn move_to(game: &mut Game, dest: Hex) -> Result<(), ActionError> {
+        let chosen = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(dest),
+        };
+        game.use_ability(chosen, &mut Script(vec![]))
+    }
+
+    fn attack(game: &mut Game, target: UnitId, rng: &mut Script) -> Result<(), ActionError> {
+        let chosen = AbilityUse {
+            ability: ATTACK_SLOT,
+            target: Target::Unit(target),
+        };
+        game.use_ability(chosen, rng)
+    }
+
+    /// The targets the selected die offers to the ability in `slot`.
+    fn targets(game: &Game, slot: usize) -> Vec<Target> {
+        game.uses()
+            .into_iter()
+            .filter(|u| u.ability == slot)
+            .map(|u| u.target)
+            .collect()
     }
 
     fn spent_count(game: &Game) -> usize {
@@ -705,7 +805,7 @@ mod tests {
             [1, 2, 3, 4],
         );
         game.select_die(0);
-        assert_eq!(game.try_move(h(3)), Ok(()));
+        assert_eq!(move_to(&mut game, h(3)), Ok(()));
         assert_eq!(game.unit(1).unwrap().pos, h(3));
         assert_eq!(spent_count(&game), 1);
     }
@@ -720,7 +820,7 @@ mod tests {
             [1, 2, 3, 4],
         );
         game.select_die(0);
-        assert_eq!(game.try_move(h(4)), Err(ActionError::OutOfReach));
+        assert_eq!(move_to(&mut game, h(4)), Err(ActionError::NotATarget));
         assert_eq!(game.unit(1).unwrap().pos, h(0));
         assert_eq!(spent_count(&game), 0);
     }
@@ -735,9 +835,9 @@ mod tests {
             [1, 2, 3, 4],
         );
         game.select_die(0);
-        game.try_move(h(1)).unwrap();
+        move_to(&mut game, h(1)).unwrap();
         game.select_die(0);
-        assert_eq!(game.try_move(h(2)), Err(ActionError::NoDieSelected));
+        assert_eq!(move_to(&mut game, h(2)), Err(ActionError::NoDieSelected));
     }
 
     #[test]
@@ -751,7 +851,7 @@ mod tests {
         );
         game.select_die(0);
         assert_eq!(
-            game.try_attack(2, &mut Script(vec![])),
+            attack(&mut game, 2, &mut Script(vec![])),
             Err(ActionError::DieCannotPay)
         );
         assert_eq!(game.unit(2).unwrap().hp, 3);
@@ -771,8 +871,15 @@ mod tests {
         Script(vec![face - 1])
     }
 
+    /// The units the attack can be used on.
     fn target_ids(game: &Game) -> Vec<UnitId> {
-        game.attack_targets().iter().map(|t| t.id).collect()
+        targets(game, ATTACK_SLOT)
+            .into_iter()
+            .map(|t| match t {
+                Target::Unit(id) => id,
+                Target::Hex(h) => panic!("an attack offered hex {h:?}"),
+            })
+            .collect()
     }
 
     #[test]
@@ -780,17 +887,17 @@ mod tests {
         let mut game = drone_at(2);
         game.select_die(0);
         assert_eq!(target_ids(&game), [2]);
-        assert_eq!(game.try_attack(2, &mut roll(3)), Ok(()));
+        assert_eq!(attack(&mut game, 2, &mut roll(3)), Ok(()));
         assert_eq!(spent_count(&game), 1);
     }
 
     #[test]
     fn attack_rejects_a_drone_past_the_longest_attack() {
-        let mut game = drone_at(MAX_ATTACK_DISTANCE as i32 + 1);
+        let mut game = drone_at(EXPLORER_ATTACK.table.max_distance() as i32 + 1);
         game.select_die(0);
         assert_eq!(
-            game.try_attack(2, &mut roll(6)),
-            Err(ActionError::NotAnAttackTarget)
+            attack(&mut game, 2, &mut roll(6)),
+            Err(ActionError::NotATarget)
         );
         assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
     }
@@ -812,11 +919,11 @@ mod tests {
         let mut game = Game::with_units(Board::new(cells, []), units, &mut Script(vec![]));
         game.begin_activation(1, &mut Script(vec![2, 2, 2, 2]));
         game.select_die(0);
-        assert!(game.attack_targets().is_empty());
+        assert!(target_ids(&game).is_empty());
         let mut attack_roll = roll(6);
         assert_eq!(
-            game.try_attack(2, &mut attack_roll),
-            Err(ActionError::NotAnAttackTarget)
+            attack(&mut game, 2, &mut attack_roll),
+            Err(ActionError::NotATarget)
         );
         assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
         assert_eq!(attack_roll.0, [5], "no attack roll drawn");
@@ -832,7 +939,7 @@ mod tests {
             [6, 3, 1, 1],
         );
         game.select_die(0);
-        game.try_attack(2, &mut roll(1)).unwrap();
+        attack(&mut game, 2, &mut roll(1)).unwrap();
         assert_eq!(game.unit(2).unwrap().hp, 2);
     }
 
@@ -840,7 +947,7 @@ mod tests {
     fn crit_deals_three_and_destroys_a_drone() {
         let mut game = drone_at(1);
         game.select_die(0);
-        game.try_attack(2, &mut roll(6)).unwrap();
+        attack(&mut game, 2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
         assert_eq!(game.phase, Phase::Victory);
         assert!(
@@ -861,7 +968,7 @@ mod tests {
     fn long_attack_can_miss_and_still_spends_the_die() {
         let mut game = drone_at(4);
         game.select_die(0);
-        game.try_attack(2, &mut roll(4)).unwrap();
+        attack(&mut game, 2, &mut roll(4)).unwrap();
         assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 1));
         assert_eq!(
             game.log.last().unwrap(),
@@ -873,12 +980,194 @@ mod tests {
     fn attack_log_names_attacker_outcome_target_and_roll() {
         let mut game = drone_at(3);
         game.select_die(0);
-        game.try_attack(2, &mut roll(3)).unwrap();
+        attack(&mut game, 2, &mut roll(3)).unwrap();
         assert_eq!(game.unit(2).unwrap().hp, 2);
         assert_eq!(
             game.log.last().unwrap(),
             "Explorer 1 hits Spindle Drone 2 (rolled 3)"
         );
+    }
+
+    #[test]
+    fn a_die_offers_every_ability_it_pays_for_at_once() {
+        let mut game = drone_at(2);
+        game.select_die(0);
+        assert_eq!(
+            game.uses(),
+            [
+                AbilityUse {
+                    ability: MOVE_SLOT,
+                    target: Target::Hex(h(1))
+                },
+                AbilityUse {
+                    ability: ATTACK_SLOT,
+                    target: Target::Unit(2)
+                },
+            ],
+            "the drone walls off the corridor past h(1)"
+        );
+    }
+
+    #[test]
+    fn two_attacks_on_the_same_drone_are_told_apart_by_their_slot() {
+        let damage_dealt = |slot: usize| {
+            let units = vec![
+                Unit::new(1, Kind::TestExplorer, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+            ];
+            let mut game = explorer_turn(units, [3, 3, 3, 3]);
+            game.select_die(0);
+            let chosen = AbilityUse {
+                ability: slot,
+                target: Target::Unit(2),
+            };
+            game.use_ability(chosen, &mut roll(3)).unwrap();
+            3 - game.unit(2).unwrap().hp
+        };
+        assert_eq!(damage_dealt(ATTACK_SLOT), 1);
+        assert_eq!(damage_dealt(HEAVY_ATTACK_SLOT), 2);
+    }
+
+    #[test]
+    fn a_rejected_use_spends_nothing_and_rolls_nothing() {
+        let mut game = drone_at(2);
+        let mut attack_roll = roll(6);
+        let on = |ability: usize, target: Target| AbilityUse { ability, target };
+        assert_eq!(
+            game.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
+            Err(ActionError::NoDieSelected)
+        );
+        game.select_die(0);
+        for (rejected, why) in [
+            (on(MOVE_SLOT, Target::Unit(2)), "move takes a hex"),
+            (on(ATTACK_SLOT, Target::Hex(h(1))), "attack takes a unit"),
+            (on(HEAVY_ATTACK_SLOT, Target::Unit(2)), "past the loadout"),
+        ] {
+            assert_eq!(
+                game.use_ability(rejected, &mut attack_roll),
+                Err(ActionError::NotATarget),
+                "{why}"
+            );
+        }
+        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
+        assert_eq!(attack_roll.0, [5], "no attack roll drawn");
+        game.end_activation(&mut Script(vec![]));
+        assert_eq!(
+            game.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
+            Err(ActionError::NotExplorerTurn)
+        );
+        assert_eq!(attack_roll.0, [5], "no attack roll drawn");
+    }
+
+    fn heal_with(
+        game: &mut Game,
+        slot: usize,
+        target: UnitId,
+        rng: &mut Script,
+    ) -> Result<(), ActionError> {
+        let chosen = AbilityUse {
+            ability: slot,
+            target: Target::Unit(target),
+        };
+        game.use_ability(chosen, rng)
+    }
+
+    fn heal(game: &mut Game, target: UnitId, rng: &mut Script) -> Result<(), ActionError> {
+        heal_with(game, HEAL_SLOT, target, rng)
+    }
+
+    #[test]
+    fn any_die_offers_a_heal_on_yourself_when_wounded() {
+        let mut game = explorer_turn(
+            vec![Unit {
+                hp: 1,
+                ..Unit::new(1, Kind::Explorer, h(0))
+            }],
+            [1, 2, 3, 6],
+        );
+        for die in 0..4 {
+            game.select_die(die);
+            assert_eq!(targets(&game, HEAL_SLOT), [Target::Unit(1)], "die {die}");
+        }
+    }
+
+    #[test]
+    fn healing_yourself_spends_the_selected_die_and_stops_at_max_hp() {
+        let mut game = explorer_turn(
+            vec![Unit {
+                hp: 2,
+                ..Unit::new(1, Kind::Explorer, h(0))
+            }],
+            [1, 2, 3, 4],
+        );
+        game.select_die(2);
+        heal(&mut game, 1, &mut Script(vec![])).unwrap();
+        assert_eq!(game.unit(1).unwrap().hp, 3);
+        assert_eq!(
+            game.log.last().unwrap(),
+            "Explorer 1 heals Explorer 1 for 1"
+        );
+        let spent = |game: &Game| -> Vec<bool> {
+            match &game.phase {
+                Phase::ExplorerActivation { dice, .. } => dice.iter().map(|d| d.spent).collect(),
+                _ => panic!("not an explorer activation"),
+            }
+        };
+        assert_eq!(spent(&game), [false, false, true, false]);
+        game.select_die(0);
+        heal(&mut game, 1, &mut Script(vec![])).unwrap();
+        assert_eq!(game.unit(1).unwrap().hp, 4);
+        assert_eq!(spent(&game), [true, false, true, false]);
+        game.select_die(1);
+        assert!(targets(&game, HEAL_SLOT).is_empty(), "already at max hp");
+        assert_eq!(
+            heal(&mut game, 1, &mut Script(vec![])),
+            Err(ActionError::NotATarget)
+        );
+        assert_eq!(spent_count(&game), 2);
+    }
+
+    #[test]
+    fn a_wounded_friend_is_never_offered_a_heal_even_on_your_hex() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit {
+                    hp: 1,
+                    ..Unit::new(2, Kind::Explorer, h(0))
+                },
+                Unit {
+                    hp: 1,
+                    ..Unit::new(3, Kind::Explorer, h(1))
+                },
+            ],
+            [6, 6, 6, 6],
+        );
+        game.select_die(0);
+        assert!(targets(&game, HEAL_SLOT).is_empty());
+        for friend in [2, 3] {
+            assert_eq!(
+                heal(&mut game, friend, &mut Script(vec![])),
+                Err(ActionError::NotATarget),
+                "friend {friend}"
+            );
+        }
+        assert_eq!(spent_count(&game), 0);
+    }
+
+    #[test]
+    fn heal_rolls_nothing() {
+        let mut game = explorer_turn(
+            vec![Unit {
+                hp: 2,
+                ..Unit::new(1, Kind::Explorer, h(0))
+            }],
+            [1, 1, 1, 1],
+        );
+        game.select_die(0);
+        let mut rng = Script(vec![5, 5]);
+        heal(&mut game, 1, &mut rng).unwrap();
+        assert_eq!(rng.0, [5, 5]);
     }
 
     #[test]
@@ -950,7 +1239,7 @@ mod tests {
             Unit::new(3, Kind::Drone, h(8)).in_group(1),
             Unit::new(4, Kind::Drone, h(10)).in_group(1),
         ]);
-        game.damage(3, 3);
+        game.change_hp(3, -3);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(4));
     }
@@ -990,7 +1279,7 @@ mod tests {
             [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]
         );
         game.select_die(0);
-        game.try_attack(2, &mut roll(6)).unwrap();
+        attack(&mut game, 2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
         game.end_activation(&mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(3));
@@ -1107,7 +1396,7 @@ mod tests {
             [1, 2, 3, 4],
         );
         game.select_die(0);
-        assert_eq!(game.try_move(h(2)), Ok(()));
+        assert_eq!(move_to(&mut game, h(2)), Ok(()));
         assert_eq!(
             game.stacks()[&h(2)]
                 .iter()
@@ -1129,8 +1418,11 @@ mod tests {
             [1, 2, 3, 4],
         );
         game.select_die(0);
-        assert_eq!(game.move_targets(), HashSet::from([h(1), h(3)]));
-        assert_eq!(game.try_move(h(2)), Err(ActionError::OutOfReach));
+        assert_eq!(
+            HashSet::from_iter(targets(&game, MOVE_SLOT)),
+            HashSet::from([Target::Hex(h(1)), Target::Hex(h(3))])
+        );
+        assert_eq!(move_to(&mut game, h(2)), Err(ActionError::NotATarget));
         assert_eq!((game.unit(1).unwrap().pos, spent_count(&game)), (h(0), 0));
     }
 
@@ -1144,7 +1436,7 @@ mod tests {
             [1, 2, 3, 4],
         );
         game.select_die(0);
-        assert!(game.move_targets().is_empty());
+        assert!(game.uses().is_empty());
     }
 
     #[test]

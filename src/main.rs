@@ -1,3 +1,4 @@
+mod ability;
 mod attack;
 mod board;
 mod deployment;
@@ -10,9 +11,9 @@ mod rng;
 mod view;
 
 use game::{Game, Phase};
-use hud::{Aim, Command, HudLayout};
+use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
-use render::{SKY, SphereMesh, draw_hud, draw_nameplates, draw_world};
+use render::{SKY, SphereMesh, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
 use rng::Rng;
 use view::{CameraInput, Framing, OrbitCamera};
 
@@ -137,7 +138,10 @@ async fn main() {
         let view = cam.view(&framing, hud.canvas());
 
         // One resolution per frame: hover feedback and the click both read it.
-        let aim = Aim::resolve(cursor, &hud, &view, &game);
+        let uses = game.uses();
+        let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
+        let aim = Aim::resolve(cursor, &hud, &view, &game, &uses, held);
+        let label = aim.label(&uses, &game);
         if matches!(game.phase, Phase::Victory | Phase::Defeat) {
             if is_key_pressed(KeyCode::R) {
                 game = Game::new(&mut rng);
@@ -155,20 +159,17 @@ async fn main() {
         }
         game.update(get_frame_time(), &mut rng);
 
-        let moves = game.move_targets();
-        let attacks = game.attack_targets();
-        let hover = if let Aim::Board(p) = aim {
-            Some(p)
-        } else {
-            None
-        };
+        let uses = game.uses();
 
         clear_background(SKY);
         set_camera(&view);
-        draw_world(&game, &spheres, &moves, &attacks, hover);
+        draw_world(&game, &spheres, &uses, aim.hover());
         set_default_camera();
         draw_nameplates(&game, &view, &hud);
         draw_hud(&game, &hud, aim);
+        if let Some(label) = &label {
+            draw_cursor_label(label, cursor, &hud);
+        }
         next_frame().await;
     }
 }

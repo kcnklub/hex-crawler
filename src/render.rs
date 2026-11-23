@@ -7,10 +7,11 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::attack;
+use crate::ability::{Effect, Target};
 use crate::board::Terrain;
-use crate::game::{AttackTarget, Game, Kind, MIN_ATTACK_DIE, Phase, Turn, UnitId, stats};
-use crate::hex::Hex;
+use crate::game::{
+    AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
+};
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
@@ -36,6 +37,7 @@ const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
 const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
+const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
 const SHADOW: Color = Color::new(0.0, 0.0, 0.0, 0.35);
 const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
 pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
@@ -44,6 +46,16 @@ pub fn kind_color(kind: Kind) -> Color {
     match kind {
         Kind::Explorer => EXPLORER,
         Kind::Drone => DRONE,
+        #[cfg(test)]
+        Kind::TestExplorer => EXPLORER,
+    }
+}
+
+fn hint_color(effect: Effect) -> Color {
+    match effect {
+        Effect::Move { .. } => MOVE_HINT,
+        Effect::Attack(_) => ATTACK_HINT,
+        Effect::Heal { .. } => HEAL_HINT,
     }
 }
 
@@ -164,13 +176,7 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 
 /// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, spheres), translucent last
 /// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
-pub fn draw_world(
-    game: &Game,
-    spheres: &SphereMesh,
-    moves: &HashSet<Hex>,
-    attacks: &[AttackTarget],
-    hover: Option<Pick>,
-) {
+pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover: Option<Pick>) {
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
@@ -232,24 +238,33 @@ pub fn draw_world(
         );
     }
 
-    // Translucent pass.
-    for &h in moves {
-        draw_cylinder_ex(
-            world_of(h) + vec3(0.0, INLAY_LIFT, 0.0),
-            0.78 * HEX_R,
-            0.78 * HEX_R,
-            0.01,
-            None,
-            MOVE_HINT,
-            hex.clone(),
-        );
+    // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
+    let abilities = game.active_loadout().map_or(&[][..], |l| l.abilities());
+    let mut marked = HashSet::new();
+    let marks: Vec<(Target, Color)> = uses
+        .iter()
+        .filter(|u| marked.insert(u.target))
+        .map(|u| (u.target, hint_color(abilities[u.ability].effect)))
+        .collect();
+    for &(target, color) in &marks {
+        if let Target::Hex(h) = target {
+            draw_cylinder_ex(
+                world_of(h) + vec3(0.0, INLAY_LIFT, 0.0),
+                0.78 * HEX_R,
+                0.78 * HEX_R,
+                0.01,
+                None,
+                color,
+                hex.clone(),
+            );
+        }
     }
     let active = game.active_unit();
     for p in &placed {
         let (g, r) = (p.base(), p.radius);
         flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
-        if attacks.iter().any(|t| t.id == p.id) {
-            flat_ring(g, r + 0.06, r + 0.14, 24, HINT_Y + 0.005, ATTACK_HINT);
+        if let Some(&(_, color)) = marks.iter().find(|(t, _)| *t == Target::Unit(p.id)) {
+            flat_ring(g, r + 0.06, r + 0.14, 24, HINT_Y + 0.005, color);
         }
         if active == Some(p.id) {
             flat_ring(g, r + 0.16, r + 0.22, 24, HINT_Y + 0.005, WHITE);
@@ -333,6 +348,8 @@ fn short_label(kind: Kind, id: UnitId) -> String {
     match kind {
         Kind::Explorer => format!("E{id}"),
         Kind::Drone => format!("D{id}"),
+        #[cfg(test)]
+        Kind::TestExplorer => format!("T{id}"),
     }
 }
 
@@ -445,9 +462,15 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
     draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
-    let rules = std::iter::once("Move: any die, up to 3 hexes".to_string())
-        .chain(attack::rules_lines(MIN_ATTACK_DIE))
-        .chain(["Drones: move 2, hit on 4+".to_string()]);
+    let loadout = game
+        .active_loadout()
+        .or_else(|| game.units.iter().find_map(|u| stats(u.kind).loadout()));
+    let rules = loadout
+        .into_iter()
+        .flat_map(|l| l.abilities().iter().flat_map(|a| a.rules_lines()))
+        .chain([format!(
+            "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
+        )]);
     for (i, line) in rules.enumerate() {
         draw_text(line, x, p.y + (290.0 + i as f32 * 22.0) * s, 18.0 * s, GRAY);
     }
@@ -481,12 +504,25 @@ fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
         );
     }
     let help = [
-        "Click a die (or 1-4), then a green hex to move or a gold-outlined drone to attack. Space ends the activation.",
+        "Click a die (1-4), then a highlighted target. Space ends the activation.",
         "Camera: right-drag orbit, middle-drag or WASD pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
     ];
     for (line, at) in help.iter().zip(hud.help) {
         draw_text(line, at.x, at.y, 18.0 * s, GRAY);
     }
+}
+
+/// A small tag beside the cursor naming what a click there will do.
+pub fn draw_cursor_label(label: &str, cursor: Vec2, hud: &HudLayout) {
+    let s = hud.scale;
+    let size = (18.0 * s).round() as u16;
+    let dims = measure_text(label, None, size, 1.0);
+    let pad = 5.0 * s;
+    let (w, h) = (dims.width + 2.0 * pad, dims.height + 2.0 * pad);
+    let x = (cursor.x + 16.0 * s).min(hud.screen.x - w);
+    let y = cursor.y + 16.0 * s;
+    draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.7));
+    draw_text(label, x + pad, y + pad + dims.offset_y, size as f32, WHITE);
 }
 
 fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {
