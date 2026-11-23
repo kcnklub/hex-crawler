@@ -1,6 +1,7 @@
 mod ability;
 mod attack;
 mod board;
+mod cover;
 mod deployment;
 mod game;
 mod hex;
@@ -112,6 +113,9 @@ async fn main() {
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
+    let cover = cover::CoverModels::load().await;
+    let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
+    let mut frame = 0u32;
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -163,12 +167,19 @@ async fn main() {
 
         clear_background(SKY);
         set_camera(&view);
-        draw_world(&game, &spheres, &uses, aim.hover());
+        draw_world(&game, &spheres, &cover, &uses, aim.hover());
         set_default_camera();
         draw_nameplates(&game, &view, &hud);
         draw_hud(&game, &hud, aim);
         if let Some(label) = &label {
             draw_cursor_label(label, cursor, &hud);
+        }
+        frame += 1;
+        if let Some(path) = &shot {
+            if frame == 10 {
+                get_screen_data().export_png(path);
+                std::process::exit(0);
+            }
         }
         next_frame().await;
     }

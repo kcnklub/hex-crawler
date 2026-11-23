@@ -13,7 +13,7 @@ use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
 };
 use crate::hud::{Aim, HudHit, HudLayout};
-use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
+use crate::view::{HEX_R, Pick, View, placements, world_of};
 
 const TILE_DEPTH: f32 = 0.25;
 const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
@@ -29,10 +29,6 @@ const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
 const BLOCK: Color = Color::new(0.42, 0.37, 0.31, 1.0);
 const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
 const BLOCK_HEIGHT: f32 = 0.30;
-const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
-const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
-const WALL_HEIGHT: f32 = 0.16;
-const WALL_THICK: f32 = 0.10 * HEX_R;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
@@ -134,31 +130,6 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
     });
 }
 
-/// Darker sides under a lighter cap, since macroquad has no lighting.
-fn draw_wall(from: Vec3, to: Vec3) {
-    let along = (to - from).normalize();
-    let across = vec3(-along.z, 0.0, along.x) * (WALL_THICK / 2.0);
-    let corner_overlap = along * WALL_THICK / 2.0;
-    let (start, end) = (from - corner_overlap, to + corner_overlap);
-    let footprint = [start - across, start + across, end + across, end - across];
-    let up = vec3(0.0, WALL_HEIGHT, 0.0);
-    let vertex = |at: Vec3, color: Color| Vertex::new2(at, Vec2::ZERO, color);
-    let mut vertices: Vec<Vertex> = footprint.iter().map(|&c| vertex(c, WALL)).collect();
-    vertices.extend(footprint.iter().map(|&c| vertex(c + up, WALL)));
-    vertices.extend(footprint.iter().map(|&c| vertex(c + up, WALL_TOP)));
-    let mut indices: Vec<u16> = Vec::new();
-    for i in 0..4 {
-        let j = (i + 1) % 4;
-        indices.extend([i, j, 4 + j, i, 4 + j, 4 + i]);
-    }
-    indices.extend([8, 9, 10, 8, 10, 11]);
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: None,
-    });
-}
-
 fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     draw_cylinder_ex(
         vec3(centre.x, y, centre.z),
@@ -176,7 +147,13 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 
 /// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, spheres), translucent last
 /// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
-pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover: Option<Pick>) {
+pub fn draw_world(
+    game: &Game,
+    spheres: &SphereMesh,
+    cover: &crate::cover::CoverModels,
+    uses: &[AbilityUse],
+    hover: Option<Pick>,
+) {
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
@@ -225,10 +202,7 @@ pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover:
             );
         }
     }
-    for e in game.board.cover_edges() {
-        let (from, to) = wall_span(e);
-        draw_wall(from, to);
-    }
+    cover.draw(game.board.cover_edges());
     let placed = placements(game);
     for p in &placed {
         spheres.draw(
