@@ -1,11 +1,10 @@
-//! POC bench switch: per-part frame timings and cover geometry counters.
+//! POC bench switch: per-part frame timings.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 thread_local! {
     static PARTS: RefCell<Vec<(&'static str, Duration)>> = const { RefCell::new(Vec::new()) };
-    static COUNTS: RefCell<[u64; 3]> = const { RefCell::new([0; 3]) };
 }
 
 pub fn add(name: &'static str, since: Instant) {
@@ -16,16 +15,6 @@ pub fn add(name: &'static str, since: Instant) {
             Some((_, t)) => *t += d,
             None => p.push((name, d)),
         }
-    });
-}
-
-/// Draw calls, vertices, triangles.
-pub fn count(verts: usize, indices: usize) {
-    COUNTS.with(|c| {
-        let mut c = c.borrow_mut();
-        c[0] += 1;
-        c[1] += verts as u64;
-        c[2] += indices as u64 / 3;
     });
 }
 
@@ -47,19 +36,8 @@ pub fn report(frames: u32, frame_times: &[f64]) {
             );
         }
     });
-    COUNTS.with(|c| {
-        let c = c.borrow();
-        let f = frames as u64;
-        eprintln!(
-            "  cover per frame: {} draw_mesh, {} verts, {} tris",
-            c[0] / f,
-            c[1] / f,
-            c[2] / f
-        );
-    });
 }
 
 pub fn reset() {
     PARTS.with(|p| p.borrow_mut().clear());
-    COUNTS.with(|c| *c.borrow_mut() = [0; 3]);
 }

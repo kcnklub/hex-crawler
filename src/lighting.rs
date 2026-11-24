@@ -1,6 +1,6 @@
 //! POC: per-pixel world-space lighting for the 3D pass. One dim overhead light, ambient, and up
-//! to `MAX_LIGHTS` warm point lights. Vertex `normal.xyz` is the world normal; `normal.w` = 1
-//! turns on the cover emission map.
+//! to `MAX_LIGHTS` warm point lights. Vertex `normal.xyz` is the world normal; `normal.w` above
+//! 0.5 turns on the emission map and scales it. Tiles, cover and spheres use 0, so they never glow.
 
 use std::f32::consts::TAU;
 
@@ -11,10 +11,9 @@ use macroquad::prelude::*;
 use crate::board::Terrain;
 use crate::game::Game;
 use crate::hex::Hex;
-use crate::view::{HEX_R, wall_span, world_of};
+use crate::view::{HEX_R, world_of};
 
 pub const MAX_LIGHTS: usize = 64;
-const EMISSION: &str = "assets/cover/blackstone_cover_emission.png";
 
 const VERTEX: &str = r#"#version 100
 attribute vec3 position;
@@ -78,18 +77,19 @@ void main() {
 }"#;
 
 /// Which emission map the next lit draws use. Each has its own material, since macroquad binds
-/// a material's textures when the frame is drawn, not per draw call.
+/// a material's textures when the frame is drawn, not per draw call. `Plain` has a black map,
+/// for everything that does not glow.
 #[derive(Clone, Copy)]
 pub enum Emitter {
-    Cover = 0,
+    Plain = 0,
     Lattice = 1,
     Sentinel = 2,
 }
 
-const EMISSIONS: [&str; 3] = [
-    EMISSION,
-    "assets/walls/blackstone_wall_lattice_emission.png",
-    "assets/walls/blackstone_wall_sentinel_emission.png",
+const EMISSIONS: [Option<&str>; 3] = [
+    None,
+    Some("assets/walls/blackstone_wall_lattice_emission.png"),
+    Some("assets/walls/blackstone_wall_sentinel_emission.png"),
 ];
 
 pub struct Lighting {
@@ -100,9 +100,15 @@ impl Lighting {
     pub async fn load() -> Lighting {
         let mut materials = Vec::new();
         for path in EMISSIONS {
-            let emission = load_texture(path).await.expect("load emission map");
-            emission.set_filter(FilterMode::Linear);
-            build_mipmaps(&emission);
+            let emission = match path {
+                Some(path) => {
+                    let t = load_texture(path).await.expect("load emission map");
+                    t.set_filter(FilterMode::Linear);
+                    build_mipmaps(&t);
+                    t
+                }
+                None => Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]),
+            };
             let material = Self::material();
             material.set_texture("Emission", emission);
             materials.push(material);
@@ -169,7 +175,7 @@ impl Lighting {
             m.set_uniform("SunColor", vec3(0.26, 0.29, 0.38));
             m.set_uniform("Ambient", vec3(0.14, 0.14, 0.18));
         }
-        self.use_emitter(Emitter::Cover);
+        self.use_emitter(Emitter::Plain);
     }
 
     pub fn end(&self) {
@@ -177,8 +183,8 @@ impl Lighting {
     }
 }
 
-/// Torches over open hexes, greedily spaced at least `TORCH_SPACING` hexes apart, plus a cyan
-/// rune glow at every fourth cover edge. (position.xyz, radius), (rgb, intensity).
+/// Torches over open hexes, greedily spaced at least `TORCH_SPACING` hexes apart, plus the wall
+/// glows. (position.xyz, radius), (rgb, intensity).
 fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
     const TORCH_SPACING: u32 = 3;
     let mut torches: Vec<Hex> = Vec::new();
@@ -194,13 +200,6 @@ fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
             (p.extend(3.5 * HEX_R * 1.2), vec4(1.0, 0.62, 0.30, 2.6))
         })
         .collect();
-    for (i, e) in game.board.cover_edges().enumerate() {
-        if i % 4 == 0 {
-            let (a, b) = wall_span(e);
-            let p = (a + b) / 2.0 + vec3(0.0, 0.5, 0.0);
-            lights.push((p.extend(1.6 * HEX_R), vec4(0.35, 0.85, 1.0, 0.9)));
-        }
-    }
     lights.extend(crate::walls::wall_lights(game));
     lights
 }

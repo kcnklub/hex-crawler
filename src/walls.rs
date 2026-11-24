@@ -15,7 +15,7 @@ use crate::view::world_of;
 
 const CHUNK_VERTS: usize = 19_000;
 const CHUNK_INDICES: usize = 39_000;
-/// Emission strength relative to the cover, so the lens and glow tiles read as lit.
+/// Emission strength, so the lens and glow tiles read as lit.
 const GLOW: f32 = 2.0;
 
 const MODELS: [(&str, &str, Emitter); 2] = [
@@ -72,6 +72,8 @@ impl WallModels {
                 chunks: Vec::new(),
             });
         }
+        // Each chunk is one draw call, so macroquad's batch must hold a whole chunk.
+        gl_set_drawcall_buffer_capacity(CHUNK_VERTS + 1_000, CHUNK_INDICES + 1_000);
         WallModels {
             models: RefCell::new(models),
             built_for: RefCell::new(Vec::new()),
@@ -79,7 +81,7 @@ impl WallModels {
     }
 
     /// Draws a wall on every blocked hex, rebaking only when the blocked hexes change. Leaves
-    /// the cover emitter selected.
+    /// the plain material selected.
     pub fn draw(&self, game: &Game, lighting: &Lighting) {
         let blocked: Vec<Hex> = game
             .board
@@ -104,7 +106,7 @@ impl WallModels {
                 draw_mesh(c);
             }
         }
-        lighting.use_emitter(Emitter::Cover);
+        lighting.use_emitter(Emitter::Plain);
     }
 }
 

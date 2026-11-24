@@ -13,7 +13,7 @@ use crate::game::{
 };
 use crate::hud::{Aim, HudHit, HudLayout};
 use crate::lighting::hex_prism;
-use crate::view::{HEX_R, Pick, View, placements, world_of};
+use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
 const TILE_DEPTH: f32 = 0.25;
 const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
@@ -26,6 +26,10 @@ const PIECE_INLAYS: [Color; 4] = [
     Color::new(0.25, 0.24, 0.21, 1.0),
 ];
 const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
+const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
+const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
+const WALL_HEIGHT: f32 = 0.16;
+const WALL_THICK: f32 = 0.10 * HEX_R;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
@@ -131,6 +135,40 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
     });
 }
 
+/// A low box along a cover edge, each face with its own flat normal for the lit material.
+fn draw_wall(from: Vec3, to: Vec3) {
+    let along = (to - from).normalize();
+    let across = vec3(-along.z, 0.0, along.x) * (WALL_THICK / 2.0);
+    let corner_overlap = along * WALL_THICK / 2.0;
+    let (start, end) = (from - corner_overlap, to + corner_overlap);
+    let footprint = [start - across, start + across, end + across, end - across];
+    let middle = (start + end) / 2.0;
+    let up = vec3(0.0, WALL_HEIGHT, 0.0);
+    let vertex = |at: Vec3, n: Vec3, color: Color| Vertex {
+        position: at,
+        uv: Vec2::ZERO,
+        color: color.into(),
+        normal: n.extend(0.0),
+    };
+    let mut vertices: Vec<Vertex> = Vec::new();
+    let mut indices: Vec<u16> = Vec::new();
+    for i in 0..4 {
+        let (a, b) = (footprint[i], footprint[(i + 1) % 4]);
+        let n = ((a + b) / 2.0 - middle).normalize();
+        let k = vertices.len() as u16;
+        vertices.extend([a, b, b + up, a + up].map(|p| vertex(p, n, WALL)));
+        indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+    }
+    let k = vertices.len() as u16;
+    vertices.extend(footprint.map(|p| vertex(p + up, Vec3::Y, WALL_TOP)));
+    indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+    draw_mesh(&Mesh {
+        vertices,
+        indices,
+        texture: None,
+    });
+}
+
 fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     draw_cylinder_ex(
         vec3(centre.x, y, centre.z),
@@ -151,7 +189,6 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
-    cover: &crate::cover::CoverModels,
     walls: &crate::walls::WallModels,
     lighting: &crate::lighting::Lighting,
     uses: &[AbilityUse],
@@ -175,9 +212,10 @@ pub fn draw_world(
         hex_prism(c, 0.90 * HEX_R, INLAY_LIFT, inlay, inlay);
     }
     crate::prof::add("tiles", t);
-    let t = std::time::Instant::now();
-    cover.draw(game.board.cover_edges());
-    crate::prof::add("cover total", t);
+    for e in game.board.cover_edges() {
+        let (from, to) = wall_span(e);
+        draw_wall(from, to);
+    }
     let t = std::time::Instant::now();
     walls.draw(game, lighting);
     crate::prof::add("walls", t);
