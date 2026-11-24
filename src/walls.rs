@@ -1,22 +1,20 @@
 //! POC: Blackstone wall models standing on blocked hexes, baked once into world-space chunks.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::f32::consts::PI;
 
-use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
+use crate::baked::{Chunks, Source, hash, load_albedo, load_glb};
 use crate::board::Terrain;
 use crate::game::Game;
 use crate::hex::Hex;
-use crate::lighting::{Emitter, Lighting, build_mipmaps};
+use crate::lighting::{Emitter, Lighting};
 use crate::view::world_of;
 
-const CHUNK_VERTS: usize = 19_000;
-const CHUNK_INDICES: usize = 39_000;
-/// Emission strength, so the lens and glow tiles read as lit.
-const GLOW: f32 = 2.0;
+/// Emission colour and strength of the lenses and glow tiles, the same cyan as the wall lights.
+const GLOW_COLOR: Color = Color::new(0.3, 0.85, 1.0, 1.0);
+const GLOW: f32 = 0.6;
 
 const MODELS: [(&str, &str, Emitter); 2] = [
     (
@@ -32,11 +30,9 @@ const MODELS: [(&str, &str, Emitter); 2] = [
 ];
 
 struct Model {
-    verts: Vec<(Vec3, Vec2, Vec3)>,
-    indices: Vec<u32>,
-    texture: Texture2D,
+    source: Source,
     emitter: Emitter,
-    chunks: Vec<Mesh>,
+    chunks: Chunks,
 }
 
 pub struct WallModels {
@@ -48,32 +44,14 @@ impl WallModels {
     pub async fn load() -> WallModels {
         let mut models = Vec::new();
         for (glb, albedo, emitter) in MODELS {
-            let (doc, buffers, _) = gltf::import(glb).expect("load wall glb");
-            let prim = doc.meshes().next().unwrap().primitives().next().unwrap();
-            let reader = prim.reader(|b| Some(&buffers[b.index()]));
-            let pos: Vec<[f32; 3]> = reader.read_positions().unwrap().collect();
-            let nrm: Vec<[f32; 3]> = reader.read_normals().unwrap().collect();
-            let uv: Vec<[f32; 2]> = reader.read_tex_coords(0).unwrap().into_f32().collect();
-            let indices = reader.read_indices().unwrap().into_u32().collect();
-            let verts = pos
-                .iter()
-                .zip(&uv)
-                .zip(&nrm)
-                .map(|((p, t), n)| (Vec3::from(*p), Vec2::from(*t), Vec3::from(*n)))
-                .collect();
-            let texture = load_texture(albedo).await.expect("load wall albedo");
-            texture.set_filter(FilterMode::Linear);
-            build_mipmaps(&texture);
+            let source = load_glb(glb).into_values().next().expect("wall mesh");
+            let chunks = Chunks::new(load_albedo(albedo).await);
             models.push(Model {
-                verts,
-                indices,
-                texture,
+                source,
                 emitter,
-                chunks: Vec::new(),
+                chunks,
             });
         }
-        // Each chunk is one draw call, so macroquad's batch must hold a whole chunk.
-        gl_set_drawcall_buffer_capacity(CHUNK_VERTS + 1_000, CHUNK_INDICES + 1_000);
         WallModels {
             models: RefCell::new(models),
             built_for: RefCell::new(Vec::new()),
@@ -94,17 +72,17 @@ impl WallModels {
             for m in models.iter_mut() {
                 m.chunks.clear();
             }
+            // Each copy's lip rests on the floor plate at y = 0 and its base covers the tiles.
             for &h in &blocked {
                 let (kind, turn) = pick(h);
-                bake(&mut models[kind], world_of(h), turn);
+                let m = &mut models[kind];
+                m.chunks.add(&m.source, world_of(h), turn, GLOW_COLOR, GLOW);
             }
             *self.built_for.borrow_mut() = blocked;
         }
         for m in self.models.borrow().iter() {
             lighting.use_emitter(m.emitter);
-            for c in &m.chunks {
-                draw_mesh(c);
-            }
+            m.chunks.draw();
         }
         lighting.use_emitter(Emitter::Plain);
     }
@@ -138,45 +116,4 @@ pub fn wall_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
             }
         })
         .collect()
-}
-
-fn hash(h: Hex) -> u64 {
-    let mut z = (h.q as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (h.r as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Appends one copy standing on the tile at `at` (its lip rests on the tile rim at y = 0 and
-/// its base swallows the inlay), turned by `turn`.
-fn bake(m: &mut Model, at: Vec3, turn: Quat) {
-    let mut remap: HashMap<u32, u16> = HashMap::new();
-    for tri in m.indices.as_chunks::<3>().0 {
-        let full = m.chunks.last().is_none_or(|c| {
-            c.vertices.len() + 3 > CHUNK_VERTS || c.indices.len() + 3 > CHUNK_INDICES
-        });
-        if full {
-            m.chunks.push(Mesh {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-                texture: Some(m.texture.clone()),
-            });
-            remap.clear();
-        }
-        let c = m.chunks.last_mut().unwrap();
-        for &i in tri {
-            let j = *remap.entry(i).or_insert_with(|| {
-                let (p, uv, n) = m.verts[i as usize];
-                c.vertices.push(Vertex {
-                    position: at + turn * p,
-                    uv,
-                    color: [255; 4],
-                    normal: (turn * n).extend(GLOW),
-                });
-                (c.vertices.len() - 1) as u16
-            });
-            c.indices.push(j);
-        }
-    }
 }

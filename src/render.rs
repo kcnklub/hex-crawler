@@ -8,24 +8,15 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::ability::{Effect, Target};
+use crate::floor::FLOOR_TOP;
 use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
 };
 use crate::hud::{Aim, HudHit, HudLayout};
-use crate::lighting::hex_prism;
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
-const TILE_DEPTH: f32 = 0.25;
-const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
-const HINT_Y: f32 = INLAY_LIFT + 0.012; // every flat overlay sits at or above this
+const HINT_Y: f32 = FLOOR_TOP + 0.012; // every flat overlay sits at or above this
 
-const PIECE_INLAYS: [Color; 4] = [
-    Color::new(0.20, 0.21, 0.25, 1.0),
-    Color::new(0.25, 0.23, 0.27, 1.0),
-    Color::new(0.18, 0.24, 0.25, 1.0),
-    Color::new(0.25, 0.24, 0.21, 1.0),
-];
-const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
 const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
 const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
 const WALL_HEIGHT: f32 = 0.16;
@@ -189,6 +180,7 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
+    floor: &crate::floor::FloorModels,
     walls: &crate::walls::WallModels,
     lighting: &crate::lighting::Lighting,
     uses: &[AbilityUse],
@@ -199,19 +191,8 @@ pub fn draw_world(
         ..Default::default()
     };
     let t = std::time::Instant::now();
-    for (h, cell) in game.board.cells() {
-        let c = world_of(h);
-        let inlay = PIECE_INLAYS[cell.piece as usize % PIECE_INLAYS.len()];
-        hex_prism(
-            c - vec3(0.0, TILE_DEPTH, 0.0),
-            0.97 * HEX_R,
-            TILE_DEPTH,
-            FLOOR_EDGE,
-            FLOOR_EDGE,
-        );
-        hex_prism(c, 0.90 * HEX_R, INLAY_LIFT, inlay, inlay);
-    }
-    crate::prof::add("tiles", t);
+    floor.draw(game, lighting);
+    crate::prof::add("floor", t);
     for e in game.board.cover_edges() {
         let (from, to) = wall_span(e);
         draw_wall(from, to);
@@ -243,7 +224,7 @@ pub fn draw_world(
     for &(target, color) in &marks {
         if let Target::Hex(h) = target {
             draw_cylinder_ex(
-                world_of(h) + vec3(0.0, INLAY_LIFT, 0.0),
+                world_of(h) + vec3(0.0, FLOOR_TOP, 0.0),
                 0.78 * HEX_R,
                 0.78 * HEX_R,
                 0.01,

@@ -1,7 +1,9 @@
 mod ability;
 mod attack;
+mod baked;
 mod board;
 mod deployment;
+mod floor;
 mod game;
 mod hex;
 mod hud;
@@ -120,6 +122,7 @@ async fn main() {
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
+    let floor = floor::FloorModels::load().await;
     let walls = walls::WallModels::load().await;
     let lighting = lighting::Lighting::load().await;
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
@@ -188,7 +191,15 @@ async fn main() {
             lighting.begin(&game, focus);
         }
         prof::add("lights", t);
-        draw_world(&game, &spheres, &walls, &lighting, &uses, aim.hover());
+        draw_world(
+            &game,
+            &spheres,
+            &floor,
+            &walls,
+            &lighting,
+            &uses,
+            aim.hover(),
+        );
         set_default_camera();
         let t = std::time::Instant::now();
         draw_nameplates(&game, &view, &hud);

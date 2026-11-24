@@ -1,11 +1,9 @@
 //! POC: per-pixel world-space lighting for the 3D pass. One dim overhead light, ambient, and up
-//! to `MAX_LIGHTS` warm point lights. Vertex `normal.xyz` is the world normal; `normal.w` above
-//! 0.5 turns on the emission map and scales it. Tiles, cover and spheres use 0, so they never glow.
-
-use std::f32::consts::TAU;
+//! to `MAX_LIGHTS` warm point lights. Vertex `normal.xyz` is the world normal. On a surface
+//! with `normal.w` above 0 the emission map glows `normal.w` strong in the vertex colour, and
+//! the vertex colour only lightly tints the albedo. Cover and spheres use 0, so they never glow.
 
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation};
-use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::board::Terrain;
@@ -55,8 +53,10 @@ uniform vec3 SunColor;
 uniform vec3 Ambient;
 
 void main() {
-    vec4 base = color * texture2D(Texture, uv);
-    if (nrm.w > 0.5) base.rgb = max(base.rgb, vec3(0.10, 0.10, 0.11));
+    bool glows = nrm.w > 0.0;
+    vec4 tint = glows ? vec4(mix(vec3(1.0), color.rgb, 0.15), color.a) : color;
+    vec4 base = tint * texture2D(Texture, uv);
+    if (glows) base.rgb = max(base.rgb, vec3(0.10, 0.10, 0.11));
     vec3 n = normalize(nrm.xyz);
     vec3 lit = Ambient + SunColor * max(dot(n, SunDir), 0.0);
     for (int i = 0; i < 64; i++) {
@@ -70,8 +70,8 @@ void main() {
         lit += LightColor[i].rgb * LightColor[i].w * fall * wrap;
     }
     vec3 rgb = base.rgb * lit;
-    if (nrm.w > 0.5) {
-        rgb += texture2D(Emission, uv).rgb * 1.2 * nrm.w;
+    if (glows) {
+        rgb += texture2D(Emission, uv).rgb * color.rgb * 1.2 * nrm.w;
     }
     gl_FragColor = vec4(rgb, base.a);
 }"#;
@@ -84,21 +84,26 @@ pub enum Emitter {
     Plain = 0,
     Lattice = 1,
     Sentinel = 2,
+    Floor = 3,
 }
 
-const EMISSIONS: [Option<&str>; 3] = [
+const EMISSIONS: [Option<&str>; 4] = [
     None,
     Some("assets/walls/blackstone_wall_lattice_emission.png"),
     Some("assets/walls/blackstone_wall_sentinel_emission.png"),
+    Some("assets/floor/blackstone_floor_emission.png"),
 ];
 
 pub struct Lighting {
     materials: Vec<Material>,
+    /// A material holds only its textures' ids, and dropping a texture frees it on the GPU.
+    _emissions: Vec<Texture2D>,
 }
 
 impl Lighting {
     pub async fn load() -> Lighting {
         let mut materials = Vec::new();
+        let mut emissions = Vec::new();
         for path in EMISSIONS {
             let emission = match path {
                 Some(path) => {
@@ -110,10 +115,14 @@ impl Lighting {
                 None => Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]),
             };
             let material = Self::material();
-            material.set_texture("Emission", emission);
+            material.set_texture("Emission", emission.clone());
             materials.push(material);
+            emissions.push(emission);
         }
-        Lighting { materials }
+        Lighting {
+            materials,
+            _emissions: emissions,
+        }
     }
 
     fn material() -> Material {
@@ -202,47 +211,6 @@ fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
         .collect();
     lights.extend(crate::walls::wall_lights(game));
     lights
-}
-
-/// A lit hexagonal prism standing on `base`, corners as `draw_cylinder_ex` with 6 sides.
-pub fn hex_prism(base: Vec3, r: f32, height: f32, side: Color, top: Color) {
-    let at = |k: usize, y: f32| {
-        let a = k as f32 * TAU / 6.0;
-        base + vec3(a.sin() * r, y, a.cos() * r)
-    };
-    let v = |p: Vec3, n: Vec3, c: Color| Vertex {
-        position: p,
-        uv: Vec2::ZERO,
-        color: c.into(),
-        normal: n.extend(0.0),
-    };
-    let mut vertices = Vec::new();
-    let mut indices: Vec<u16> = Vec::new();
-    for k in 0..6 {
-        let mid = (k as f32 + 0.5) * TAU / 6.0;
-        let n = vec3(mid.sin(), 0.0, mid.cos());
-        let i = vertices.len() as u16;
-        vertices.extend([
-            v(at(k, 0.0), n, side),
-            v(at(k + 1, 0.0), n, side),
-            v(at(k + 1, height), n, side),
-            v(at(k, height), n, side),
-        ]);
-        indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
-    }
-    let c = vertices.len() as u16;
-    vertices.push(v(base + vec3(0.0, height, 0.0), Vec3::Y, top));
-    for k in 0..6 {
-        vertices.push(v(at(k, height), Vec3::Y, top));
-    }
-    for k in 0..6u16 {
-        indices.extend([c, c + 1 + k, c + 1 + (k + 1) % 6]);
-    }
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: None,
-    });
 }
 
 /// Builds smaller copies of the texture so distant surfaces sample a blend instead of
