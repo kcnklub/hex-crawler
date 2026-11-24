@@ -148,8 +148,8 @@ pub fn overlap(a: &Obb, b: &Obb) -> f32 {
     for i in 0..3 {
         test(a.ax[i]);
         test(b.ax[i]);
-        for j in 0..3 {
-            let c = a.ax[i].cross(b.ax[j]);
+        for bj in b.ax {
+            let c = a.ax[i].cross(bj);
             if c.length_squared() > 1e-6 {
                 test(c.normalize());
             }
@@ -215,6 +215,7 @@ impl Builder<'_> {
 
     /// A piece at edge-frame `t` (x along, z across), rotated by `local` in that frame, with its
     /// lowest transformed vertex `sink` below the floor.
+    #[allow(clippy::too_many_arguments)]
     fn make(
         &self,
         name: &str,
@@ -343,6 +344,7 @@ impl Builder<'_> {
     }
 
     /// A panel tipped sideways by `roll` toward `wall`, slid along the edge until it rests on it.
+    #[allow(clippy::too_many_arguments)]
     fn tipped(
         &mut self,
         f: &Frame,
@@ -370,6 +372,7 @@ impl Builder<'_> {
     }
 
     /// A lattice shard on `side` (+1 or -1 across) leaning back onto `target`, either face out.
+    #[allow(clippy::too_many_arguments)]
     fn shard(
         &mut self,
         f: &Frame,
@@ -615,7 +618,7 @@ impl CoverModels {
     pub async fn load() -> CoverModels {
         let pieces = Pieces::load();
         let mut image = load_image(ALBEDO).await.expect("load cover albedo");
-        for px in image.bytes.chunks_exact_mut(4) {
+        for px in image.bytes.as_chunks_mut::<4>().0 {
             for c in &mut px[..3] {
                 *c = ((*c as f32 / 255.0).powf(0.8) * BRIGHTEN * 255.0).min(255.0) as u8;
             }
@@ -638,7 +641,7 @@ impl CoverModels {
         let piece = self.pieces.get(&pl.name);
         let mut chunks = self.chunks.borrow_mut();
         let mut remap: HashMap<u16, u16> = HashMap::new();
-        for tri in piece.indices.chunks_exact(3) {
+        for tri in piece.indices.as_chunks::<3>().0 {
             let full = chunks.last().is_none_or(|m| {
                 m.vertices.len() + 3 > CHUNK_VERTS || m.indices.len() + 3 > CHUNK_INDICES
             });

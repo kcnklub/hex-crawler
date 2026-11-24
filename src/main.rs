@@ -223,11 +223,11 @@ async fn main() {
                 std::process::exit(0);
             }
         }
-        if let Some(path) = &shot {
-            if frame == 10 {
-                get_screen_data().export_png(path);
-                std::process::exit(0);
-            }
+        if let Some(path) = &shot
+            && frame == 10
+        {
+            get_screen_data().export_png(path);
+            std::process::exit(0);
         }
         let t = std::time::Instant::now();
         next_frame().await;

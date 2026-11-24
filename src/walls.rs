@@ -150,7 +150,7 @@ fn hash(h: Hex) -> u64 {
 /// its base swallows the inlay), turned by `turn`.
 fn bake(m: &mut Model, at: Vec3, turn: Quat) {
     let mut remap: HashMap<u32, u16> = HashMap::new();
-    for tri in m.indices.chunks_exact(3) {
+    for tri in m.indices.as_chunks::<3>().0 {
         let full = m.chunks.last().is_none_or(|c| {
             c.vertices.len() + 3 > CHUNK_VERTS || c.indices.len() + 3 > CHUNK_INDICES
         });
