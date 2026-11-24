@@ -13,7 +13,7 @@ use crate::game::Game;
 use crate::hex::Hex;
 use crate::view::{HEX_R, wall_span, world_of};
 
-pub const MAX_LIGHTS: usize = 32;
+pub const MAX_LIGHTS: usize = 64;
 const EMISSION: &str = "assets/cover/blackstone_cover_emission.png";
 
 const VERTEX: &str = r#"#version 100
@@ -48,8 +48,8 @@ varying highp vec4 nrm;
 
 uniform sampler2D Texture;
 uniform sampler2D Emission;
-uniform vec4 LightPos[32];
-uniform vec4 LightColor[32];
+uniform vec4 LightPos[64];
+uniform vec4 LightColor[64];
 uniform float LightCount;
 uniform vec3 SunDir;
 uniform vec3 SunColor;
@@ -60,7 +60,7 @@ void main() {
     if (nrm.w > 0.5) base.rgb = max(base.rgb, vec3(0.10, 0.10, 0.11));
     vec3 n = normalize(nrm.xyz);
     vec3 lit = Ambient + SunColor * max(dot(n, SunDir), 0.0);
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 64; i++) {
         if (float(i) >= LightCount) break;
         vec3 d = LightPos[i].xyz - world;
         float dist = length(d);
@@ -145,7 +145,8 @@ impl Lighting {
         gl_use_material(&self.materials[e as usize]);
     }
 
-    /// Switches the 3D pass to the lit material with the lights nearest `focus`.
+    /// Switches the 3D pass to the lit material with every light on the board. Only past
+    /// `MAX_LIGHTS` does it keep the ones nearest `focus`, and then lights pop as the camera moves.
     pub fn begin(&self, game: &Game, focus: Vec3) {
         let mut lights = place_lights(game);
         lights.sort_by(|a, b| {
