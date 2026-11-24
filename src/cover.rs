@@ -1,8 +1,10 @@
-//! POC: textured Blackstone cover models drawn along cover edges, loaded from the glTF set.
+//! POC: Blackstone cover models laid out along cover edges as small ruins. Every piece is
+//! grounded from its transformed mesh and checked against the pieces already placed, so
+//! nothing passes through anything else; leaning pieces are slid into contact.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
@@ -12,28 +14,34 @@ use crate::view::wall_span;
 
 const GLB: &str = "assets/cover/blackstone_cover.glb";
 const ALBEDO: &str = "assets/cover/blackstone_cover_albedo.png";
-
-/// Each piece in its own node space: width along X, base on y = 0, depth along Z.
-struct Piece {
-    verts: Vec<(Vec3, Vec2, Vec3)>,
-    indices: Vec<u16>,
-}
-
-pub struct CoverModels {
-    pieces: HashMap<String, Piece>,
-    texture: Texture2D,
-    /// World-space cover geometry for `built_for`, merged into chunks under the batch limit.
-    chunks: RefCell<Vec<Mesh>>,
-    built_for: RefCell<Vec<Edge>>,
-}
-
+const BRIGHTEN: f32 = 1.3;
 const CHUNK_VERTS: usize = 19_000;
 const CHUNK_INDICES: usize = 39_000;
 
-const BRIGHTEN: f32 = 1.3;
+/// Top of the tile inlays, where pieces stand.
+pub const FLOOR_Y: f32 = 0.015;
+/// Deepest a settled panel or pillar may sink into the floor.
+pub const MAX_SINK: f32 = 0.01;
+/// Air left between a leaning piece and what it leans on.
+const GAP: f32 = 0.005;
+/// Largest OBB overlap allowed between pieces that don't lean on each other.
+pub const EPS: f32 = 0.003;
+/// Every piece stays within this distance across its edge.
+const BAND: f32 = 0.25;
+const MAX_PANEL_H: f32 = 0.62;
 
-impl CoverModels {
-    pub async fn load() -> CoverModels {
+/// A mesh recentred so its base centre is the origin. The sigil, lattice and runes are on +Z.
+pub struct Piece {
+    verts: Vec<(Vec3, Vec2, Vec3)>,
+    indices: Vec<u16>,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+pub struct Pieces(HashMap<String, Piece>);
+
+impl Pieces {
+    pub fn load() -> Pieces {
         let (doc, buffers, _) = gltf::import(GLB).expect("load cover glb");
         let mut pieces = HashMap::new();
         for node in doc.nodes() {
@@ -51,21 +59,557 @@ impl CoverModels {
                 .into_u32()
                 .map(|i| i as u16)
                 .collect();
-            let verts = pos
+            let mut verts: Vec<(Vec3, Vec2, Vec3)> = pos
                 .iter()
                 .zip(&uv)
                 .zip(&nrm)
                 .map(|((p, t), n)| (Vec3::from(*p), Vec2::from(*t), Vec3::from(*n)))
                 .collect();
-            let mut piece = Piece { verts, indices };
-            let lo = piece.verts.iter().fold(Vec3::MAX, |m, v| m.min(v.0));
-            let hi = piece.verts.iter().fold(Vec3::MIN, |m, v| m.max(v.0));
+            let lo = verts.iter().fold(Vec3::MAX, |m, v| m.min(v.0));
+            let hi = verts.iter().fold(Vec3::MIN, |m, v| m.max(v.0));
             let shift = vec3((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
-            for v in &mut piece.verts {
+            for v in &mut verts {
                 v.0 -= shift;
             }
+            let piece = Piece {
+                verts,
+                indices,
+                lo: lo - shift,
+                hi: hi - shift,
+            };
             pieces.insert(name.to_string(), piece);
         }
+        Pieces(pieces)
+    }
+
+    fn get(&self, name: &str) -> &Piece {
+        &self.0[name]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Panel,
+    Shard,
+    Pillar,
+    Rubble,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Obb {
+    c: Vec3,
+    ax: [Vec3; 3],
+    h: Vec3,
+}
+
+impl Obb {
+    fn contains(&self, p: Vec3, grow: f32) -> bool {
+        let d = p - self.c;
+        (0..3).all(|i| d.dot(self.ax[i]).abs() <= self.h[i] + grow)
+    }
+
+    fn reach(&self, axis: Vec3) -> f32 {
+        (0..3).map(|i| self.h[i] * self.ax[i].dot(axis).abs()).sum()
+    }
+
+    fn corners(&self) -> impl Iterator<Item = Vec3> + '_ {
+        (0..8).map(move |k| {
+            let sx = if k & 1 == 0 { -1.0 } else { 1.0 };
+            let sy = if k & 2 == 0 { -1.0 } else { 1.0 };
+            let sz = if k & 4 == 0 { -1.0 } else { 1.0 };
+            self.c
+                + self.ax[0] * (sx * self.h.x)
+                + self.ax[1] * (sy * self.h.y)
+                + self.ax[2] * (sz * self.h.z)
+        })
+    }
+}
+
+/// Separating-axis test. Returns the smallest overlap over all 15 axes: negative means apart.
+pub fn overlap(a: &Obb, b: &Obb) -> f32 {
+    let d = b.c - a.c;
+    if d.length() > a.h.length() + b.h.length() {
+        return -1.0;
+    }
+    let mut min = f32::MAX;
+    let mut test = |axis: Vec3| {
+        let o = a.reach(axis) + b.reach(axis) - d.dot(axis).abs();
+        min = min.min(o);
+    };
+    for i in 0..3 {
+        test(a.ax[i]);
+        test(b.ax[i]);
+        for j in 0..3 {
+            let c = a.ax[i].cross(b.ax[j]);
+            if c.length_squared() > 1e-6 {
+                test(c.normalize());
+            }
+        }
+    }
+    min
+}
+
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub name: String,
+    #[allow(dead_code)]
+    pub kind: Kind,
+    pos: Vec3,
+    pub rot: Quat,
+    s: f32,
+    pub obb: Obb,
+}
+
+#[derive(Default)]
+pub struct Layout {
+    pub placed: Vec<Placed>,
+    /// Pieces deliberately resting on each other, lower index first.
+    pub lean_pairs: HashSet<(usize, usize)>,
+    /// Each leaning shard and the horizontal direction pointing away from its wall.
+    pub shard_out: Vec<(usize, Vec3)>,
+}
+
+struct Frame {
+    mid: Vec3,
+    q: Quat,
+}
+
+impl Frame {
+    fn of(e: Edge) -> Frame {
+        let (from, to) = wall_span(e);
+        let along = (to - from).normalize();
+        let across = vec3(-along.z, 0.0, along.x);
+        Frame {
+            mid: (from + to) / 2.0,
+            q: Quat::from_mat3(&Mat3::from_cols(along, Vec3::Y, across)),
+        }
+    }
+    fn across(&self) -> Vec3 {
+        self.q * Vec3::Z
+    }
+    fn along(&self) -> Vec3 {
+        self.q * Vec3::X
+    }
+}
+
+struct Builder<'a> {
+    p: &'a Pieces,
+    out: Layout,
+}
+
+impl Builder<'_> {
+    fn world_verts<'b>(&'b self, pl: &'b Placed) -> impl Iterator<Item = Vec3> + 'b {
+        self.p
+            .get(&pl.name)
+            .verts
+            .iter()
+            .map(move |v| pl.pos + pl.rot * (v.0 * pl.s))
+    }
+
+    /// A piece at edge-frame `t` (x along, z across), rotated by `local` in that frame, with its
+    /// lowest transformed vertex `sink` below the floor.
+    fn make(
+        &self,
+        name: &str,
+        kind: Kind,
+        f: &Frame,
+        t: Vec3,
+        local: Quat,
+        s: f32,
+        sink: f32,
+    ) -> Placed {
+        let piece = self.p.get(name);
+        let rot = f.q * local;
+        let low = piece
+            .verts
+            .iter()
+            .map(|v| (rot * (v.0 * s)).y)
+            .fold(f32::MAX, f32::min);
+        let mut pos = f.mid + f.q * vec3(t.x, 0.0, t.z);
+        pos.y = FLOOR_Y - low - sink;
+        let obb = Obb {
+            c: pos + rot * ((piece.lo + piece.hi) / 2.0 * s),
+            ax: [rot * Vec3::X, rot * Vec3::Y, rot * Vec3::Z],
+            h: (piece.hi - piece.lo) / 2.0 * s,
+        };
+        Placed {
+            name: name.to_string(),
+            kind,
+            pos,
+            rot,
+            s,
+            obb,
+        }
+    }
+
+    fn clear(&self, c: &Placed, ignore: &[usize]) -> bool {
+        self.out
+            .placed
+            .iter()
+            .enumerate()
+            .all(|(i, o)| ignore.contains(&i) || overlap(&c.obb, &o.obb) <= EPS)
+    }
+
+    fn in_band(&self, f: &Frame, c: &Placed) -> bool {
+        let across = f.across();
+        c.obb
+            .corners()
+            .all(|p| (p - f.mid).dot(across).abs() <= BAND)
+    }
+
+    /// True when any vertex of either piece is inside (or within `GAP` of) the other's box.
+    fn touching(&self, a: &Placed, b: &Placed) -> bool {
+        if overlap(&a.obb, &b.obb) < -GAP {
+            return false;
+        }
+        self.world_verts(a).any(|p| b.obb.contains(p, GAP))
+            || self.world_verts(b).any(|p| a.obb.contains(p, GAP))
+    }
+
+    /// Slides `at(u)` from `far` toward `near` and stops just before it touches `target`.
+    /// None when it never reaches `target` or already touches at `far`.
+    fn slide(
+        &self,
+        at: impl Fn(f32) -> Placed,
+        target: usize,
+        far: f32,
+        near: f32,
+    ) -> Option<Placed> {
+        let t = &self.out.placed[target];
+        if self.touching(&at(far), t) || !self.touching(&at(near), t) {
+            return None;
+        }
+        let (mut free, mut hit) = (far, near);
+        for _ in 0..16 {
+            let m = (free + hit) / 2.0;
+            if self.touching(&at(m), t) {
+                hit = m;
+            } else {
+                free = m;
+            }
+        }
+        Some(at(free))
+    }
+
+    fn push(&mut self, p: Placed) -> usize {
+        self.out.placed.push(p);
+        self.out.placed.len() - 1
+    }
+
+    fn lean(&mut self, a: usize, b: usize) {
+        self.out.lean_pairs.insert((a.min(b), a.max(b)));
+    }
+
+    fn panel_scale(&self, name: &str, width: f32) -> f32 {
+        let p = self.p.get(name);
+        (width / (p.hi.x - p.lo.x)).min(MAX_PANEL_H / (p.hi.y - p.lo.y))
+    }
+
+    /// A panel standing on the edge with a little yaw, lean and sinking. Shifted toward the
+    /// edge centre and shrunk until it fits, or dropped.
+    fn upright(
+        &mut self,
+        f: &Frame,
+        r: &mut Rand,
+        name: &str,
+        x: f32,
+        width: f32,
+        face: Quat,
+    ) -> Option<usize> {
+        let mut s = self.panel_scale(name, width);
+        let mut x = x;
+        // Lean and shift toward the sigil side, leaving room on the back for shards.
+        let side = (face * Vec3::Z).z.signum();
+        let rot = Quat::from_rotation_y(r.range(-0.17, 0.17))
+            * Quat::from_rotation_x(side * r.range(0.0, 0.16))
+            * Quat::from_rotation_z(r.range(-0.05, 0.05))
+            * face;
+        let z = side * r.range(0.03, 0.06);
+        let sink = r.range(0.0, MAX_SINK);
+        for _ in 0..6 {
+            let c = self.make(name, Kind::Panel, f, vec3(x, 0.0, z), rot, s, sink);
+            if self.in_band(f, &c) && self.clear(&c, &[]) {
+                return Some(self.push(c));
+            }
+            x *= 0.75;
+            s *= 0.92;
+        }
+        None
+    }
+
+    /// A panel tipped sideways by `roll` toward `wall`, slid along the edge until it rests on it.
+    fn tipped(
+        &mut self,
+        f: &Frame,
+        r: &mut Rand,
+        name: &str,
+        wall: usize,
+        width: f32,
+        roll: f32,
+        face: Quat,
+    ) {
+        let s = self.panel_scale(name, width);
+        let wall_x = (self.out.placed[wall].obb.c - f.mid).dot(f.along());
+        let dir = if wall_x <= 0.0 { 1.0 } else { -1.0 };
+        let rot =
+            Quat::from_rotation_y(r.range(-0.12, 0.12)) * Quat::from_rotation_z(-dir * roll) * face;
+        let z = r.range(-0.03, 0.03);
+        let at = |x: f32| self.make(name, Kind::Panel, f, vec3(x, 0.0, z), rot, s, 0.0);
+        let Some(c) = self.slide(at, wall, wall_x + dir * 1.1, wall_x) else {
+            return;
+        };
+        if self.in_band(f, &c) && self.clear(&c, &[wall]) {
+            let i = self.push(c);
+            self.lean(i, wall);
+        }
+    }
+
+    /// A lattice shard on `side` (+1 or -1 across) leaning back onto `target`, its lattice (+Z)
+    /// facing away from the wall.
+    fn shard(
+        &mut self,
+        f: &Frame,
+        r: &mut Rand,
+        target: usize,
+        side: f32,
+        x: f32,
+        max_h: f32,
+        tilt: f32,
+    ) -> Option<usize> {
+        let name = ["Shard_1", "Shard_2", "Shard_3", "Shard_4"][r.i(4)];
+        let p = self.p.get(name);
+        let t = &self.out.placed[target];
+        let face_reach = side * (t.obb.c - f.mid).dot(f.across()) + t.obb.reach(f.across());
+        let band_h = (BAND - 0.03 - face_reach) / tilt.sin();
+        let fit = (max_h / tilt.cos()).min(band_h) / (p.hi.y - p.lo.y);
+        let fit = fit.min(1.0);
+        let s = fit * r.range(0.8, 1.0);
+        if s < 0.3 {
+            return None;
+        }
+        let flip = if side > 0.0 {
+            Quat::IDENTITY
+        } else {
+            Quat::from_rotation_y(PI)
+        };
+        let rot = Quat::from_rotation_y(r.range(-0.3, 0.3))
+            * flip
+            * Quat::from_rotation_x(-tilt)
+            * Quat::from_rotation_z(r.range(-0.12, 0.12));
+        let target_z = (self.out.placed[target].obb.c - f.mid).dot(f.across());
+        for k in 0..4 {
+            let xk = x + [0.0, 0.12, -0.12, 0.24][k];
+            let at = |z: f32| self.make(name, Kind::Shard, f, vec3(xk, 0.0, z), rot, s, 0.0);
+            let Some(c) = self.slide(at, target, target_z + side * 0.5, target_z) else {
+                continue;
+            };
+            if self.in_band(f, &c) && self.clear(&c, &[target]) {
+                let i = self.push(c);
+                self.lean(i, target);
+                self.out.shard_out.push((i, f.across() * side));
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn rubble_heap(&mut self, f: &Frame, r: &mut Rand, centre: Vec3) {
+        let n = 3 + r.i(4);
+        for _ in 0..n {
+            let (name, s) = if r.f() < 0.12 {
+                ("Capstone".to_string(), 0.35)
+            } else {
+                (format!("Rubble_{}", r.i(14)), r.range(0.6, 1.3))
+            };
+            let rot = Quat::from_euler(
+                EulerRot::YXZ,
+                r.range(0.0, 2.0 * PI),
+                r.range(-0.5, 0.5),
+                r.range(-0.5, 0.5),
+            );
+            for _ in 0..6 {
+                let t = centre + vec3(r.range(-0.14, 0.14), 0.0, r.range(-0.07, 0.07));
+                let c = self.make(&name, Kind::Rubble, f, t, rot, s, 0.0);
+                if self.in_band(f, &c) && self.clear(&c, &[]) {
+                    self.push(c);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn top_of(&self, i: usize) -> f32 {
+        self.out.placed[i]
+            .obb
+            .corners()
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max)
+            - FLOOR_Y
+    }
+
+    fn x_of(&self, f: &Frame, i: usize) -> f32 {
+        (self.out.placed[i].obb.c - f.mid).dot(f.along())
+    }
+
+    fn ruin(&mut self, f: &Frame, r: &mut Rand) {
+        // Sigil (+Z) faces `face`; the plain back gets the shards.
+        let face: f32 = if r.f() < 0.5 { 1.0 } else { -1.0 };
+        let face_rot = if face > 0.0 {
+            Quat::IDENTITY
+        } else {
+            Quat::from_rotation_y(PI)
+        };
+        let mut walls: Vec<usize> = Vec::new();
+        let mut heaps: Vec<Vec3> = Vec::new();
+        let style = r.i(4);
+        match style {
+            0 => {
+                let name = ["Panel_Hex", "Panel_Back"][r.i(2)];
+                let (x, w) = (r.range(-0.08, 0.08), r.range(0.72, 0.84));
+                walls.extend(self.upright(f, r, name, x, w, face_rot));
+            }
+            1 | 2 => {
+                // A panel with a second tipped onto it: gently (1) or nearly toppled (2).
+                let steep = style == 2;
+                let n1 = ["Panel_Hex", "Panel_Back", "Panel_Fallen"][r.i(3)];
+                let x1 = r.range(-0.3, -0.15) * if r.f() < 0.5 { 1.0 } else { -1.0 };
+                let w1 = r.range(0.46, 0.54);
+                if let Some(w) = self.upright(f, r, n1, x1, w1, face_rot) {
+                    walls.push(w);
+                    let n2 = ["Panel_Hex", "Panel_Fallen"][r.i(2)];
+                    let roll = if steep {
+                        r.range(0.9, 1.2)
+                    } else {
+                        r.range(0.25, 0.5)
+                    };
+                    let w2 = r.range(0.42, 0.5);
+                    self.tipped(f, r, n2, w, w2, roll, face_rot);
+                    heaps.push(vec3(-x1 * 0.8, 0.0, face * 0.17));
+                }
+            }
+            _ => {
+                for x in [-0.26f32, 0.27] {
+                    let name = ["Panel_Hex", "Panel_Back", "Panel_Fallen"][r.i(3)];
+                    let x = x + r.range(-0.04, 0.04);
+                    let w = r.range(0.44, 0.52);
+                    walls.extend(self.upright(f, r, name, x, w, face_rot));
+                }
+            }
+        }
+        if walls.is_empty() {
+            return;
+        }
+        // Shards: two or three on the plain back, sometimes one on the sigil side, and sometimes
+        // a small one leaning on a bigger shard.
+        let back = -face;
+        // Two shards per wall on its plain back, offset to either half so they cover it.
+        let mut back_shards = Vec::new();
+        for &w in &walls.clone() {
+            let half = self.out.placed[w].obb.h.x;
+            for sign in [-1.0f32, 1.0] {
+                let x = self.x_of(f, w) + sign * half * r.range(0.3, 0.6);
+                let max_h = self.top_of(w) - 0.04;
+                let tilt = r.range(0.26, 0.42);
+                if let Some(i) = self.shard(f, r, w, back, x, max_h, tilt) {
+                    back_shards.push(i);
+                    if r.f() < 0.4 {
+                        heaps.push(vec3(x, 0.0, back * 0.19));
+                    }
+                }
+            }
+        }
+        if r.f() < 0.3 {
+            let w = walls[r.i(walls.len())];
+            let x = self.x_of(f, w);
+            let max_h = (self.top_of(w) - 0.04) * 0.75;
+            let tilt = r.range(0.26, 0.5);
+            self.shard(f, r, w, face, x, max_h, tilt);
+        }
+        if !back_shards.is_empty() && r.f() < 0.4 {
+            let t = back_shards[r.i(back_shards.len())];
+            let x = self.x_of(f, t);
+            let max_h = self.top_of(t) * 0.55;
+            let tilt_t = r.range(0.55, 0.85);
+            self.shard(f, r, t, back, x, max_h, tilt_t);
+        }
+        if heaps.is_empty() || r.f() < 0.5 {
+            heaps.push(vec3(r.range(-0.35, 0.35), 0.0, back * 0.19));
+        }
+        for h in heaps.into_iter().take(2) {
+            self.rubble_heap(f, r, h);
+        }
+    }
+}
+
+/// Lays out every cover edge. Deterministic: all variation is seeded from the edge or corner.
+pub fn layout(pieces: &Pieces, edges: &[Edge]) -> Layout {
+    let mut b = Builder {
+        p: pieces,
+        out: Layout::default(),
+    };
+    let key = |c: Vec3| ((c.x * 100.0).round() as i32, (c.z * 100.0).round() as i32);
+    let mut corners: HashMap<(i32, i32), Vec<(Edge, Vec3)>> = HashMap::new();
+    for &e in edges {
+        let (from, to) = wall_span(e);
+        corners.entry(key(from)).or_default().push((e, from));
+        corners.entry(key(to)).or_default().push((e, to));
+    }
+    // Pillars first, where a run ends or turns, and only some of those.
+    let mut keys: Vec<_> = corners.keys().copied().collect();
+    keys.sort();
+    for k in keys {
+        let at = &corners[&k];
+        // Hex edges always meet at 120°, so a run "turns" at every corner. Pillars go at run
+        // ends and junctions, and only rarely along a run.
+        let chance = if at.len() == 2 { 0.08 } else { 0.6 };
+        let mut r = Rand::new(
+            (k.0 as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (k.1 as i64 as u64),
+        );
+        if r.f() > chance {
+            continue;
+        }
+        let f = Frame::of(at[0].0);
+        let t = (at[0].1 - f.mid).dot(f.along());
+        let name = ["Pillar_A", "Pillar_B", "Pillar_Broken", "Pillar_Broken"][r.i(4)];
+        let rot =
+            Quat::from_rotation_y(r.range(-0.6, 0.6)) * Quat::from_rotation_z(r.range(-0.05, 0.05));
+        let c = b.make(
+            name,
+            Kind::Pillar,
+            &f,
+            vec3(t, 0.0, 0.0),
+            rot,
+            r.range(0.42, 0.5),
+            r.range(0.0, MAX_SINK),
+        );
+        if b.clear(&c, &[]) {
+            b.push(c);
+        }
+    }
+    for &e in edges {
+        let [a, h] = e.hexes();
+        let mut r = Rand::new(
+            (a.q as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (a.r as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+                ^ (h.q as i64 as u64).wrapping_mul(0x1656_67B1_9E37_79F9)
+                ^ (h.r as i64 as u64).wrapping_mul(0x27D4_EB2F_1656_67C5),
+        );
+        b.ruin(&Frame::of(e), &mut r);
+    }
+    b.out
+}
+
+pub struct CoverModels {
+    pieces: Pieces,
+    texture: Texture2D,
+    /// World-space cover geometry for `built_for`, merged into chunks under the batch limit.
+    chunks: RefCell<Vec<Mesh>>,
+    built_for: RefCell<Vec<Edge>>,
+}
+
+impl CoverModels {
+    pub async fn load() -> CoverModels {
+        let pieces = Pieces::load();
         let mut image = load_image(ALBEDO).await.expect("load cover albedo");
         for px in image.bytes.chunks_exact_mut(4) {
             for c in &mut px[..3] {
@@ -83,12 +627,8 @@ impl CoverModels {
         }
     }
 
-    /// Draws `name` in the edge frame (x along the edge, y up, z across), rotated by `rot`,
-    /// scaled by `s`, its base centre placed at `t` in that frame.
-    fn place(&self, name: &str, f: &Frame, t: Vec3, rot: Quat, s: f32) {
-        let piece = &self.pieces[name];
-        let to_world = |v: Vec3| f.along * v.x + Vec3::Y * v.y + f.across * v.z;
-        let origin = f.mid + to_world(t);
+    fn append(&self, pl: &Placed) {
+        let piece = self.pieces.get(&pl.name);
         let mut chunks = self.chunks.borrow_mut();
         let fits = chunks.last().is_some_and(|m| {
             m.vertices.len() + piece.verts.len() <= CHUNK_VERTS
@@ -105,10 +645,10 @@ impl CoverModels {
         let base = m.vertices.len() as u16;
         m.vertices
             .extend(piece.verts.iter().map(|&(p, uv, n)| Vertex {
-                position: origin + to_world(rot * (p * s)),
+                position: pl.pos + pl.rot * (p * pl.s),
                 uv,
                 color: [255; 4],
-                normal: to_world(rot * n).extend(1.0),
+                normal: (pl.rot * n).extend(1.0),
             }));
         m.indices.extend(piece.indices.iter().map(|i| base + i));
     }
@@ -119,7 +659,9 @@ impl CoverModels {
         if *self.built_for.borrow() != edges {
             let t = std::time::Instant::now();
             self.chunks.borrow_mut().clear();
-            self.build(&edges);
+            for pl in &layout(&self.pieces, &edges).placed {
+                self.append(pl);
+            }
             *self.built_for.borrow_mut() = edges;
             eprintln!(
                 "cover built in {:.1} ms",
@@ -133,229 +675,6 @@ impl CoverModels {
         }
         crate::prof::add("cover draw", t);
     }
-
-    fn build(&self, edges: &[Edge]) {
-        let key = |c: Vec3| ((c.x * 100.0).round() as i32, (c.z * 100.0).round() as i32);
-        let mut corners: HashMap<(i32, i32), Vec<Vec3>> = HashMap::new();
-        for &e in edges {
-            let (from, to) = wall_span(e);
-            corners
-                .entry(key(from))
-                .or_default()
-                .push((to - from).normalize());
-            corners
-                .entry(key(to))
-                .or_default()
-                .push((from - to).normalize());
-        }
-        let mut pillars_done = HashSet::new();
-        for &e in edges {
-            let (from, to) = wall_span(e);
-            let along = (to - from).normalize();
-            let f = Frame {
-                mid: (from + to) / 2.0,
-                along,
-                across: vec3(-along.z, 0.0, along.x),
-            };
-            let [a, b] = e.hexes();
-            let mut r = Rand::new(
-                (a.q as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (a.r as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-                    ^ (b.q as i64 as u64).wrapping_mul(0x1656_67B1_9E37_79F9)
-                    ^ (b.r as i64 as u64).wrapping_mul(0x27D4_EB2F_1656_67C5),
-            );
-            self.ruin(&f, &mut r);
-            for c in [from, to] {
-                let dirs = &corners[&key(c)];
-                let end = dirs.len() == 1;
-                let turn = dirs.len() >= 2 && dirs[0].dot(dirs[1]) > -0.9;
-                if (end || turn) && pillars_done.insert(key(c)) && r.f() < 0.65 {
-                    let name = ["Pillar_A", "Pillar_B", "Pillar_Broken", "Pillar_Broken"][r.i(4)];
-                    let t = (c - f.mid).dot(f.along);
-                    let rot = Quat::from_rotation_y(r.range(-0.6, 0.6))
-                        * Quat::from_rotation_z(r.range(-0.06, 0.06));
-                    self.place(
-                        name,
-                        &f,
-                        vec3(t, -0.03, r.range(-0.05, 0.05)),
-                        rot,
-                        r.range(0.42, 0.52),
-                    );
-                }
-            }
-        }
-    }
-
-    /// One edge's ruin: back-layer panels, shards leaning on them, rubble heaps.
-    fn ruin(&self, f: &Frame, r: &mut Rand) {
-        // Sigil (+z of the panel mesh) faces `face`; shards always cover the plain back.
-        let face: f32 = if r.f() < 0.5 { 1.0 } else { -1.0 };
-        let face_rot = if face > 0.0 {
-            Quat::IDENTITY
-        } else {
-            Quat::from_rotation_y(PI)
-        };
-        let mut heaps: Vec<Vec3> = Vec::new();
-        let style = r.i(4);
-        match style {
-            0 => {
-                // One wide panel, slightly crooked.
-                let name = ["Panel_Hex", "Panel_Fallen"][r.i(2)];
-                let s = 0.75 / self.width_of(name) * r.range(0.95, 1.12);
-                self.upright(
-                    name,
-                    f,
-                    vec3(r.range(-0.08, 0.08), 0.0, 0.0),
-                    face_rot,
-                    s,
-                    r,
-                );
-            }
-            1 => {
-                // Two smaller panels, the second leaning sideways onto the first.
-                let n1 = ["Panel_Hex", "Panel_Back", "Panel_Fallen"][r.i(3)];
-                let s1 = 0.50 / self.width_of(n1) * r.range(0.9, 1.1);
-                let x1 = r.range(-0.32, -0.18);
-                self.upright(n1, f, vec3(x1, 0.0, 0.0), face_rot, s1, r);
-                let n2 = ["Panel_Hex", "Panel_Fallen"][r.i(2)];
-                let s2 = 0.48 / self.width_of(n2) * r.range(0.85, 1.05);
-                let roll = r.range(0.25, 0.45);
-                let rot = Quat::from_rotation_y(r.range(-0.15, 0.15))
-                    * Quat::from_rotation_z(roll)
-                    * face_rot;
-                self.place(
-                    n2,
-                    f,
-                    vec3(x1 + 0.52, -0.02, face * r.range(-0.03, 0.05)),
-                    rot,
-                    s2,
-                );
-                heaps.push(vec3(x1 + 0.6, 0.0, face * 0.12));
-            }
-            2 => {
-                // A stump panel with a fallen one lying out from the wall.
-                let n1 = ["Panel_Back", "Panel_Hex"][r.i(2)];
-                let s1 = 0.55 / self.width_of(n1) * r.range(0.9, 1.05);
-                let x1 = r.range(-0.25, 0.0);
-                self.upright(n1, f, vec3(x1, 0.0, 0.0), face_rot, s1, r);
-                let s2 = 0.36 / self.width_of("Panel_Fallen");
-                let fall = r.range(0.7, 0.95);
-                let rot = Quat::from_rotation_y(r.range(-0.4, 0.4))
-                    * Quat::from_rotation_x(face * fall)
-                    * face_rot;
-                self.place(
-                    "Panel_Fallen",
-                    f,
-                    vec3(x1 + 0.45, -0.02, face * 0.02),
-                    rot,
-                    s2,
-                );
-                heaps.push(vec3(x1 + 0.45, 0.0, face * 0.2));
-            }
-            _ => {
-                // Two panels in a slightly broken line.
-                for (i, x) in [-0.25f32, 0.27].into_iter().enumerate() {
-                    let name = ["Panel_Hex", "Panel_Back", "Panel_Fallen"][r.i(3)];
-                    let s = 0.48 / self.width_of(name) * r.range(0.88, 1.1);
-                    let z = if i == 0 { 0.0 } else { r.range(-0.04, 0.04) };
-                    self.upright(
-                        name,
-                        f,
-                        vec3(x + r.range(-0.04, 0.04), 0.0, z),
-                        face_rot,
-                        s,
-                        r,
-                    );
-                }
-            }
-        }
-        // Shards on the back side always, sometimes on the sigil side too.
-        let back = -face;
-        let count = 2 + r.i(2);
-        let front_shard = r.f() < 0.35;
-        for k in 0..count {
-            let side = if k == 2 && front_shard { face } else { back };
-            let name = ["Shard_1", "Shard_2", "Shard_3", "Shard_4"][r.i(4)];
-            let s = if side == back {
-                r.range(0.75, 1.0)
-            } else {
-                r.range(0.5, 0.7)
-            };
-            let x = if k == 0 {
-                r.range(-0.4, -0.05)
-            } else if k == 1 {
-                r.range(0.05, 0.4)
-            } else {
-                r.range(-0.4, 0.4)
-            };
-            let tilt = r.range(0.26, 0.6);
-            let h = self.height_of(name) * s;
-            let z = side * (0.08 + h * tilt.sin() * 0.85).min(0.25);
-            let rot = Quat::from_rotation_y(r.range(-0.45, 0.45))
-                * Quat::from_rotation_x(-side * tilt)
-                * Quat::from_rotation_z(r.range(-0.2, 0.2));
-            self.place(name, f, vec3(x, -0.02, z), rot, s);
-            if r.f() < 0.5 {
-                heaps.push(vec3(x, 0.0, side * 0.2));
-            }
-        }
-        if heaps.is_empty() || r.f() < 0.5 {
-            heaps.push(vec3(r.range(-0.4, 0.4), 0.0, back * 0.18));
-        }
-        for h in heaps.iter().take(2) {
-            let n = 3 + r.i(4);
-            for _ in 0..n {
-                let name = if r.f() < 0.12 {
-                    "Capstone".to_string()
-                } else {
-                    format!("Rubble_{}", r.i(14))
-                };
-                let rot = Quat::from_euler(
-                    EulerRot::YXZ,
-                    r.range(0.0, TAU),
-                    r.range(-0.5, 0.5),
-                    r.range(-0.5, 0.5),
-                );
-                let off = vec3(r.range(-0.1, 0.1), -0.01, r.range(-0.05, 0.05));
-                let mut p = *h + off;
-                p.z = p.z.clamp(-0.25, 0.25);
-                let s = if name == "Capstone" {
-                    0.35
-                } else {
-                    r.range(0.6, 1.3)
-                };
-                self.place(&name, f, p, rot, s);
-            }
-        }
-    }
-
-    /// A panel standing on the edge with a little yaw, lean and sinking.
-    fn upright(&self, name: &str, f: &Frame, t: Vec3, face_rot: Quat, s: f32, r: &mut Rand) {
-        let rot = Quat::from_rotation_y(r.range(-0.17, 0.17))
-            * Quat::from_rotation_x(r.range(-0.2, 0.2))
-            * Quat::from_rotation_z(r.range(-0.06, 0.06))
-            * face_rot;
-        self.place(name, f, t - vec3(0.0, r.range(0.0, 0.06), 0.0), rot, s);
-    }
-
-    fn height_of(&self, name: &str) -> f32 {
-        self.pieces[name]
-            .verts
-            .iter()
-            .fold(0.0f32, |m, v| m.max(v.0.y))
-    }
-
-    fn width_of(&self, name: &str) -> f32 {
-        let xs = self.pieces[name].verts.iter().map(|(p, _, _)| p.x);
-        let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
-        hi - lo
-    }
-}
-
-struct Frame {
-    mid: Vec3,
-    along: Vec3,
-    across: Vec3,
 }
 
 /// splitmix64, seeded per edge so every run lays the same ruins.
@@ -382,5 +701,91 @@ impl Rand {
     }
     fn i(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+    use crate::rng::doubles::Lcg;
+
+    #[test]
+    fn lattice_and_sigils_are_on_the_plus_z_face() {
+        let pieces = Pieces::load();
+        for name in [
+            "Shard_1",
+            "Shard_4",
+            "Panel_Hex",
+            "Panel_Back",
+            "Panel_Fallen",
+        ] {
+            let p = pieces.get(name);
+            let e = (p.hi.z - p.lo.z) / 2.0 * 0.6;
+            let front = p.verts.iter().filter(|v| v.0.z > e).count();
+            let back = p.verts.iter().filter(|v| v.0.z < -e).count();
+            assert!(
+                front > 2 * back,
+                "{name}: {front} front verts vs {back} back"
+            );
+        }
+    }
+
+    #[test]
+    fn ruins_dont_clip_float_or_face_the_wall() {
+        let pieces = Pieces::load();
+        for seed in [1u64, 2, 3, 7, 11] {
+            let game = Game::new(&mut Lcg(seed));
+            let edges: Vec<Edge> = game.board.cover_edges().collect();
+            let l = layout(&pieces, &edges);
+            for k in [Kind::Panel, Kind::Shard, Kind::Pillar, Kind::Rubble] {
+                let n = l.placed.iter().filter(|p| p.kind == k).count();
+                eprintln!("seed {seed}: {} edges, {k:?} {n}", edges.len());
+            }
+            assert!(
+                l.placed.len() > 3 * edges.len(),
+                "seed {seed}: only {} pieces",
+                l.placed.len()
+            );
+            for (i, a) in l.placed.iter().enumerate() {
+                for (j, b) in l.placed.iter().enumerate().skip(i + 1) {
+                    if l.lean_pairs.contains(&(i, j)) {
+                        continue;
+                    }
+                    let o = overlap(&a.obb, &b.obb);
+                    assert!(
+                        o <= EPS,
+                        "seed {seed}: {} and {} overlap by {o}",
+                        a.name,
+                        b.name
+                    );
+                }
+                let low = pieces
+                    .get(&a.name)
+                    .verts
+                    .iter()
+                    .map(|v| (a.pos + a.rot * (v.0 * a.s)).y)
+                    .fold(f32::MAX, f32::min);
+                assert!(
+                    low >= FLOOR_Y - MAX_SINK - 1e-4,
+                    "seed {seed}: {} sunk to {low}",
+                    a.name
+                );
+                if a.kind == Kind::Rubble {
+                    assert!(
+                        low >= FLOOR_Y - 1e-4,
+                        "seed {seed}: {} buried at {low}",
+                        a.name
+                    );
+                }
+            }
+            for &(i, out) in &l.shard_out {
+                let lattice = l.placed[i].rot * Vec3::Z;
+                assert!(
+                    lattice.dot(out) > 0.3,
+                    "seed {seed}: shard {i} faces its wall"
+                );
+            }
+        }
     }
 }
