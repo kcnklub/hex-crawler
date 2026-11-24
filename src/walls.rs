@@ -93,10 +93,8 @@ impl WallModels {
                 m.chunks.clear();
             }
             for &h in &blocked {
-                let k = hash(h);
-                let m = &mut models[(k & 1) as usize];
-                let turn = Quat::from_rotation_y(((k >> 1) % 6) as f32 * PI / 3.0);
-                bake(m, world_of(h), turn);
+                let (kind, turn) = pick(h);
+                bake(&mut models[kind], world_of(h), turn);
             }
             *self.built_for.borrow_mut() = blocked;
         }
@@ -108,6 +106,33 @@ impl WallModels {
         }
         lighting.use_emitter(Emitter::Cover);
     }
+}
+
+/// Which model stands on blocked hex `h` (0 Lattice, 1 Sentinel) and how it is turned.
+fn pick(h: Hex) -> (usize, Quat) {
+    let k = hash(h);
+    let turn = Quat::from_rotation_y(((k >> 1) % 6) as f32 * PI / 3.0);
+    ((k & 1) as usize, turn)
+}
+
+/// A cyan light inside each Lattice crystal's core and just in front of each Sentinel's lens,
+/// so the floor and nearby pieces pick up their glow. (position.xyz, radius), (rgb, intensity).
+pub fn wall_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
+    const CRYSTAL_CORE: Vec3 = vec3(0.0, 0.7, 0.0);
+    const SENTINEL_EYE: Vec3 = vec3(0.0, 0.95, 0.7);
+    game.board
+        .cells()
+        .filter(|(_, c)| c.terrain == Terrain::Blocked)
+        .map(|(h, _)| {
+            let (kind, turn) = pick(h);
+            let at = world_of(h);
+            if kind == 0 {
+                ((at + CRYSTAL_CORE).extend(3.2), vec4(0.3, 0.85, 1.0, 4.0))
+            } else {
+                ((at + turn * SENTINEL_EYE).extend(2.6), vec4(0.3, 0.85, 1.0, 3.0))
+            }
+        })
+        .collect()
 }
 
 fn hash(h: Hex) -> u64 {

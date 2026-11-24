@@ -13,7 +13,7 @@ use crate::game::Game;
 use crate::hex::Hex;
 use crate::view::{HEX_R, wall_span, world_of};
 
-pub const MAX_LIGHTS: usize = 16;
+pub const MAX_LIGHTS: usize = 32;
 const EMISSION: &str = "assets/cover/blackstone_cover_emission.png";
 
 const VERTEX: &str = r#"#version 100
@@ -48,8 +48,8 @@ varying highp vec4 nrm;
 
 uniform sampler2D Texture;
 uniform sampler2D Emission;
-uniform vec4 LightPos[16];
-uniform vec4 LightColor[16];
+uniform vec4 LightPos[32];
+uniform vec4 LightColor[32];
 uniform float LightCount;
 uniform vec3 SunDir;
 uniform vec3 SunColor;
@@ -200,6 +200,7 @@ fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
             lights.push((p.extend(1.6 * HEX_R), vec4(0.35, 0.85, 1.0, 0.9)));
         }
     }
+    lights.extend(crate::walls::wall_lights(game));
     lights
 }
 
