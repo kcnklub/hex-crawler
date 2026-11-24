@@ -1,5 +1,6 @@
 //! POC: textured Blackstone cover models drawn along cover edges, loaded from the glTF set.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
@@ -21,7 +22,13 @@ struct Piece {
 pub struct CoverModels {
     pieces: HashMap<String, Piece>,
     texture: Texture2D,
+    /// World-space cover geometry for `built_for`, merged into chunks under the batch limit.
+    chunks: RefCell<Vec<Mesh>>,
+    built_for: RefCell<Vec<Edge>>,
 }
+
+const CHUNK_VERTS: usize = 19_000;
+const CHUNK_INDICES: usize = 39_000;
 
 const BRIGHTEN: f32 = 1.3;
 
@@ -68,7 +75,12 @@ impl CoverModels {
         let texture = Texture2D::from_image(&image);
         texture.set_filter(FilterMode::Linear);
         gl_set_drawcall_buffer_capacity(20_000, 40_000);
-        CoverModels { pieces, texture }
+        CoverModels {
+            pieces,
+            texture,
+            chunks: RefCell::new(Vec::new()),
+            built_for: RefCell::new(Vec::new()),
+        }
     }
 
     /// Draws `name` in the edge frame (x along the edge, y up, z across), rotated by `rot`,
@@ -77,28 +89,55 @@ impl CoverModels {
         let piece = &self.pieces[name];
         let to_world = |v: Vec3| f.along * v.x + Vec3::Y * v.y + f.across * v.z;
         let origin = f.mid + to_world(t);
-        let vertices = piece
-            .verts
-            .iter()
-            .map(|&(p, uv, n)| Vertex {
+        let mut chunks = self.chunks.borrow_mut();
+        let fits = chunks.last().is_some_and(|m| {
+            m.vertices.len() + piece.verts.len() <= CHUNK_VERTS
+                && m.indices.len() + piece.indices.len() <= CHUNK_INDICES
+        });
+        if !fits {
+            chunks.push(Mesh {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                texture: Some(self.texture.clone()),
+            });
+        }
+        let m = chunks.last_mut().unwrap();
+        let base = m.vertices.len() as u16;
+        m.vertices
+            .extend(piece.verts.iter().map(|&(p, uv, n)| Vertex {
                 position: origin + to_world(rot * (p * s)),
                 uv,
                 color: [255; 4],
                 normal: to_world(rot * n).extend(1.0),
-            })
-            .collect();
-        draw_mesh(&Mesh {
-            vertices,
-            indices: piece.indices.clone(),
-            texture: Some(self.texture.clone()),
-        });
+            }));
+        m.indices.extend(piece.indices.iter().map(|i| base + i));
     }
 
+    /// Draws the cover for `edges`, rebuilding the cached geometry only when the edges change.
     pub fn draw(&self, edges: impl Iterator<Item = Edge>) {
         let edges: Vec<Edge> = edges.collect();
+        if *self.built_for.borrow() != edges {
+            let t = std::time::Instant::now();
+            self.chunks.borrow_mut().clear();
+            self.build(&edges);
+            *self.built_for.borrow_mut() = edges;
+            eprintln!(
+                "cover built in {:.1} ms",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        let t = std::time::Instant::now();
+        for m in self.chunks.borrow().iter() {
+            crate::prof::count(m.vertices.len(), m.indices.len());
+            draw_mesh(m);
+        }
+        crate::prof::add("cover draw", t);
+    }
+
+    fn build(&self, edges: &[Edge]) {
         let key = |c: Vec3| ((c.x * 100.0).round() as i32, (c.z * 100.0).round() as i32);
         let mut corners: HashMap<(i32, i32), Vec<Vec3>> = HashMap::new();
-        for &e in &edges {
+        for &e in edges {
             let (from, to) = wall_span(e);
             corners
                 .entry(key(from))
@@ -110,7 +149,7 @@ impl CoverModels {
                 .push((from - to).normalize());
         }
         let mut pillars_done = HashSet::new();
-        for &e in &edges {
+        for &e in edges {
             let (from, to) = wall_span(e);
             let along = (to - from).normalize();
             let f = Frame {

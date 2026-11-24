@@ -164,6 +164,7 @@ pub fn draw_world(
         sides: 6,
         ..Default::default()
     };
+    let t = std::time::Instant::now();
     for (h, cell) in game.board.cells() {
         let c = world_of(h);
         let inlay = PIECE_INLAYS[cell.piece as usize % PIECE_INLAYS.len()];
@@ -185,7 +186,11 @@ pub fn draw_world(
             );
         }
     }
+    crate::prof::add("tiles", t);
+    let t = std::time::Instant::now();
     cover.draw(game.board.cover_edges());
+    crate::prof::add("cover total", t);
+    let t = std::time::Instant::now();
     let placed = placements(game);
     for p in &placed {
         spheres.draw(
@@ -194,7 +199,9 @@ pub fn draw_world(
             kind_color(game.unit(p.id).unwrap().kind),
         );
     }
+    crate::prof::add("spheres", t);
     lighting.end();
+    let t = std::time::Instant::now();
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
     let abilities = game.active_loadout().map_or(&[][..], |l| l.abilities());
@@ -228,6 +235,7 @@ pub fn draw_world(
             flat_ring(g, r + 0.16, r + 0.22, 24, HINT_Y + 0.005, WHITE);
         }
     }
+    crate::prof::add("overlays", t);
     let hover_color = Color::new(1.0, 1.0, 1.0, 0.6);
     match hover {
         Some(Pick::Hex(h)) => flat_ring(

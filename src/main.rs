@@ -8,6 +8,7 @@ mod hex;
 mod hud;
 mod lighting;
 mod map;
+mod prof;
 mod render;
 mod rng;
 mod view;
@@ -32,6 +33,10 @@ fn window_conf() -> Conf {
         window_title: "Hex Crawler".into(),
         window_width: 1280,
         window_height: 800,
+        platform: macroquad::miniquad::conf::Platform {
+            swap_interval: std::env::var("HEX_CRAWLER_BENCH").ok().map(|_| 0),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -118,6 +123,11 @@ async fn main() {
     let lighting = lighting::Lighting::load().await;
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
     let mut frame = 0u32;
+    let bench: Option<u32> = std::env::var("HEX_CRAWLER_BENCH")
+        .ok()
+        .map(|s| s.parse().unwrap());
+    let mut frame_times: Vec<f64> = Vec::new();
+    let mut last_frame = std::time::Instant::now();
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -164,28 +174,53 @@ async fn main() {
                 c.apply(&mut game, &mut rng);
             }
         }
-        game.update(get_frame_time(), &mut rng);
+        if bench.is_none() {
+            game.update(get_frame_time(), &mut rng);
+        }
 
         let uses = game.uses();
 
         clear_background(SKY);
         set_camera(&view);
-        lighting.begin(&game, focus);
+        let t = std::time::Instant::now();
+        if std::env::var("HEX_CRAWLER_UNLIT").is_err() {
+            lighting.begin(&game, focus);
+        }
+        prof::add("lights", t);
         draw_world(&game, &spheres, &cover, &lighting, &uses, aim.hover());
         set_default_camera();
+        let t = std::time::Instant::now();
         draw_nameplates(&game, &view, &hud);
         draw_hud(&game, &hud, aim);
         if let Some(label) = &label {
             draw_cursor_label(label, cursor, &hud);
         }
+        prof::add("hud", t);
         frame += 1;
+        if let Some(n) = bench {
+            let now = std::time::Instant::now();
+            if frame > 30 {
+                frame_times.push((now - last_frame).as_secs_f64() * 1000.0);
+            }
+            last_frame = now;
+            if frame == 30 {
+                prof::reset();
+            }
+            if frame == 30 + n {
+                eprintln!("screen {}x{}", screen_width(), screen_height());
+                prof::report(n, &frame_times);
+                std::process::exit(0);
+            }
+        }
         if let Some(path) = &shot {
             if frame == 10 {
                 get_screen_data().export_png(path);
                 std::process::exit(0);
             }
         }
+        let t = std::time::Instant::now();
         next_frame().await;
+        prof::add("next_frame", t);
     }
 }
 
