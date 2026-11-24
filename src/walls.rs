@@ -16,7 +16,7 @@ use crate::view::world_of;
 const CHUNK_VERTS: usize = 19_000;
 const CHUNK_INDICES: usize = 39_000;
 /// Emission strength relative to the cover, so the lens and glow tiles read as lit.
-const GLOW: f32 = 2.5;
+const GLOW: f32 = 2.0;
 
 const MODELS: [(&str, &str, Emitter); 2] = [
     (
@@ -127,9 +127,12 @@ pub fn wall_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
             let (kind, turn) = pick(h);
             let at = world_of(h);
             if kind == 0 {
-                ((at + CRYSTAL_CORE).extend(3.2), vec4(0.3, 0.85, 1.0, 4.0))
+                ((at + CRYSTAL_CORE).extend(3.2), vec4(0.3, 0.85, 1.0, 3.0))
             } else {
-                ((at + turn * SENTINEL_EYE).extend(2.6), vec4(0.3, 0.85, 1.0, 3.0))
+                (
+                    (at + turn * SENTINEL_EYE).extend(2.6),
+                    vec4(0.3, 0.85, 1.0, 2.0),
+                )
             }
         })
         .collect()
