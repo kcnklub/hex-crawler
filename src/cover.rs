@@ -622,6 +622,7 @@ impl CoverModels {
         }
         let texture = Texture2D::from_image(&image);
         texture.set_filter(FilterMode::Linear);
+        crate::lighting::build_mipmaps(&texture);
         gl_set_drawcall_buffer_capacity(20_000, 40_000);
         CoverModels {
             pieces,

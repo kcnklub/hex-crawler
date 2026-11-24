@@ -33,6 +33,7 @@ fn window_conf() -> Conf {
         window_title: "Hex Crawler".into(),
         window_width: 1280,
         window_height: 800,
+        sample_count: 4,
         platform: macroquad::miniquad::conf::Platform {
             swap_interval: std::env::var("HEX_CRAWLER_BENCH").ok().map(|_| 0),
             ..Default::default()

@@ -85,6 +85,7 @@ impl Lighting {
     pub async fn load() -> Lighting {
         let emission = load_texture(EMISSION).await.expect("load cover emission");
         emission.set_filter(FilterMode::Linear);
+        build_mipmaps(&emission);
         let material = load_material(
             ShaderSource::Glsl {
                 vertex: VERTEX,
@@ -213,4 +214,14 @@ pub fn hex_prism(base: Vec3, r: f32, height: f32, side: Color, top: Color) {
         indices,
         texture: None,
     });
+}
+
+/// Builds smaller copies of the texture so distant surfaces sample a blend instead of
+/// flickering between single texels.
+pub fn build_mipmaps(texture: &Texture2D) {
+    use macroquad::miniquad::{FilterMode as MqFilter, MipmapFilterMode};
+    let ctx = unsafe { get_internal_gl() }.quad_context;
+    let id = texture.raw_miniquad_id();
+    ctx.texture_generate_mipmaps(id);
+    ctx.texture_set_min_filter(id, MqFilter::Linear, MipmapFilterMode::Linear);
 }
