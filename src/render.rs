@@ -8,7 +8,6 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::ability::{Effect, Target};
-use crate::board::Terrain;
 use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
 };
@@ -27,9 +26,6 @@ const PIECE_INLAYS: [Color; 4] = [
     Color::new(0.25, 0.24, 0.21, 1.0),
 ];
 const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
-const BLOCK: Color = Color::new(0.42, 0.37, 0.31, 1.0);
-const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
-const BLOCK_HEIGHT: f32 = 0.30;
 const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
 const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
@@ -156,6 +152,7 @@ pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
     cover: &crate::cover::CoverModels,
+    walls: &crate::walls::WallModels,
     lighting: &crate::lighting::Lighting,
     uses: &[AbilityUse],
     hover: Option<Pick>,
@@ -176,20 +173,14 @@ pub fn draw_world(
             FLOOR_EDGE,
         );
         hex_prism(c, 0.90 * HEX_R, INLAY_LIFT, inlay, inlay);
-        if cell.terrain == Terrain::Blocked {
-            hex_prism(
-                c + vec3(0.0, INLAY_LIFT, 0.0),
-                0.62 * HEX_R,
-                BLOCK_HEIGHT,
-                BLOCK,
-                BLOCK_TOP,
-            );
-        }
     }
     crate::prof::add("tiles", t);
     let t = std::time::Instant::now();
     cover.draw(game.board.cover_edges());
     crate::prof::add("cover total", t);
+    let t = std::time::Instant::now();
+    walls.draw(game, lighting);
+    crate::prof::add("walls", t);
     let t = std::time::Instant::now();
     let placed = placements(game);
     for p in &placed {

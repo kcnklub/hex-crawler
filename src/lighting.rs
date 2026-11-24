@@ -72,21 +72,46 @@ void main() {
     }
     vec3 rgb = base.rgb * lit;
     if (nrm.w > 0.5) {
-        rgb += texture2D(Emission, uv).rgb * 1.2;
+        rgb += texture2D(Emission, uv).rgb * 1.2 * nrm.w;
     }
     gl_FragColor = vec4(rgb, base.a);
 }"#;
 
+/// Which emission map the next lit draws use. Each has its own material, since macroquad binds
+/// a material's textures when the frame is drawn, not per draw call.
+#[derive(Clone, Copy)]
+pub enum Emitter {
+    Cover = 0,
+    Lattice = 1,
+    Sentinel = 2,
+}
+
+const EMISSIONS: [&str; 3] = [
+    EMISSION,
+    "assets/walls/blackstone_wall_lattice_emission.png",
+    "assets/walls/blackstone_wall_sentinel_emission.png",
+];
+
 pub struct Lighting {
-    material: Material,
+    materials: Vec<Material>,
 }
 
 impl Lighting {
     pub async fn load() -> Lighting {
-        let emission = load_texture(EMISSION).await.expect("load cover emission");
-        emission.set_filter(FilterMode::Linear);
-        build_mipmaps(&emission);
-        let material = load_material(
+        let mut materials = Vec::new();
+        for path in EMISSIONS {
+            let emission = load_texture(path).await.expect("load emission map");
+            emission.set_filter(FilterMode::Linear);
+            build_mipmaps(&emission);
+            let material = Self::material();
+            material.set_texture("Emission", emission);
+            materials.push(material);
+        }
+        Lighting { materials }
+    }
+
+    fn material() -> Material {
+        load_material(
             ShaderSource::Glsl {
                 vertex: VERTEX,
                 fragment: FRAGMENT,
@@ -113,9 +138,11 @@ impl Lighting {
                 textures: vec!["Emission".to_string()],
             },
         )
-        .expect("lit material");
-        material.set_texture("Emission", emission);
-        Lighting { material }
+        .expect("lit material")
+    }
+
+    pub fn use_emitter(&self, e: Emitter) {
+        gl_use_material(&self.materials[e as usize]);
     }
 
     /// Switches the 3D pass to the lit material with the lights nearest `focus`.
@@ -133,14 +160,15 @@ impl Lighting {
             pos[i] = *p;
             col[i] = *c;
         }
-        let m = &self.material;
-        m.set_uniform_array("LightPos", &pos[..]);
-        m.set_uniform_array("LightColor", &col[..]);
-        m.set_uniform("LightCount", lights.len() as f32);
-        m.set_uniform("SunDir", vec3(0.25, 1.0, 0.15).normalize());
-        m.set_uniform("SunColor", vec3(0.26, 0.29, 0.38));
-        m.set_uniform("Ambient", vec3(0.14, 0.14, 0.18));
-        gl_use_material(m);
+        for m in &self.materials {
+            m.set_uniform_array("LightPos", &pos[..]);
+            m.set_uniform_array("LightColor", &col[..]);
+            m.set_uniform("LightCount", lights.len() as f32);
+            m.set_uniform("SunDir", vec3(0.25, 1.0, 0.15).normalize());
+            m.set_uniform("SunColor", vec3(0.26, 0.29, 0.38));
+            m.set_uniform("Ambient", vec3(0.14, 0.14, 0.18));
+        }
+        self.use_emitter(Emitter::Cover);
     }
 
     pub fn end(&self) {

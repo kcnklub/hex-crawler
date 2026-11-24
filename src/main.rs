@@ -12,6 +12,7 @@ mod prof;
 mod render;
 mod rng;
 mod view;
+mod walls;
 
 use game::{Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
@@ -121,6 +122,7 @@ async fn main() {
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
     let cover = cover::CoverModels::load().await;
+    let walls = walls::WallModels::load().await;
     let lighting = lighting::Lighting::load().await;
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
     let mut frame = 0u32;
@@ -188,7 +190,15 @@ async fn main() {
             lighting.begin(&game, focus);
         }
         prof::add("lights", t);
-        draw_world(&game, &spheres, &cover, &lighting, &uses, aim.hover());
+        draw_world(
+            &game,
+            &spheres,
+            &cover,
+            &walls,
+            &lighting,
+            &uses,
+            aim.hover(),
+        );
         set_default_camera();
         let t = std::time::Instant::now();
         draw_nameplates(&game, &view, &hud);
