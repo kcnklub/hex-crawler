@@ -288,6 +288,10 @@ impl OrbitCamera {
         at(lo)
     }
 
+    pub fn target(&self, f: &Framing) -> Vec3 {
+        f.centre + vec3(self.pan.x, 0.0, self.pan.y)
+    }
+
     pub fn view(&self, f: &Framing, c: Canvas) -> View {
         let target = f.centre + vec3(self.pan.x, 0.0, self.pan.y);
         let dist = Self::fit_distance(f, &c) / self.zoom;

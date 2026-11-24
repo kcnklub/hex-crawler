@@ -6,6 +6,7 @@ mod deployment;
 mod game;
 mod hex;
 mod hud;
+mod lighting;
 mod map;
 mod render;
 mod rng;
@@ -114,6 +115,7 @@ async fn main() {
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
     let cover = cover::CoverModels::load().await;
+    let lighting = lighting::Lighting::load().await;
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
     let mut frame = 0u32;
     let probe = std::env::var("HEX_CRAWLER_PROBE")
@@ -140,6 +142,7 @@ async fn main() {
         }
         last_cursor = cursor;
         let view = cam.view(&framing, hud.canvas());
+        let focus = cam.target(&framing);
 
         // One resolution per frame: hover feedback and the click both read it.
         let uses = game.uses();
@@ -167,7 +170,8 @@ async fn main() {
 
         clear_background(SKY);
         set_camera(&view);
-        draw_world(&game, &spheres, &cover, &uses, aim.hover());
+        lighting.begin(&game, focus);
+        draw_world(&game, &spheres, &cover, &lighting, &uses, aim.hover());
         set_default_camera();
         draw_nameplates(&game, &view, &hud);
         draw_hud(&game, &hud, aim);

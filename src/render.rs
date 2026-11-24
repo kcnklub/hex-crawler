@@ -13,6 +13,7 @@ use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
 };
 use crate::hud::{Aim, HudHit, HudLayout};
+use crate::lighting::hex_prism;
 use crate::view::{HEX_R, Pick, View, placements, world_of};
 
 const TILE_DEPTH: f32 = 0.25;
@@ -65,14 +66,13 @@ pub struct SphereMesh {
 
 impl SphereMesh {
     pub fn new(rings: u16, slices: u16) -> SphereMesh {
-        let light = vec3(-0.4, 0.8, 0.45).normalize();
         let mut verts = Vec::new();
         for i in 0..=rings {
             let lat = PI * i as f32 / rings as f32 - PI / 2.0;
             for j in 0..slices {
                 let lon = TAU * j as f32 / slices as f32;
                 let n = vec3(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
-                verts.push((n, 0.40 + 0.60 * n.dot(light).max(0.0)));
+                verts.push((n, 1.0));
             }
         }
         let mut indices = Vec::new();
@@ -93,7 +93,12 @@ impl SphereMesh {
             .iter()
             .map(|&(n, l)| {
                 let c = Color::new(tint.r * l, tint.g * l, tint.b * l, 1.0);
-                Vertex::new2(centre + n * radius, Vec2::ZERO, c)
+                Vertex {
+                    position: centre + n * radius,
+                    uv: Vec2::ZERO,
+                    color: c.into(),
+                    normal: n.extend(0.0),
+                }
             })
             .collect();
         draw_mesh(&Mesh {
@@ -151,6 +156,7 @@ pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
     cover: &crate::cover::CoverModels,
+    lighting: &crate::lighting::Lighting,
     uses: &[AbilityUse],
     hover: Option<Pick>,
 ) {
@@ -161,44 +167,21 @@ pub fn draw_world(
     for (h, cell) in game.board.cells() {
         let c = world_of(h);
         let inlay = PIECE_INLAYS[cell.piece as usize % PIECE_INLAYS.len()];
-        draw_cylinder_ex(
+        hex_prism(
             c - vec3(0.0, TILE_DEPTH, 0.0),
             0.97 * HEX_R,
-            0.97 * HEX_R,
             TILE_DEPTH,
-            None,
             FLOOR_EDGE,
-            hex.clone(),
+            FLOOR_EDGE,
         );
-        draw_cylinder_ex(
-            c,
-            0.90 * HEX_R,
-            0.90 * HEX_R,
-            INLAY_LIFT,
-            None,
-            inlay,
-            hex.clone(),
-        );
+        hex_prism(c, 0.90 * HEX_R, INLAY_LIFT, inlay, inlay);
         if cell.terrain == Terrain::Blocked {
-            // macroquad has no lighting: a lighter cap over darker sides reads as a solid block.
-            let base = c + vec3(0.0, INLAY_LIFT, 0.0);
-            draw_cylinder_ex(
-                base,
-                0.62 * HEX_R,
+            hex_prism(
+                c + vec3(0.0, INLAY_LIFT, 0.0),
                 0.62 * HEX_R,
                 BLOCK_HEIGHT,
-                None,
                 BLOCK,
-                hex.clone(),
-            );
-            draw_cylinder_ex(
-                base + vec3(0.0, BLOCK_HEIGHT, 0.0),
-                0.62 * HEX_R,
-                0.62 * HEX_R,
-                0.01,
-                None,
                 BLOCK_TOP,
-                hex.clone(),
             );
         }
     }
@@ -211,6 +194,7 @@ pub fn draw_world(
             kind_color(game.unit(p.id).unwrap().kind),
         );
     }
+    lighting.end();
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
     let abilities = game.active_loadout().map_or(&[][..], |l| l.abilities());

@@ -26,7 +26,7 @@ const PANELS: [&str; 4] = ["Panel_Hex", "Shard_1", "Panel_Hex", "Shard_2"];
 const PANEL_WIDTH: f32 = 0.80;
 const PILLAR_SCALE: f32 = 0.55;
 const RUBBLE_SCALE: f32 = 1.0;
-const BRIGHTEN: f32 = 1.5;
+const BRIGHTEN: f32 = 1.3;
 
 impl CoverModels {
     pub async fn load() -> CoverModels {
@@ -58,7 +58,7 @@ impl CoverModels {
         let mut image = load_image(ALBEDO).await.expect("load cover albedo");
         for px in image.bytes.chunks_exact_mut(4) {
             for c in &mut px[..3] {
-                *c = ((0.10 + (*c as f32 / 255.0).powf(0.7) * BRIGHTEN) * 255.0).min(255.0) as u8;
+                *c = ((*c as f32 / 255.0).powf(0.8) * BRIGHTEN * 255.0).min(255.0) as u8;
             }
         }
         let texture = Texture2D::from_image(&image);
@@ -71,15 +71,18 @@ impl CoverModels {
     fn draw_piece(&self, name: &str, at: Vec3, along: Vec3, s: f32) {
         let piece = &self.pieces[name];
         let across = vec3(-along.z, 0.0, along.x);
-        let light = vec3(-0.4, 0.8, 0.45).normalize();
         let vertices = piece
             .verts
             .iter()
             .map(|&(p, uv, n)| {
                 let w = at + along * (p.x * s) + Vec3::Y * (p.y * s) + across * (p.z * s);
                 let n = along * n.x + Vec3::Y * n.y + across * n.z;
-                let l = 0.45 + 0.55 * n.dot(light).max(0.0);
-                Vertex::new2(w, uv, Color::new(l, l, l, 1.0))
+                Vertex {
+                    position: w,
+                    uv,
+                    color: [255; 4],
+                    normal: n.extend(1.0),
+                }
             })
             .collect();
         draw_mesh(&Mesh {
