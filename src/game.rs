@@ -551,7 +551,7 @@ impl Game {
         self.units
             .iter()
             .filter(|u| stats(u.kind).side() != side)
-            .filter(|u| attack.table.odds_at(u.pos.distance(attacker.pos)).is_some())
+            .filter(|u| attack.table.dice_at(u.pos.distance(attacker.pos)).is_some())
             .filter(|u| self.board.has_line_of_sight(attacker.pos, u.pos))
             .map(|u| u.id)
             .collect()
@@ -610,11 +610,11 @@ impl Game {
                     .unwrap()
                     .pos
                     .distance(self.unit(victim).unwrap().pos);
-                let odds = attack
+                let dice = attack
                     .table
-                    .odds_at(distance)
+                    .dice_at(distance)
                     .expect("an offered target is in reach");
-                let AttackRoll { roll, outcome } = odds.roll(rng);
+                let AttackRoll { roll, outcome } = dice.roll(rng);
                 let (attacker, victim_label) = (
                     self.unit(user).unwrap().label(),
                     self.unit(victim).unwrap().label(),
@@ -720,6 +720,7 @@ mod tests {
 
     use super::*;
     use crate::ability::EXPLORER_ATTACK;
+    use crate::attack::Reach;
     use crate::board::{Cell, Terrain};
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
@@ -937,7 +938,10 @@ mod tests {
 
     #[test]
     fn attack_rejects_a_drone_past_the_longest_attack() {
-        let mut game = drone_at(EXPLORER_ATTACK.table.max_distance() as i32 + 1);
+        let Reach::Hexes(max) = EXPLORER_ATTACK.table.max_distance() else {
+            panic!("the explorer attack has a farthest hex");
+        };
+        let mut game = drone_at(max as i32 + 1);
         game.select_die(0);
         assert_eq!(
             attack(&mut game, 2, &mut roll(6)),

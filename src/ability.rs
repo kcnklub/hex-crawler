@@ -1,4 +1,4 @@
-use crate::attack::{Attack, AttackOdds, AttackTable};
+use crate::attack::{ActionDie, Attack, AttackBand, AttackTable, D6, Dice, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 
@@ -17,11 +17,14 @@ pub struct Ability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Walk up to `max_distance` hexes, around walls, enemies and full friendly hexes.
-    Move { max_distance: u32 },
-    /// Roll one d6 against an enemy in sight, with odds by distance.
+    Move {
+        max_distance: u32,
+    },
     Attack(Attack),
     /// Restore up to `hp` to the user. Only the user can be healed, never a friend.
-    Heal { hp: i32 },
+    Heal {
+        hp: i32,
+    },
 }
 
 /// What an ability is used on.
@@ -51,11 +54,14 @@ impl Ability {
         } else {
             format!("die {}+", self.min_die)
         };
-        let header = |reach: String| format!("{}: {cost}, up to {reach}", self.name);
+        let header = |reach: String| format!("{}: {cost}, {reach}", self.name);
         match self.effect {
-            Effect::Move { max_distance } => vec![header(hexes(max_distance))],
+            Effect::Move { max_distance } => vec![header(format!("up to {}", hexes(max_distance)))],
             Effect::Attack(attack) => {
-                let reach = format!("{} in sight", hexes(attack.table.max_distance()));
+                let reach = match attack.table.max_distance() {
+                    Reach::Hexes(max) => format!("up to {} in sight", hexes(max)),
+                    Reach::AnyInSight => "any distance in sight".to_string(),
+                };
                 std::iter::once(header(reach))
                     .chain(attack.rules_lines())
                     .collect()
@@ -126,20 +132,25 @@ impl Loadout {
 
 pub const EXPLORER_ATTACK: Attack = Attack {
     table: AttackTable::new(&[
-        AttackOdds {
-            max_distance: 1,
-            min_hit_roll: 1,
-            min_crit_roll: 6,
+        AttackBand {
+            max_distance: Reach::Hexes(1),
+            dice: Some(Dice::One(ActionDie {
+                faces: 6,
+                miss_faces: 0,
+                hit_faces: 5,
+            })),
         },
-        AttackOdds {
-            max_distance: 3,
-            min_hit_roll: 3,
-            min_crit_roll: 6,
+        AttackBand {
+            max_distance: Reach::Hexes(3),
+            dice: Some(Dice::One(ActionDie {
+                faces: 6,
+                miss_faces: 2,
+                hit_faces: 3,
+            })),
         },
-        AttackOdds {
-            max_distance: 6,
-            min_hit_roll: 5,
-            min_crit_roll: 6,
+        AttackBand {
+            max_distance: Reach::Hexes(6),
+            dice: Some(Dice::One(D6)),
         },
     ]),
     hit_damage: 1,
@@ -168,10 +179,13 @@ pub const HEAVY_ATTACK: Ability = Ability {
     name: "Heavy attack",
     min_die: 3,
     effect: Effect::Attack(Attack {
-        table: AttackTable::new(&[AttackOdds {
-            max_distance: 1,
-            min_hit_roll: 1,
-            min_crit_roll: 6,
+        table: AttackTable::new(&[AttackBand {
+            max_distance: Reach::Hexes(1),
+            dice: Some(Dice::One(ActionDie {
+                faces: 6,
+                miss_faces: 0,
+                hit_faces: 5,
+            })),
         }]),
         hit_damage: 2,
         crit_damage: 4,
