@@ -79,7 +79,7 @@ impl Roster {
     }
 }
 
-pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK, TADDEUS_THE_PURIFIER]);
+pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK, TADDEUS_THE_PURIFIER, ESPERN_LOCARNO]);
 
 pub const JANUS_DRAIK: Character = Character {
     name: "Janus Draik",
@@ -213,6 +213,54 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
     label: "TP",
 };
 
+pub const ESPERN_LOCARNO: Character = Character {
+    name: "Espern Locarno",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(2),
+        Ability {
+            name: "Force-Orb Cane",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::One(D12)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "The Third Eye",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    color: Rgb(156, 112, 224),
+    label: "EL",
+};
+
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
@@ -299,6 +347,32 @@ mod tests {
                 "  hit 1 damage, crit 3",
                 "Rallying Cry: die 6, you and explorers up to 1 hex away",
                 "  restores 1 hp to each",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+            ]
+        );
+    }
+
+    #[test]
+    fn espern_locarno_rules_match_his_card() {
+        let lines: Vec<String> = ESPERN_LOCARNO
+            .loadout
+            .abilities()
+            .iter()
+            .flat_map(|a| a.rules_lines())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Move: any die, up to 2 hexes",
+                "Force-Orb Cane: die 4+, up to 1 hex in sight",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "  hit 1 damage, crit 3",
+                "The Third Eye: any die, any distance in sight",
+                "  1 hex: d8, hit on 5+, crit on 7+",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "  hit 1 damage, crit 3",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
             ]

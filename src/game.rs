@@ -1711,4 +1711,29 @@ mod tests {
         );
         assert_eq!(game.unit(4).unwrap().hp, 3, "a lost attack hits nobody");
     }
+
+    #[test]
+    fn espern_plainly_uses_the_cane_next_to_an_enemy_on_a_4_and_the_third_eye_beyond() {
+        const ESPERN: Kind = Kind::Character(&crate::roster::ESPERN_LOCARNO);
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, ESPERN, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+            ],
+            [4, 3, 1, 1],
+        );
+        let first_use_on = |game: &Game, target: UnitId| {
+            let abilities = game.active_loadout().unwrap().abilities();
+            game.uses()
+                .into_iter()
+                .find(|u| u.target == Target::Unit(target))
+                .map(|u| abilities[u.ability].name)
+        };
+        game.select_die(0);
+        assert_eq!(first_use_on(&game, 2), Some("Force-Orb Cane"));
+        assert_eq!(first_use_on(&game, 3), Some("The Third Eye"));
+        game.select_die(1);
+        assert_eq!(first_use_on(&game, 2), Some("The Third Eye"));
+    }
 }
