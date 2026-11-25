@@ -1,6 +1,6 @@
+use crate::attack::Attack;
 #[cfg(test)]
-use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice};
-use crate::attack::{Attack, Reach};
+use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 
@@ -53,7 +53,8 @@ impl Ability {
         die >= self.min_die
     }
 
-    /// The side-panel lines for this ability, such as "Move: any die, up to 3 hexes".
+    /// The side-panel lines for this ability, without an attack's damage; `Loadout::rules_lines`
+    /// places that.
     pub fn rules_lines(self) -> Vec<String> {
         let cost = match self.min_die {
             1 => "any die".to_string(),
@@ -63,15 +64,9 @@ impl Ability {
         let header = |reach: String| format!("{}: {cost}, {reach}", self.name);
         match self.effect {
             Effect::Move { max_distance } => vec![header(format!("up to {}", hexes(max_distance)))],
-            Effect::Attack(attack) => {
-                let reach = match attack.table.max_distance() {
-                    Reach::Hexes(max) => format!("up to {} in sight", hexes(max)),
-                    Reach::AnyInSight => "any distance in sight".to_string(),
-                };
-                std::iter::once(header(reach))
-                    .chain(attack.rules_lines())
-                    .collect()
-            }
+            Effect::Attack(attack) => std::iter::once(header(attack.table.reach_line()))
+                .chain(attack.rules_lines())
+                .collect(),
             Effect::Heal {
                 hp,
                 reach: HealReach::SelfOnly,
@@ -139,6 +134,28 @@ impl Loadout {
             i += 1;
         }
         Loadout { abilities }
+    }
+
+    pub fn rules_lines(self) -> Vec<String> {
+        let attacks = || {
+            self.abilities.iter().filter_map(|a| match a.effect {
+                Effect::Attack(attack) => Some(attack.damage_line()),
+                _ => None,
+            })
+        };
+        let first = attacks().next();
+        let shared = attacks().all(|line| Some(line) == first);
+        let mut lines = Vec::new();
+        for ability in self.abilities {
+            lines.extend(ability.rules_lines());
+            if let (false, Effect::Attack(attack)) = (shared, ability.effect) {
+                lines.push(format!("  {}", attack.damage_line()));
+            }
+        }
+        if shared && let Some(damage) = first {
+            lines.push(format!("Every attack: {damage}"));
+        }
+        lines
     }
 
     pub fn abilities(self) -> &'static [Ability] {
@@ -259,24 +276,32 @@ mod tests {
 
     #[test]
     fn explorer_rules_list_move_attack_and_heal() {
-        let lines: Vec<String> = EXPLORER_ABILITIES
-            .abilities()
-            .iter()
-            .flat_map(|a| a.rules_lines())
-            .collect();
         assert_eq!(
-            lines,
+            EXPLORER_ABILITIES.rules_lines(),
             [
                 "Move: any die, up to 3 hexes",
                 "Attack: die 3+, up to 6 hexes in sight",
                 "  1 hex: always hits, crit on 6",
                 "  2-3 hexes: hit on 3+, crit on 6",
                 "  4-6 hexes: hit on 5+, crit on 6",
-                "  hit 1 damage, crit 3",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
             ]
         );
+    }
+
+    #[test]
+    fn attacks_with_different_damage_each_name_their_own() {
+        let lines = Loadout::new(&[ATTACK, HEAVY_ATTACK]).rules_lines();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("damage"))
+                .collect::<Vec<_>>(),
+            ["  hit 1 damage, crit 3", "  hit 2 damage, crit 4"]
+        );
+        assert_eq!(lines.last().unwrap(), "  hit 2 damage, crit 4");
     }
 
     #[test]

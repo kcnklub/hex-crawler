@@ -461,11 +461,8 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         .into_iter()
         .flat_map(|u| {
             let s = stats(u.kind);
-            std::iter::once(format!("{}:", s.name)).chain(
-                s.loadout()
-                    .into_iter()
-                    .flat_map(|l| l.abilities().iter().flat_map(|a| a.rules_lines())),
-            )
+            std::iter::once(format!("{}:", s.name))
+                .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
         })
         .chain([format!(
             "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"

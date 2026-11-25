@@ -297,84 +297,62 @@ mod tests {
 
     #[test]
     fn janus_draik_rules_match_his_card() {
-        let lines: Vec<String> = JANUS_DRAIK
-            .loadout
-            .abilities()
-            .iter()
-            .flat_map(|a| a.rules_lines())
-            .collect();
         assert_eq!(
-            lines,
+            JANUS_DRAIK.loadout.rules_lines(),
             [
                 "Move: any die, up to 2 hexes",
                 "Flurry of Attacks: die 4+, up to 1 hex in sight",
                 "  4-5: 2 attacks, 6: 3 attacks",
                 "  1 hex: d8, hit on 5+, crit on 7+",
-                "  hit 1 damage, crit 3",
                 "Pistol & Rapier: any die, any distance in sight",
                 "  1 hex: d8, hit on 5+, crit on 7+",
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
-                "  hit 1 damage, crit 3",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
             ]
         );
     }
 
     #[test]
     fn taddeus_the_purifier_rules_match_his_card() {
-        let lines: Vec<String> = TADDEUS_THE_PURIFIER
-            .loadout
-            .abilities()
-            .iter()
-            .flat_map(|a| a.rules_lines())
-            .collect();
         assert_eq!(
-            lines,
+            TADDEUS_THE_PURIFIER.loadout.rules_lines(),
             [
                 "Move: any die, up to 2 hexes",
-                "Servo-stubber: die 3+, any distance in sight",
+                "Servo-stubber: die 3+, 2+ hexes in sight",
                 "  3-4: 1 attack, 5-6: 2 attacks",
-                "  1 hex: no attack",
                 "  2-3 hexes: best of 2 d8, hit on 5+, crit on 7+",
                 "  4+ hexes: d8, hit on 5+, crit on 7+",
-                "  hit 1 damage, crit 3",
                 "Power Maul & Laspistol: any die, any distance in sight",
                 "  1 hex: d12, hit on 5+, crit on 9+",
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
-                "  hit 1 damage, crit 3",
                 "Rallying Cry: die 6, you and explorers up to 1 hex away",
                 "  restores 1 hp to each",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
             ]
         );
     }
 
     #[test]
     fn espern_locarno_rules_match_his_card() {
-        let lines: Vec<String> = ESPERN_LOCARNO
-            .loadout
-            .abilities()
-            .iter()
-            .flat_map(|a| a.rules_lines())
-            .collect();
         assert_eq!(
-            lines,
+            ESPERN_LOCARNO.loadout.rules_lines(),
             [
                 "Move: any die, up to 2 hexes",
                 "Force-Orb Cane: die 4+, up to 1 hex in sight",
                 "  1 hex: d12, hit on 5+, crit on 9+",
-                "  hit 1 damage, crit 3",
                 "The Third Eye: any die, any distance in sight",
                 "  1 hex: d8, hit on 5+, crit on 7+",
                 "  2-3 hexes: d12, hit on 5+, crit on 9+",
                 "  4+ hexes: d8, hit on 5+, crit on 7+",
-                "  hit 1 damage, crit 3",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
             ]
         );
     }
