@@ -1735,6 +1735,86 @@ mod tests {
         assert_eq!(game.unit(4).unwrap().hp, 3, "a lost attack hits nobody");
     }
 
+    const VORNE: Kind = Kind::Character(&crate::roster::PIOUS_VORNE);
+
+    fn first_use_on(game: &Game, target: UnitId) -> Option<&'static str> {
+        let abilities = game.active_loadout().unwrap().abilities();
+        game.uses()
+            .into_iter()
+            .find(|u| u.target == Target::Unit(target))
+            .map(|u| abilities[u.ability].name)
+    }
+
+    #[test]
+    fn a_flamer_rolls_against_every_enemy_in_the_target_hex_and_no_other() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, VORNE, h(0)),
+                Unit::new(2, Kind::Drone, h(2)),
+                Unit::new(3, Kind::Drone, h(2)),
+                Unit::new(4, Kind::Drone, h(2)),
+                Unit::new(5, Kind::Drone, h(3)),
+            ],
+            [1, 1, 1, 1],
+        );
+        game.select_die(0);
+        assert_eq!(first_use_on(&game, 3), Some("Vindictor Flamer"));
+        let flamer = game
+            .uses()
+            .into_iter()
+            .find(|u| u.target == Target::Unit(3))
+            .unwrap();
+        game.use_ability(flamer, &mut Script(vec![11, 4, 0]))
+            .unwrap();
+        let rolls: Vec<&str> = game
+            .log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains(" (rolled "))
+            .collect();
+        assert_eq!(
+            rolls,
+            [
+                "Pious Vorne 1 crits Spindle Drone 3 (rolled 12)",
+                "Pious Vorne 1 hits Spindle Drone 2 (rolled 5)",
+                "Pious Vorne 1 misses Spindle Drone 4 (rolled 1)",
+            ]
+        );
+        assert_eq!(
+            game.unit(5).unwrap().hp,
+            3,
+            "an enemy in another hex is untouched"
+        );
+    }
+
+    #[test]
+    fn vorne_plainly_uses_cleansing_flames_on_a_6_and_the_chainblade_next_to_an_enemy_on_a_4() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, VORNE, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+            ],
+            [6, 4, 3, 1],
+        );
+        let plain_clicks = |game: &mut Game, die: usize| {
+            game.select_die(die);
+            [first_use_on(game, 2), first_use_on(game, 3)]
+        };
+        assert_eq!(
+            plain_clicks(&mut game, 0),
+            [Some("Vindictor Chainblade"), Some("Cleansing Flames")]
+        );
+        assert_eq!(
+            plain_clicks(&mut game, 1),
+            [Some("Vindictor Chainblade"), Some("Vindictor Flamer")]
+        );
+        assert_eq!(
+            plain_clicks(&mut game, 2),
+            [Some("Vindictor Flamer"), Some("Vindictor Flamer")]
+        );
+    }
+
     #[test]
     fn espern_plainly_uses_the_cane_next_to_an_enemy_on_a_4_and_the_third_eye_beyond() {
         const ESPERN: Kind = Kind::Character(&crate::roster::ESPERN_LOCARNO);
@@ -1746,13 +1826,6 @@ mod tests {
             ],
             [4, 3, 1, 1],
         );
-        let first_use_on = |game: &Game, target: UnitId| {
-            let abilities = game.active_loadout().unwrap().abilities();
-            game.uses()
-                .into_iter()
-                .find(|u| u.target == Target::Unit(target))
-                .map(|u| abilities[u.ability].name)
-        };
         game.select_die(0);
         assert_eq!(first_use_on(&game, 2), Some("Force-Orb Cane"));
         assert_eq!(first_use_on(&game, 3), Some("The Third Eye"));

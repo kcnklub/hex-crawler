@@ -79,7 +79,12 @@ impl Roster {
     }
 }
 
-pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK, TADDEUS_THE_PURIFIER, ESPERN_LOCARNO]);
+pub const ROSTER: Roster = Roster::new(&[
+    JANUS_DRAIK,
+    TADDEUS_THE_PURIFIER,
+    ESPERN_LOCARNO,
+    PIOUS_VORNE,
+]);
 
 pub const JANUS_DRAIK: Character = Character {
     name: "Janus Draik",
@@ -267,6 +272,76 @@ pub const ESPERN_LOCARNO: Character = Character {
     label: "EL",
 };
 
+pub const PIOUS_VORNE: Character = Character {
+    name: "Pious Vorne",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(3),
+        Ability {
+            name: "Cleansing Flames",
+            min_die: 6,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::BestOfTwo(D12)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: true,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Vindictor Chainblade",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::One(D12)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Vindictor Flamer",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D6)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D6)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: true,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    color: Rgb(66, 118, 224),
+    label: "PV",
+};
+
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
@@ -356,6 +431,29 @@ mod tests {
                 "  1 hex: d8, hit on 5+, crit on 7+",
                 "  2-3 hexes: d12, hit on 5+, crit on 9+",
                 "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn pious_vorne_rules_match_her_card() {
+        assert_eq!(
+            PIOUS_VORNE.loadout.rules_lines(),
+            [
+                "Move: any die, up to 3 hexes",
+                "Cleansing Flames: die 6, 2-3 hexes in sight",
+                "  2-3 hexes: best of 2 d12, hit on 5+, crit on 9+",
+                "  also attacks others in the target's hex",
+                "Vindictor Chainblade: die 4+, up to 1 hex in sight",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "Vindictor Flamer: any die, any distance in sight",
+                "  1 hex: hit on 5+, crit on 6",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: hit on 5+, crit on 6",
+                "  also attacks others in the target's hex",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
                 "Every attack: hit 1 damage, crit 3",
