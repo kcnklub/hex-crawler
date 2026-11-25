@@ -558,7 +558,7 @@ impl Game {
     }
 
     /// Spends the selected die on `chosen`, which must be one of `uses()`. A rejected use spends
-    /// nothing and rolls nothing. The die's face only pays; it never changes the effect.
+    /// nothing and rolls nothing.
     pub fn use_ability(
         &mut self,
         chosen: AbilityUse,
@@ -579,7 +579,7 @@ impl Game {
             return Err(ActionError::NotATarget);
         }
         self.spend_selected();
-        self.perform(user, ability.effect, chosen.target, rng);
+        self.perform(user, ability.effect, chosen.target, die.value, rng);
         Ok(())
     }
 
@@ -593,7 +593,14 @@ impl Game {
         }
     }
 
-    fn perform(&mut self, user: UnitId, effect: Effect, target: Target, rng: &mut impl Rng) {
+    fn perform(
+        &mut self,
+        user: UnitId,
+        effect: Effect,
+        target: Target,
+        die: u8,
+        rng: &mut impl Rng,
+    ) {
         match effect {
             Effect::Move { .. } => {
                 let Target::Hex(dest) = target else {
@@ -602,28 +609,34 @@ impl Game {
                 self.units.iter_mut().find(|u| u.id == user).unwrap().pos = dest;
             }
             Effect::Attack(attack) => {
-                let Target::Unit(victim) = target else {
+                let Target::Unit(first) = target else {
                     unreachable!("targets_of offers an attack only units")
                 };
-                let distance = self
-                    .unit(user)
-                    .unwrap()
-                    .pos
-                    .distance(self.unit(victim).unwrap().pos);
+                let attacker = self.unit(user).unwrap();
+                let (side, label) = (stats(attacker.kind).side(), attacker.label());
+                let target_hex = self.unit(first).unwrap().pos;
                 let dice = attack
                     .table
-                    .dice_at(distance)
+                    .dice_at(attacker.pos.distance(target_hex))
                     .expect("an offered target is in reach");
-                let AttackRoll { roll, outcome } = dice.roll(rng);
-                let (attacker, victim_label) = (
-                    self.unit(user).unwrap().label(),
-                    self.unit(victim).unwrap().label(),
-                );
-                self.say(format!(
-                    "{attacker} {} {victim_label} (rolled {roll})",
-                    outcome.verb()
-                ));
-                self.change_hp(victim, -attack.damage(outcome));
+                let mut victim = first;
+                for _ in 0..attack.attacks(die) {
+                    let Some(next) = self
+                        .unit(victim)
+                        .or_else(|| self.foe_on(target_hex, side))
+                        .map(|u| u.id)
+                    else {
+                        break;
+                    };
+                    victim = next;
+                    let AttackRoll { roll, outcome } = dice.roll(rng);
+                    let victim_label = self.unit(victim).unwrap().label();
+                    self.say(format!(
+                        "{label} {} {victim_label} (rolled {roll})",
+                        outcome.verb()
+                    ));
+                    self.change_hp(victim, -attack.damage(outcome));
+                }
                 self.outcome_reached();
             }
             Effect::Heal { hp } => {
@@ -665,6 +678,12 @@ impl Game {
                 self.advance(rng);
             }
         }
+    }
+
+    fn foe_on(&self, hex: Hex, side: Side) -> Option<&Unit> {
+        self.units
+            .iter()
+            .find(|u| u.pos == hex && stats(u.kind).side() != side)
     }
 
     fn adjacent_explorer(&self, pos: Hex) -> Option<UnitId> {

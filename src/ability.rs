@@ -96,7 +96,23 @@ impl Loadout {
                     assert!(max_distance >= 1, "a move must reach at least one hex")
                 }
                 Effect::Heal { hp } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
-                Effect::Attack(_) => {}
+                Effect::Attack(attack) => {
+                    let volleys = attack.volleys;
+                    assert!(
+                        volleys.is_empty() || volleys[0].min_die == ability.min_die,
+                        "an ability's min_die is its first volley's min_die"
+                    );
+                    let mut v = 0;
+                    while v < volleys.len() {
+                        assert!(volleys[v].attacks >= 1, "a volley has at least 1 attack");
+                        assert!(volleys[v].min_die <= 6, "min_die must be a d6 face");
+                        assert!(
+                            v == 0 || volleys[v].min_die > volleys[v - 1].min_die,
+                            "volleys must cost more in order"
+                        );
+                        v += 1;
+                    }
+                }
             }
             i += 1;
         }
@@ -152,6 +168,7 @@ pub const EXPLORER_ATTACK: Attack = Attack {
     ]),
     hit_damage: 1,
     crit_damage: 3,
+    volleys: &[],
 };
 
 pub const MOVE: Ability = Ability {
@@ -186,6 +203,7 @@ pub const HEAVY_ATTACK: Ability = Ability {
         }]),
         hit_damage: 2,
         crit_damage: 4,
+        volleys: &[],
     }),
 };
 
@@ -237,5 +255,21 @@ mod tests {
     #[should_panic(expected = "1 to MAX_ABILITIES")]
     fn a_loadout_past_max_abilities_is_rejected() {
         Loadout::new(&[MOVE, MOVE, MOVE, MOVE, MOVE]);
+    }
+
+    #[test]
+    #[should_panic(expected = "first volley's min_die")]
+    fn a_volley_cheaper_than_its_ability_is_rejected() {
+        Loadout::new(&[Ability {
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                volleys: &[crate::attack::Volley {
+                    min_die: 3,
+                    attacks: 2,
+                }],
+                ..EXPLORER_ATTACK
+            }),
+            ..ATTACK
+        }]);
     }
 }

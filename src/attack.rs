@@ -220,13 +220,55 @@ impl AttackTable {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Volley {
+    pub min_die: u8,
+    pub attacks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attack {
     pub table: AttackTable,
     pub hit_damage: i32,
     pub crit_damage: i32,
+    pub volleys: &'static [Volley],
 }
 
 impl Attack {
+    pub fn attacks(self, die: u8) -> u32 {
+        self.volleys
+            .iter()
+            .filter(|v| die >= v.min_die)
+            .max_by_key(|v| v.min_die)
+            .map_or(1, |v| v.attacks)
+    }
+
+    fn volley_line(self) -> Option<String> {
+        if self.volleys.is_empty() {
+            return None;
+        }
+        let max_dies = self
+            .volleys
+            .iter()
+            .skip(1)
+            .map(|v| v.min_die - 1)
+            .chain([6]);
+        let parts: Vec<String> = self
+            .volleys
+            .iter()
+            .zip(max_dies)
+            .map(|(v, max_die)| {
+                let dies = if v.min_die == max_die {
+                    max_die.to_string()
+                } else {
+                    format!("{}-{max_die}", v.min_die)
+                };
+                let noun = if v.attacks == 1 { "attack" } else { "attacks" };
+                format!("{dies}: {} {noun}", v.attacks)
+            })
+            .collect();
+        Some(format!("  {}", parts.join(", ")))
+    }
+
     pub fn damage(self, outcome: Outcome) -> i32 {
         match outcome {
             Outcome::Miss => 0,
@@ -240,9 +282,9 @@ impl Attack {
             "  hit {} damage, crit {}",
             self.hit_damage, self.crit_damage
         );
-        self.table
-            .rules_lines()
+        self.volley_line()
             .into_iter()
+            .chain(self.table.rules_lines())
             .chain([damage])
             .collect()
     }
@@ -449,6 +491,41 @@ mod tests {
                 "  1 hex: d12, hit on 5+, crit on 9+",
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
             ]
+        );
+    }
+
+    const VOLLEYS: Attack = Attack {
+        volleys: &[
+            Volley {
+                min_die: 1,
+                attacks: 1,
+            },
+            Volley {
+                min_die: 4,
+                attacks: 2,
+            },
+            Volley {
+                min_die: 6,
+                attacks: 3,
+            },
+        ],
+        ..EXPLORER_ATTACK
+    };
+
+    #[test]
+    fn a_higher_die_buys_the_volley_of_its_tier() {
+        assert_eq!(
+            (1..=6).map(|d| VOLLEYS.attacks(d)).collect::<Vec<_>>(),
+            [1, 1, 1, 2, 2, 3]
+        );
+        assert_eq!(EXPLORER_ATTACK.attacks(6), 1);
+    }
+
+    #[test]
+    fn rules_lines_open_with_each_volley_tier() {
+        assert_eq!(
+            VOLLEYS.rules_lines()[0],
+            "  1-3: 1 attack, 4-5: 2 attacks, 6: 3 attacks"
         );
     }
 }
