@@ -6,6 +6,7 @@ use macroquad::math::{Rect, Vec2, vec2};
 use crate::ability::{MAX_ABILITIES, Target};
 use crate::game::{AbilityUse, Game};
 use crate::rng::Rng;
+use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size. Drawing and hit-testing
@@ -18,7 +19,7 @@ pub struct HudLayout {
     pub side_panel: Rect,
     /// Bottom strip holding the dice, End button and help lines.
     pub tray: Rect,
-    pub dice: [Rect; 4],
+    pub dice: [Rect; MAX_ACTION_DICE],
     pub end_button: Rect,
     /// Baselines of the two help lines (game controls, camera controls), under the dice.
     pub help: [Vec2; 2],
@@ -42,7 +43,7 @@ impl HudLayout {
         let dice = std::array::from_fn(|i| {
             Rect::new(30.0 * s + i as f32 * (die + 12.0 * s), dice_y, die, die)
         });
-        let end_x = dice[3].right() + 24.0 * s;
+        let end_x = dice[MAX_ACTION_DICE - 1].right() + 24.0 * s;
         let panel_w = (400.0 * s).min(0.4 * screen.x);
         let panel_top = top_bar.h + m;
         let tray = Rect::new(0.0, dice_y - m, screen.x, screen.y - dice_y + m);

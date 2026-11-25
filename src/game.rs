@@ -69,7 +69,10 @@ pub enum Side {
 /// Explorers are played with action dice and their kind's abilities; enemies act on their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    Explorer(Loadout),
+    Explorer {
+        loadout: Loadout,
+        action_dice: usize,
+    },
     Enemy,
 }
 
@@ -85,14 +88,14 @@ pub struct Stats {
 impl Stats {
     pub fn side(&self) -> Side {
         match self.role {
-            Role::Explorer(_) => Side::Explorers,
+            Role::Explorer { .. } => Side::Explorers,
             Role::Enemy => Side::Enemies,
         }
     }
 
     pub fn loadout(&self) -> Option<Loadout> {
         match self.role {
-            Role::Explorer(loadout) => Some(loadout),
+            Role::Explorer { loadout, .. } => Some(loadout),
             Role::Enemy => None,
         }
     }
@@ -116,7 +119,10 @@ pub fn stats(kind: Kind) -> Stats {
             name: "Test Explorer",
             max_hp: 4,
             size: Size::Medium,
-            role: Role::Explorer(crate::ability::TEST_ABILITIES),
+            role: Role::Explorer {
+                loadout: crate::ability::TEST_ABILITIES,
+                action_dice: crate::roster::GENERIC.action_dice,
+            },
             color: crate::roster::GENERIC.color,
             label: "T",
         },
@@ -128,7 +134,10 @@ fn character_stats(c: &Character) -> Stats {
         name: c.name,
         max_hp: c.max_hp,
         size: c.size,
-        role: Role::Explorer(c.loadout),
+        role: Role::Explorer {
+            loadout: c.loadout,
+            action_dice: c.action_dice,
+        },
         color: c.color,
         label: c.label,
     }
@@ -164,7 +173,6 @@ const EXPLORERS: usize = 4;
 const GROUP_SIZE: usize = 4;
 const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
-const DICE_PER_ACTIVATION: usize = 4;
 pub const DRONE_MAX_MOVE_DISTANCE: u32 = 2;
 pub const DRONE_MIN_HIT_ROLL: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
@@ -405,8 +413,8 @@ impl Game {
     fn begin_activation(&mut self, id: UnitId, rng: &mut impl Rng) {
         let kind = self.unit(id).expect("activating a living unit").kind;
         self.phase = match stats(kind).role {
-            Role::Explorer(_) => {
-                let dice: Vec<Die> = (0..DICE_PER_ACTIVATION)
+            Role::Explorer { action_dice, .. } => {
+                let dice: Vec<Die> = (0..action_dice)
                     .map(|_| Die {
                         value: rng.d6(),
                         spent: false,
@@ -892,14 +900,22 @@ mod tests {
         assert_eq!(seen, HashSet::from([2, 3, 4]));
     }
 
-    #[test]
-    fn activation_rolls_four_dice() {
-        let game = explorer_turn(vec![Unit::new(1, Kind::Explorer, h(0))], [1, 3, 5, 6]);
+    fn activation_roll(kind: Kind) -> Vec<u8> {
+        let game = explorer_turn(vec![Unit::new(1, kind, h(0))], [1, 3, 5, 6]);
         let Phase::ExplorerActivation { dice, .. } = &game.phase else {
             panic!()
         };
-        let values: Vec<u8> = dice.iter().map(|d| d.value).collect();
-        assert_eq!(values, vec![1, 3, 5, 6]);
+        dice.iter().map(|d| d.value).collect()
+    }
+
+    #[test]
+    fn activation_rolls_the_explorers_own_number_of_dice() {
+        const THREE_DICE: crate::roster::Character = crate::roster::Character {
+            action_dice: 3,
+            ..crate::roster::GENERIC
+        };
+        assert_eq!(activation_roll(Kind::Explorer), [1, 3, 5, 6]);
+        assert_eq!(activation_roll(Kind::Character(&THREE_DICE)), [1, 3, 5]);
     }
 
     #[test]

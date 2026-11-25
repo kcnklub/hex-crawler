@@ -7,6 +7,7 @@ use crate::rng::Rng;
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub const MAX_LABEL_LEN: usize = 2;
+pub const MAX_ACTION_DICE: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Character {
@@ -14,6 +15,7 @@ pub struct Character {
     pub max_hp: i32,
     pub size: Size,
     pub loadout: Loadout,
+    pub action_dice: usize,
     pub color: Rgb,
     /// Drawn before the unit id on its nameplate and initiative chip, such as "E" in "E1".
     pub label: &'static str,
@@ -53,6 +55,10 @@ impl Roster {
         while i < characters.len() {
             let c = characters[i];
             assert!(c.max_hp >= 1, "a character has at least 1 max hp");
+            assert!(
+                c.action_dice >= 1 && c.action_dice <= MAX_ACTION_DICE,
+                "a character rolls 1 to MAX_ACTION_DICE action dice"
+            );
             assert!(!c.name.is_empty(), "a character has a name");
             assert!(
                 !c.label.is_empty() && c.label.len() <= MAX_LABEL_LEN,
@@ -141,6 +147,7 @@ pub const JANUS_DRAIK: Character = Character {
         },
         ability::HEAL,
     ]),
+    action_dice: 4,
     color: Rgb(232, 184, 60),
     label: "JD",
 };
@@ -218,6 +225,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
         },
         ability::HEAL,
     ]),
+    action_dice: 4,
     color: Rgb(226, 218, 196),
     label: "TP",
 };
@@ -268,6 +276,7 @@ pub const ESPERN_LOCARNO: Character = Character {
         },
         ability::HEAL,
     ]),
+    action_dice: 4,
     color: Rgb(156, 112, 224),
     label: "EL",
 };
@@ -338,6 +347,7 @@ pub const PIOUS_VORNE: Character = Character {
         },
         ability::HEAL,
     ]),
+    action_dice: 4,
     color: Rgb(66, 118, 224),
     label: "PV",
 };
@@ -348,6 +358,7 @@ pub const GENERIC: Character = Character {
     max_hp: 4,
     size: Size::Medium,
     loadout: ability::EXPLORER_ABILITIES,
+    action_dice: 4,
     color: Rgb(64, 153, 242),
     label: "E",
 };
@@ -523,6 +534,15 @@ mod tests {
     fn a_roster_rejects_a_character_without_hp() {
         Roster::new(Vec::leak(vec![Character {
             max_hp: 0,
+            ..GENERIC
+        }]));
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to MAX_ACTION_DICE")]
+    fn a_roster_rejects_more_action_dice_than_the_tray_holds() {
+        Roster::new(Vec::leak(vec![Character {
+            action_dice: MAX_ACTION_DICE + 1,
             ..GENERIC
         }]));
     }

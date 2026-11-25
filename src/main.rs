@@ -16,6 +16,7 @@ use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
 use render::{SKY, SphereMesh, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
 use rng::Rng;
+use roster::MAX_ACTION_DICE;
 use view::{CameraInput, Framing, OrbitCamera};
 
 struct MacroRng;
@@ -90,7 +91,9 @@ fn read_keyboard_command(game: &Game) -> Option<Command> {
     if is_key_pressed(KeyCode::Space) {
         return Some(Command::EndActivation);
     }
-    [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4]
+    let die_keys: [KeyCode; MAX_ACTION_DICE] =
+        [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
+    die_keys
         .into_iter()
         .position(is_key_pressed)
         .map(Command::SelectDie)
