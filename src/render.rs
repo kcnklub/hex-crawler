@@ -513,7 +513,7 @@ fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
         );
     }
     let help = [
-        "Click a die (1-4), then a highlighted target. Space ends the activation.",
+        "Click a die, then a highlighted target. Space ends the activation.",
         "Camera: right-drag orbit, middle-drag or WASD pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
     ];
     for (line, at) in help.iter().zip(hud.help) {
