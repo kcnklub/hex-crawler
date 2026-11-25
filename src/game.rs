@@ -909,13 +909,22 @@ mod tests {
     }
 
     #[test]
-    fn activation_rolls_the_explorers_own_number_of_dice() {
-        const THREE_DICE: crate::roster::Character = crate::roster::Character {
-            action_dice: 3,
-            ..crate::roster::GENERIC
-        };
-        assert_eq!(activation_roll(Kind::Explorer), [1, 3, 5, 6]);
-        assert_eq!(activation_roll(Kind::Character(&THREE_DICE)), [1, 3, 5]);
+    fn ur_025_rolls_three_activation_dice_and_the_others_roll_four() {
+        use crate::roster::{ESPERN_LOCARNO, JANUS_DRAIK, PIOUS_VORNE, TADDEUS_THE_PURIFIER};
+        assert_eq!(activation_roll(UR_025), [1, 3, 5]);
+        for c in [
+            &JANUS_DRAIK,
+            &TADDEUS_THE_PURIFIER,
+            &ESPERN_LOCARNO,
+            &PIOUS_VORNE,
+        ] {
+            assert_eq!(
+                activation_roll(Kind::Character(c)),
+                [1, 3, 5, 6],
+                "{}",
+                c.name
+            );
+        }
     }
 
     #[test]
@@ -1752,6 +1761,7 @@ mod tests {
     }
 
     const VORNE: Kind = Kind::Character(&crate::roster::PIOUS_VORNE);
+    const UR_025: Kind = Kind::Character(&crate::roster::UR_025);
 
     fn first_use_on(game: &Game, target: UnitId) -> Option<&'static str> {
         let abilities = game.active_loadout().unwrap().abilities();
@@ -1847,5 +1857,25 @@ mod tests {
         assert_eq!(first_use_on(&game, 3), Some("The Third Eye"));
         game.select_die(1);
         assert_eq!(first_use_on(&game, 2), Some("The Third Eye"));
+    }
+
+    #[test]
+    fn ur_025_plainly_moves_1_hex_on_a_4_and_only_rush_reaches_2_hexes() {
+        let mut game = explorer_turn(
+            vec![Unit::new(1, UR_025, h(0)), Unit::new(2, Kind::Drone, h(10))],
+            [4, 3, 1, 1],
+        );
+        let first_use_on_hex = |game: &mut Game, die: usize, hex: Hex| {
+            game.select_die(die);
+            let abilities = game.active_loadout().unwrap().abilities();
+            game.uses()
+                .into_iter()
+                .find(|u| u.target == Target::Hex(hex))
+                .map(|u| abilities[u.ability].name)
+        };
+        assert_eq!(first_use_on_hex(&mut game, 0, h(1)), Some("Move"));
+        assert_eq!(first_use_on_hex(&mut game, 0, h(2)), Some("Rush"));
+        assert_eq!(first_use_on_hex(&mut game, 0, h(3)), None);
+        assert_eq!(first_use_on_hex(&mut game, 1, h(2)), None);
     }
 }

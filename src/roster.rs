@@ -90,6 +90,7 @@ pub const ROSTER: Roster = Roster::new(&[
     TADDEUS_THE_PURIFIER,
     ESPERN_LOCARNO,
     PIOUS_VORNE,
+    UR_025,
 ]);
 
 pub const JANUS_DRAIK: Character = Character {
@@ -352,6 +353,75 @@ pub const PIOUS_VORNE: Character = Character {
     label: "PV",
 };
 
+pub const UR_025: Character = Character {
+    name: "UR-025",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(1),
+        Ability {
+            name: "Rush",
+            min_die: 4,
+            effect: Effect::Move { max_distance: 2 },
+        },
+        Ability {
+            name: "Mk I Assault Cannon",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[
+                    Volley {
+                        min_die: 1,
+                        attacks: 1,
+                    },
+                    Volley {
+                        min_die: 4,
+                        attacks: 2,
+                    },
+                    Volley {
+                        min_die: 6,
+                        attacks: 3,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Power Claw",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::BestOfTwo(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 3,
+    color: Rgb(64, 196, 160),
+    label: "UR",
+};
+
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
@@ -470,6 +540,42 @@ mod tests {
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
+    }
+
+    #[test]
+    fn ur_025_rules_match_its_card() {
+        assert_eq!(
+            UR_025.loadout.rules_lines(),
+            [
+                "Move: any die, up to 1 hex",
+                "Rush: die 4+, up to 2 hexes",
+                "Mk I Assault Cannon: any die, 2+ hexes in sight",
+                "  1-3: 1 attack, 4-5: 2 attacks, 6: 3 attacks",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Power Claw: any die, up to 1 hex in sight",
+                "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn ur_025_panel_wraps_to_no_more_rows_than_the_pious_vorne_panel_that_fits_at_1280x800() {
+        let rows = |c: &Character, max_chars: usize| -> usize {
+            std::iter::once(format!("{}:", c.name))
+                .chain(c.loadout.rules_lines())
+                .map(|line| crate::hud::wrap(&line, max_chars as f32, |t| t.len() as f32).len())
+                .sum()
+        };
+        for max_chars in 30..=60 {
+            assert!(
+                rows(&UR_025, max_chars) <= rows(&PIOUS_VORNE, max_chars),
+                "{max_chars} chars"
+            );
+        }
     }
 
     #[test]
