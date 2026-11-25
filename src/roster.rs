@@ -496,7 +496,11 @@ pub const GENERIC: Character = Character {
 mod tests {
     use std::collections::HashSet;
 
+    use macroquad::math::vec2;
+
     use super::*;
+    use crate::game::{Kind, stats};
+    use crate::hud::{HudLayout, panel_rules, wrap};
     use crate::rng::doubles::Lcg;
 
     struct NoDraws;
@@ -622,22 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn ur_025_panel_wraps_to_no_more_rows_than_the_pious_vorne_panel_that_fits_at_1280x800() {
-        let rows = |c: &Character, max_chars: usize| -> usize {
-            std::iter::once(format!("{}:", c.name))
-                .chain(c.loadout.rules_lines())
-                .map(|line| crate::hud::wrap(&line, max_chars as f32, |t| t.len() as f32).len())
-                .sum()
-        };
-        for max_chars in 30..=60 {
-            assert!(
-                rows(&UR_025, max_chars) <= rows(&PIOUS_VORNE, max_chars),
-                "{max_chars} chars"
-            );
-        }
-    }
-
-    #[test]
     fn dahyak_grekh_rules_match_his_card() {
         assert_eq!(
             DAHYAK_GREKH.loadout.rules_lines(),
@@ -656,19 +644,19 @@ mod tests {
         );
     }
 
+    /// macroquad's default font, ProggyClean, is monospace: every glyph advances 896/2048 em.
+    const GLYPH_WIDTH_EM: f32 = 896.0 / 2048.0;
+
     #[test]
-    fn dahyak_grekh_panel_wraps_to_no_more_rows_than_the_pious_vorne_panel_that_fits_at_1280x800() {
-        let rows = |c: &Character, max_chars: usize| -> usize {
-            std::iter::once(format!("{}:", c.name))
-                .chain(c.loadout.rules_lines())
-                .map(|line| crate::hud::wrap(&line, max_chars as f32, |t| t.len() as f32).len())
-                .sum()
-        };
-        for max_chars in 30..=60 {
-            assert!(
-                rows(&DAHYAK_GREKH, max_chars) <= rows(&PIOUS_VORNE, max_chars),
-                "{max_chars} chars"
-            );
+    fn every_roster_panel_leaves_the_log_a_row_at_1280x800() {
+        let text = HudLayout::new(vec2(1280.0, 800.0)).panel_text();
+        let width = |t: &str| t.chars().count() as f32 * GLYPH_WIDTH_EM * text.size;
+        for c in ROSTER.characters {
+            let rows: usize = panel_rules(Some(stats(Kind::Character(c))))
+                .iter()
+                .map(|line| wrap(line, text.width, width).len())
+                .sum();
+            assert!(text.log_rows(rows) >= 1, "{} takes {rows} rows", c.name);
         }
     }
 

@@ -9,10 +9,8 @@ use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
 use crate::board::Terrain;
-use crate::game::{
-    AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
-};
-use crate::hud::{Aim, HudHit, HudLayout, wrap};
+use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
+use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::roster::Rgb;
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
@@ -429,15 +427,14 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
 fn draw_side_panel(game: &Game, hud: &HudLayout) {
     let s = hud.scale;
     let p = hud.side_panel;
-    let x = p.x + 14.0 * s;
-    let size = 18.0 * s;
+    let text = hud.panel_text();
     let fit = |line: &str| {
-        wrap(line, p.w - 28.0 * s, |t| {
-            measure_text(t, None, size as u16, 1.0).width
+        wrap(line, text.width, |t| {
+            measure_text(t, None, text.size as u16, 1.0).width
         })
     };
     draw_rectangle(p.x, p.y, p.w, p.h, PANEL);
-    draw_text("Log", x, p.y + 28.0 * s, 24.0 * s, WHITE);
+    draw_text("Log", text.x, p.y + 28.0 * s, 24.0 * s, WHITE);
     let status = match &game.phase {
         Phase::ExplorerActivation { unit, .. } => {
             format!("{}'s activation", game.unit(*unit).unwrap().label())
@@ -456,32 +453,33 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Victory => "VICTORY! Press R to play again".into(),
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
-    let rules: Vec<String> = game
-        .shown_explorer()
-        .into_iter()
-        .flat_map(|u| {
-            let s = stats(u.kind);
-            std::iter::once(format!("{}:", s.name))
-                .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
-        })
-        .chain([format!(
-            "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
-        )])
-        .flat_map(|line| fit(&line))
+    let rules: Vec<String> = panel_rules(game.shown_explorer().map(|u| stats(u.kind)))
+        .iter()
+        .flat_map(|line| fit(line))
         .collect();
-    let (rule_step, log_step) = (20.0 * s, 22.0 * s);
-    let rules_top = p.bottom() - 12.0 * s - (rules.len() as f32 - 1.0) * rule_step;
+    let rules_top = text.rules_top(rules.len());
     for (i, line) in rules.iter().enumerate() {
-        draw_text(line, x, rules_top + i as f32 * rule_step, size, GRAY);
+        draw_text(
+            line,
+            text.x,
+            rules_top + i as f32 * text.rule_step,
+            text.size,
+            GRAY,
+        );
     }
-    let status_y = rules_top - 34.0 * s;
-    draw_text(&status, x, status_y, 20.0 * s, YELLOW);
-    let log_top = p.y + 60.0 * s;
-    let log_rows = ((status_y - 30.0 * s - log_top) / log_step + 1.0) as usize;
+    let status_y = text.status_y(rules.len());
+    draw_text(&status, text.x, status_y, 20.0 * s, YELLOW);
+    let log_rows = text.log_rows(rules.len());
     let recent = &game.log[game.log.len().saturating_sub(log_rows)..];
     let log: Vec<String> = recent.iter().flat_map(|line| fit(line)).collect();
     for (i, line) in log[log.len().saturating_sub(log_rows)..].iter().enumerate() {
-        draw_text(line, x, log_top + i as f32 * log_step, size, LIGHTGRAY);
+        draw_text(
+            line,
+            text.x,
+            text.log_top + i as f32 * text.log_step,
+            text.size,
+            LIGHTGRAY,
+        );
     }
 }
 

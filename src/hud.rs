@@ -4,7 +4,7 @@ use macroquad::input::KeyCode;
 use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::ability::{MAX_ABILITIES, Target};
-use crate::game::{AbilityUse, Game};
+use crate::game::{AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
@@ -89,6 +89,60 @@ impl HudLayout {
             .any(|r| r.contains(mouse))
             .then_some(HudHit::Chrome)
     }
+
+    pub fn panel_text(&self) -> PanelText {
+        let (s, p) = (self.scale, self.side_panel);
+        PanelText {
+            x: p.x + 14.0 * s,
+            width: p.w - 28.0 * s,
+            size: 18.0 * s,
+            rule_step: 20.0 * s,
+            log_step: 22.0 * s,
+            log_top: p.y + 60.0 * s,
+            bottom: p.bottom(),
+            scale: s,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PanelText {
+    pub x: f32,
+    pub width: f32,
+    pub size: f32,
+    pub rule_step: f32,
+    pub log_step: f32,
+    pub log_top: f32,
+    bottom: f32,
+    scale: f32,
+}
+
+impl PanelText {
+    pub fn rules_top(&self, rule_rows: usize) -> f32 {
+        self.bottom - 12.0 * self.scale - (rule_rows as f32 - 1.0) * self.rule_step
+    }
+
+    pub fn status_y(&self, rule_rows: usize) -> f32 {
+        self.rules_top(rule_rows) - 34.0 * self.scale
+    }
+
+    pub fn log_rows(&self, rule_rows: usize) -> usize {
+        let room = self.status_y(rule_rows) - 30.0 * self.scale - self.log_top;
+        (room / self.log_step + 1.0) as usize
+    }
+}
+
+pub fn panel_rules(explorer: Option<Stats>) -> Vec<String> {
+    explorer
+        .into_iter()
+        .flat_map(|s| {
+            std::iter::once(format!("{}:", s.name))
+                .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
+        })
+        .chain([format!(
+            "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
+        )])
+        .collect()
 }
 
 /// The key to hold while clicking to use that loadout slot's ability instead of the default one,
