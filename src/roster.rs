@@ -115,10 +115,12 @@ pub const JANUS_DRAIK: Character = Character {
                     Volley {
                         min_die: 4,
                         attacks: 2,
+                        reroll_misses: false,
                     },
                     Volley {
                         min_die: 6,
                         attacks: 3,
+                        reroll_misses: false,
                     },
                 ],
             }),
@@ -185,10 +187,12 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
                     Volley {
                         min_die: 3,
                         attacks: 1,
+                        reroll_misses: false,
                     },
                     Volley {
                         min_die: 5,
                         attacks: 2,
+                        reroll_misses: false,
                     },
                 ],
             }),
@@ -390,14 +394,17 @@ pub const UR_025: Character = Character {
                     Volley {
                         min_die: 1,
                         attacks: 1,
+                        reroll_misses: false,
                     },
                     Volley {
                         min_die: 4,
                         attacks: 2,
+                        reroll_misses: false,
                     },
                     Volley {
                         min_die: 6,
                         attacks: 3,
+                        reroll_misses: false,
                     },
                 ],
             }),

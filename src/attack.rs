@@ -235,6 +235,8 @@ impl AttackTable {
 pub struct Volley {
     pub min_die: u8,
     pub attacks: u32,
+    /// Each attack roll that misses is rolled once more, and the second roll stands.
+    pub reroll_misses: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,12 +250,17 @@ pub struct Attack {
 }
 
 impl Attack {
-    pub fn attacks(self, die: u8) -> u32 {
+    pub fn volley(self, die: u8) -> Volley {
         self.volleys
             .iter()
             .filter(|v| die >= v.min_die)
             .max_by_key(|v| v.min_die)
-            .map_or(1, |v| v.attacks)
+            .copied()
+            .unwrap_or(Volley {
+                min_die: 1,
+                attacks: 1,
+                reroll_misses: false,
+            })
     }
 
     fn volley_line(self) -> Option<String> {
@@ -277,7 +284,12 @@ impl Attack {
                     format!("{}-{max_die}", v.min_die)
                 };
                 let noun = if v.attacks == 1 { "attack" } else { "attacks" };
-                format!("{dies}: {} {noun}", v.attacks)
+                let reroll = if v.reroll_misses {
+                    ", re-roll a miss"
+                } else {
+                    ""
+                };
+                format!("{dies}: {} {noun}{reroll}", v.attacks)
             })
             .collect();
         Some(format!("  {}", parts.join(", ")))
@@ -527,14 +539,17 @@ mod tests {
             Volley {
                 min_die: 1,
                 attacks: 1,
+                reroll_misses: false,
             },
             Volley {
                 min_die: 4,
                 attacks: 2,
+                reroll_misses: false,
             },
             Volley {
                 min_die: 6,
                 attacks: 3,
+                reroll_misses: false,
             },
         ],
         ..EXPLORER_ATTACK
@@ -543,10 +558,12 @@ mod tests {
     #[test]
     fn a_higher_die_buys_the_volley_of_its_tier() {
         assert_eq!(
-            (1..=6).map(|d| VOLLEYS.attacks(d)).collect::<Vec<_>>(),
+            (1..=6)
+                .map(|d| VOLLEYS.volley(d).attacks)
+                .collect::<Vec<_>>(),
             [1, 1, 1, 2, 2, 3]
         );
-        assert_eq!(EXPLORER_ATTACK.attacks(6), 1);
+        assert_eq!(EXPLORER_ATTACK.volley(6).attacks, 1);
     }
 
     #[test]
@@ -554,6 +571,29 @@ mod tests {
         assert_eq!(
             VOLLEYS.rules_lines()[0],
             "  1-3: 1 attack, 4-5: 2 attacks, 6: 3 attacks"
+        );
+    }
+
+    #[test]
+    fn rules_lines_name_a_tier_that_re_rolls_a_miss() {
+        let scoped = Attack {
+            volleys: &[
+                Volley {
+                    min_die: 1,
+                    attacks: 1,
+                    reroll_misses: false,
+                },
+                Volley {
+                    min_die: 4,
+                    attacks: 1,
+                    reroll_misses: true,
+                },
+            ],
+            ..EXPLORER_ATTACK
+        };
+        assert_eq!(
+            scoped.rules_lines()[0],
+            "  1-3: 1 attack, 4-6: 1 attack, re-roll a miss"
         );
     }
 }

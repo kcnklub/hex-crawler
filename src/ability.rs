@@ -340,6 +340,7 @@ mod tests {
                 volleys: &[crate::attack::Volley {
                     min_die: 3,
                     attacks: 2,
+                    reroll_misses: false,
                 }],
                 ..EXPLORER_ATTACK
             }),

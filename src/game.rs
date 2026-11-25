@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{Attack, AttackRoll, Dice};
+use crate::attack::{Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::hex::Hex;
@@ -652,8 +652,9 @@ impl Game {
                     .filter(|u| stats(u.kind).side() != side)
                     .map(|u| u.id)
                     .collect();
+                let volley = attack.volley(die);
                 let mut victim = first;
-                for _ in 0..attack.attacks(die) {
+                for _ in 0..volley.attacks {
                     let Some(next) = self
                         .unit(victim)
                         .or_else(|| self.enemy_on(target_hex, side))
@@ -662,11 +663,11 @@ impl Game {
                         break;
                     };
                     victim = next;
-                    self.strike(&label, victim, attack, dice, rng);
+                    self.strike(&label, victim, attack, dice, volley.reroll_misses, rng);
                 }
                 for victim in torrent {
                     if self.unit(victim).is_some() {
-                        self.strike(&label, victim, attack, dice, rng);
+                        self.strike(&label, victim, attack, dice, volley.reroll_misses, rng);
                     }
                 }
                 self.outcome_reached();
@@ -689,14 +690,24 @@ impl Game {
         victim: UnitId,
         attack: Attack,
         dice: Dice,
+        reroll_misses: bool,
         rng: &mut impl Rng,
     ) {
-        let AttackRoll { roll, outcome } = dice.roll(rng);
+        let AttackRoll { roll, mut outcome } = dice.roll(rng);
         let victim_label = self.unit(victim).unwrap().label();
         self.say(format!(
             "{attacker} {} {victim_label} (rolled {roll})",
             outcome.verb()
         ));
+        if reroll_misses && outcome == Outcome::Miss {
+            let reroll = dice.roll(rng);
+            outcome = reroll.outcome;
+            self.say(format!(
+                "{attacker} {} {victim_label} (re-rolled {})",
+                outcome.verb(),
+                reroll.roll
+            ));
+        }
         self.change_hp(victim, -attack.damage(outcome));
     }
 
@@ -1758,6 +1769,78 @@ mod tests {
             ]
         );
         assert_eq!(game.unit(4).unwrap().hp, 3, "a lost attack hits nobody");
+    }
+
+    const SCOPED: Kind = Kind::Character(&Character {
+        loadout: Loadout::new(&[crate::ability::Ability {
+            name: "Scoped Shot",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                volleys: &[
+                    crate::attack::Volley {
+                        min_die: 1,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    crate::attack::Volley {
+                        min_die: 4,
+                        attacks: 1,
+                        reroll_misses: true,
+                    },
+                ],
+                ..EXPLORER_ATTACK
+            }),
+        }]),
+        ..crate::roster::GENERIC
+    });
+
+    fn scoped_shot(face: u8, rng: &mut Script) -> Game {
+        let mut game = explorer_turn(
+            vec![Unit::new(1, SCOPED, h(0)), Unit::new(2, Kind::Drone, h(2))],
+            [face, 1, 1, 1],
+        );
+        game.select_die(0);
+        let shot = AbilityUse {
+            ability: 0,
+            target: Target::Unit(2),
+        };
+        game.use_ability(shot, rng).unwrap();
+        game
+    }
+
+    fn roll_lines(game: &Game) -> Vec<&str> {
+        game.log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains("rolled "))
+            .collect()
+    }
+
+    #[test]
+    fn a_re_roll_tier_rolls_a_miss_again_and_the_second_roll_stands() {
+        let (miss, hit) = (0, 3);
+        let game = scoped_shot(4, &mut Script(vec![miss, hit]));
+        assert_eq!(
+            roll_lines(&game),
+            [
+                "Explorer 1 misses Spindle Drone 2 (rolled 1)",
+                "Explorer 1 hits Spindle Drone 2 (re-rolled 4)",
+            ]
+        );
+        assert_eq!(game.unit(2).unwrap().hp, 2);
+    }
+
+    #[test]
+    fn a_tier_without_re_roll_keeps_its_miss_and_draws_one_roll() {
+        let (miss, hit) = (0, 3);
+        let mut rng = Script(vec![miss, hit]);
+        let game = scoped_shot(3, &mut rng);
+        assert_eq!(
+            roll_lines(&game),
+            ["Explorer 1 misses Spindle Drone 2 (rolled 1)"]
+        );
+        assert_eq!(game.unit(2).unwrap().hp, 3);
+        assert_eq!(rng.0, [hit], "one attack roll drawn");
     }
 
     const VORNE: Kind = Kind::Character(&crate::roster::PIOUS_VORNE);
