@@ -243,6 +243,8 @@ pub struct Attack {
     pub hit_damage: i32,
     pub crit_damage: i32,
     pub volleys: &'static [Volley],
+    /// The attack also rolls once against every other enemy in the target's hex.
+    pub torrent: bool,
 }
 
 impl Attack {
@@ -294,9 +296,13 @@ impl Attack {
     }
 
     pub fn rules_lines(self) -> Vec<String> {
+        let torrent = self
+            .torrent
+            .then(|| "  also attacks others in the target's hex".to_string());
         self.volley_line()
             .into_iter()
             .chain(self.table.rules_lines())
+            .chain(torrent)
             .collect()
     }
 }
@@ -501,6 +507,18 @@ mod tests {
                 "  1 hex: d12, hit on 5+, crit on 9+",
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
             ]
+        );
+    }
+
+    #[test]
+    fn rules_lines_end_with_torrent() {
+        let flamer = Attack {
+            torrent: true,
+            ..EXPLORER_ATTACK
+        };
+        assert_eq!(
+            flamer.rules_lines().last().unwrap(),
+            "  also attacks others in the target's hex"
         );
     }
 

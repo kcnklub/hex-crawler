@@ -97,6 +97,7 @@ pub const JANUS_DRAIK: Character = Character {
                 }]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[
                     Volley {
                         min_die: 4,
@@ -129,6 +130,7 @@ pub const JANUS_DRAIK: Character = Character {
                 ]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[],
             }),
         },
@@ -164,6 +166,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
                 ]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[
                     Volley {
                         min_die: 3,
@@ -196,6 +199,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
                 ]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[],
             }),
         },
@@ -229,6 +233,7 @@ pub const ESPERN_LOCARNO: Character = Character {
                 }]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[],
             }),
         },
@@ -252,6 +257,7 @@ pub const ESPERN_LOCARNO: Character = Character {
                 ]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[],
             }),
         },

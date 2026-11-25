@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{Attack, AttackRoll};
+use crate::attack::{Attack, AttackRoll, Dice};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::hex::Hex;
@@ -637,6 +637,13 @@ impl Game {
                     .table
                     .dice_at(attacker.pos.distance(target_hex))
                     .expect("an offered target is in reach");
+                let torrent: Vec<UnitId> = self
+                    .units
+                    .iter()
+                    .filter(|u| attack.torrent && u.id != first && u.pos == target_hex)
+                    .filter(|u| stats(u.kind).side() != side)
+                    .map(|u| u.id)
+                    .collect();
                 let mut victim = first;
                 for _ in 0..attack.attacks(die) {
                     let Some(next) = self
@@ -647,13 +654,12 @@ impl Game {
                         break;
                     };
                     victim = next;
-                    let AttackRoll { roll, outcome } = dice.roll(rng);
-                    let victim_label = self.unit(victim).unwrap().label();
-                    self.say(format!(
-                        "{label} {} {victim_label} (rolled {roll})",
-                        outcome.verb()
-                    ));
-                    self.change_hp(victim, -attack.damage(outcome));
+                    self.strike(&label, victim, attack, dice, rng);
+                }
+                for victim in torrent {
+                    if self.unit(victim).is_some() {
+                        self.strike(&label, victim, attack, dice, rng);
+                    }
                 }
                 self.outcome_reached();
             }
@@ -667,6 +673,23 @@ impl Game {
                 }
             }
         }
+    }
+
+    fn strike(
+        &mut self,
+        attacker: &str,
+        victim: UnitId,
+        attack: Attack,
+        dice: Dice,
+        rng: &mut impl Rng,
+    ) {
+        let AttackRoll { roll, outcome } = dice.roll(rng);
+        let victim_label = self.unit(victim).unwrap().label();
+        self.say(format!(
+            "{attacker} {} {victim_label} (rolled {roll})",
+            outcome.verb()
+        ));
+        self.change_hp(victim, -attack.damage(outcome));
     }
 
     /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.

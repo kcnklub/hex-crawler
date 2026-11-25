@@ -116,6 +116,10 @@ impl Loadout {
                 Effect::Attack(attack) => {
                     let volleys = attack.volleys;
                     assert!(
+                        !attack.torrent || volleys.is_empty(),
+                        "a torrent attack has no volleys, so no enemy is rolled against twice"
+                    );
+                    assert!(
                         volleys.is_empty() || volleys[0].min_die == ability.min_die,
                         "an ability's min_die is its first volley's min_die"
                     );
@@ -208,6 +212,7 @@ pub const EXPLORER_ATTACK: Attack = Attack {
     ]),
     hit_damage: 1,
     crit_damage: 3,
+    torrent: false,
     volleys: &[],
 };
 
@@ -253,6 +258,7 @@ pub const HEAVY_ATTACK: Ability = Ability {
         }]),
         hit_damage: 2,
         crit_damage: 4,
+        torrent: false,
         volleys: &[],
     }),
 };
