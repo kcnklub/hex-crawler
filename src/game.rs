@@ -1878,4 +1878,22 @@ mod tests {
         assert_eq!(first_use_on_hex(&mut game, 0, h(3)), None);
         assert_eq!(first_use_on_hex(&mut game, 1, h(2)), None);
     }
+
+    #[test]
+    fn grekh_plainly_uses_the_blade_next_to_an_enemy_on_a_4_and_the_rifle_beyond() {
+        const GREKH: Kind = Kind::Character(&crate::roster::DAHYAK_GREKH);
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, GREKH, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+            ],
+            [4, 3, 1, 1],
+        );
+        game.select_die(0);
+        assert_eq!(first_use_on(&game, 2), Some("Pistol and Rifle Blade"));
+        assert_eq!(first_use_on(&game, 3), Some("Kroot Rifle"));
+        game.select_die(1);
+        assert_eq!(first_use_on(&game, 2), Some("Kroot Rifle"));
+    }
 }

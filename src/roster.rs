@@ -91,6 +91,7 @@ pub const ROSTER: Roster = Roster::new(&[
     ESPERN_LOCARNO,
     PIOUS_VORNE,
     UR_025,
+    DAHYAK_GREKH,
 ]);
 
 pub const JANUS_DRAIK: Character = Character {
@@ -422,6 +423,57 @@ pub const UR_025: Character = Character {
     label: "UR",
 };
 
+pub const DAHYAK_GREKH: Character = Character {
+    name: "Dahyak Grekh",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(3),
+        Ability {
+            name: "Pistol and Rifle Blade",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::BestOfTwo(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Kroot Rifle",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(150, 196, 64),
+    label: "DG",
+};
+
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
@@ -573,6 +625,41 @@ mod tests {
         for max_chars in 30..=60 {
             assert!(
                 rows(&UR_025, max_chars) <= rows(&PIOUS_VORNE, max_chars),
+                "{max_chars} chars"
+            );
+        }
+    }
+
+    #[test]
+    fn dahyak_grekh_rules_match_his_card() {
+        assert_eq!(
+            DAHYAK_GREKH.loadout.rules_lines(),
+            [
+                "Move: any die, up to 3 hexes",
+                "Pistol and Rifle Blade: die 4+, up to 1 hex in sight",
+                "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
+                "Kroot Rifle: any die, any distance in sight",
+                "  1 hex: d8, hit on 5+, crit on 7+",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn dahyak_grekh_panel_wraps_to_no_more_rows_than_the_pious_vorne_panel_that_fits_at_1280x800() {
+        let rows = |c: &Character, max_chars: usize| -> usize {
+            std::iter::once(format!("{}:", c.name))
+                .chain(c.loadout.rules_lines())
+                .map(|line| crate::hud::wrap(&line, max_chars as f32, |t| t.len() as f32).len())
+                .sum()
+        };
+        for max_chars in 30..=60 {
+            assert!(
+                rows(&DAHYAK_GREKH, max_chars) <= rows(&PIOUS_VORNE, max_chars),
                 "{max_chars} chars"
             );
         }
