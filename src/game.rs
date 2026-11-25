@@ -623,7 +623,7 @@ impl Game {
                 for _ in 0..attack.attacks(die) {
                     let Some(next) = self
                         .unit(victim)
-                        .or_else(|| self.foe_on(target_hex, side))
+                        .or_else(|| self.enemy_on(target_hex, side))
                         .map(|u| u.id)
                     else {
                         break;
@@ -680,7 +680,7 @@ impl Game {
         }
     }
 
-    fn foe_on(&self, hex: Hex, side: Side) -> Option<&Unit> {
+    fn enemy_on(&self, hex: Hex, side: Side) -> Option<&Unit> {
         self.units
             .iter()
             .find(|u| u.pos == hex && stats(u.kind).side() != side)
