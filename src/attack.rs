@@ -13,10 +13,6 @@ pub const D6: ActionDie = ActionDie {
     miss_faces: 4,
     hit_faces: 1,
 };
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
-)]
 pub const D8: ActionDie = ActionDie {
     faces: 8,
     miss_faces: 4,
@@ -120,10 +116,6 @@ impl Dice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     Hexes(u32),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
-    )]
     AnyInSight,
 }
 

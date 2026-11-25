@@ -1575,4 +1575,67 @@ mod tests {
             .collect();
         Game::with_units(line_board(3), units, &mut Script(vec![]));
     }
+
+    const JANUS: Kind = Kind::Character(&crate::roster::JANUS_DRAIK);
+
+    fn flurry(game: &mut Game, target: UnitId, rng: &mut Script) -> Result<(), ActionError> {
+        let abilities = game.active_loadout().unwrap().abilities();
+        let ability = abilities
+            .iter()
+            .position(|a| a.name == "Flurry of Attacks")
+            .unwrap();
+        let chosen = AbilityUse {
+            ability,
+            target: Target::Unit(target),
+        };
+        game.use_ability(chosen, rng)
+    }
+
+    fn attack_lines(game: &Game) -> Vec<&str> {
+        game.log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains(" (rolled ") && l.starts_with("Janus Draik 1 "))
+            .collect()
+    }
+
+    #[test]
+    fn flurry_on_a_4_rolls_twice_and_on_a_6_three_times() {
+        for (face, rolls) in [(4, 2), (5, 2), (6, 3)] {
+            let mut game = explorer_turn(
+                vec![Unit::new(1, JANUS, h(0)), Unit::new(2, Kind::Drone, h(1))],
+                [face, 1, 1, 1],
+            );
+            game.select_die(0);
+            flurry(&mut game, 2, &mut Script(vec![])).unwrap();
+            assert_eq!(
+                attack_lines(&game),
+                vec!["Janus Draik 1 misses Spindle Drone 2 (rolled 1)"; rolls],
+                "die {face}"
+            );
+        }
+    }
+
+    #[test]
+    fn flurry_turns_to_another_enemy_in_the_hex_when_its_target_dies() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, JANUS, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(1)),
+                Unit::new(4, Kind::Drone, h(2)),
+            ],
+            [6, 1, 1, 1],
+        );
+        game.select_die(0);
+        flurry(&mut game, 2, &mut Script(vec![6, 6, 4])).unwrap();
+        assert_eq!(
+            attack_lines(&game),
+            [
+                "Janus Draik 1 crits Spindle Drone 2 (rolled 7)",
+                "Janus Draik 1 crits Spindle Drone 3 (rolled 7)",
+            ]
+        );
+        assert_eq!(game.unit(4).unwrap().hp, 3, "a lost attack hits nobody");
+    }
 }

@@ -1,4 +1,5 @@
-use crate::ability::{self, Loadout};
+use crate::ability::{self, Ability, Effect, Loadout};
+use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, Dice, Reach, Volley};
 use crate::game::Size;
 use crate::rng::Rng;
 
@@ -78,8 +79,66 @@ impl Roster {
     }
 }
 
-pub const ROSTER: Roster = Roster::new(&[GENERIC]);
+pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK]);
 
+pub const JANUS_DRAIK: Character = Character {
+    name: "Janus Draik",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(2),
+        Ability {
+            name: "Flurry of Attacks",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::One(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                volleys: &[
+                    Volley {
+                        min_die: 4,
+                        attacks: 2,
+                    },
+                    Volley {
+                        min_die: 6,
+                        attacks: 3,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Pistol & Rapier",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D6)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    color: Rgb(232, 184, 60),
+    label: "JD",
+};
+
+#[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
     max_hp: 4,
@@ -111,6 +170,33 @@ mod tests {
             color: Rgb(red, 0, 0),
             ..GENERIC
         }
+    }
+
+    #[test]
+    fn janus_draik_rules_match_his_card() {
+        let lines: Vec<String> = JANUS_DRAIK
+            .loadout
+            .abilities()
+            .iter()
+            .flat_map(|a| a.rules_lines())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Move: any die, up to 2 hexes",
+                "Flurry of Attacks: die 4+, up to 1 hex in sight",
+                "  4-5: 2 attacks, 6: 3 attacks",
+                "  1 hex: d8, hit on 5+, crit on 7+",
+                "  hit 1 damage, crit 3",
+                "Pistol & Rapier: any die, any distance in sight",
+                "  1 hex: d8, hit on 5+, crit on 7+",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
+                "  4+ hexes: hit on 5+, crit on 6",
+                "  hit 1 damage, crit 3",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+            ]
+        );
     }
 
     #[test]

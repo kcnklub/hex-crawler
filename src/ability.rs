@@ -1,4 +1,6 @@
-use crate::attack::{ActionDie, Attack, AttackBand, AttackTable, D6, Dice, Reach};
+#[cfg(test)]
+use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice};
+use crate::attack::{Attack, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 
@@ -143,6 +145,7 @@ impl Loadout {
     }
 }
 
+#[cfg(test)]
 pub const EXPLORER_ATTACK: Attack = Attack {
     table: AttackTable::new(&[
         AttackBand {
@@ -171,11 +174,17 @@ pub const EXPLORER_ATTACK: Attack = Attack {
     volleys: &[],
 };
 
-pub const MOVE: Ability = Ability {
-    name: "Move",
-    min_die: 1,
-    effect: Effect::Move { max_distance: 3 },
-};
+pub const fn move_up_to(max_distance: u32) -> Ability {
+    Ability {
+        name: "Move",
+        min_die: 1,
+        effect: Effect::Move { max_distance },
+    }
+}
+
+#[cfg(test)]
+pub const MOVE: Ability = move_up_to(3);
+#[cfg(test)]
 pub const ATTACK: Ability = Ability {
     name: "Attack",
     min_die: 3,
@@ -186,6 +195,7 @@ pub const HEAL: Ability = Ability {
     min_die: 1,
     effect: Effect::Heal { hp: 1 },
 };
+#[cfg(test)]
 pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAL]);
 
 #[cfg(test)]
