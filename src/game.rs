@@ -1979,4 +1979,24 @@ mod tests {
         game.select_die(1);
         assert_eq!(first_use_on(&game, 2), Some("Kroot Rifle"));
     }
+
+    #[test]
+    fn amallyn_plainly_uses_the_blade_next_to_an_enemy_and_the_rifle_beyond() {
+        const AMALLYN: Kind = Kind::Character(&crate::roster::AMALLYN_SHADOWGUIDE);
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, AMALLYN, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+                Unit::new(4, Kind::Drone, h(4)),
+            ],
+            [4, 1, 1, 1],
+        );
+        for die in [0, 1] {
+            game.select_die(die);
+            assert_eq!(first_use_on(&game, 2), Some("Power Blade"));
+            assert_eq!(first_use_on(&game, 3), Some("Long Rifle"));
+            assert_eq!(first_use_on(&game, 4), Some("Long Rifle"));
+        }
+    }
 }

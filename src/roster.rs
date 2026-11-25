@@ -92,6 +92,7 @@ pub const ROSTER: Roster = Roster::new(&[
     PIOUS_VORNE,
     UR_025,
     DAHYAK_GREKH,
+    AMALLYN_SHADOWGUIDE,
 ]);
 
 pub const JANUS_DRAIK: Character = Character {
@@ -481,6 +482,68 @@ pub const DAHYAK_GREKH: Character = Character {
     label: "DG",
 };
 
+pub const AMALLYN_SHADOWGUIDE: Character = Character {
+    name: "Amallyn Shadowguide",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(3),
+        Ability {
+            name: "Long Rifle",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D12)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[
+                    Volley {
+                        min_die: 1,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    Volley {
+                        min_die: 4,
+                        attacks: 1,
+                        reroll_misses: true,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Power Blade",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::BestOfTwo(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(226, 92, 196),
+    label: "AS",
+};
+
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
@@ -637,6 +700,25 @@ mod tests {
                 "  1 hex: d8, hit on 5+, crit on 7+",
                 "  2-3 hexes: d12, hit on 5+, crit on 9+",
                 "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn amallyn_shadowguide_rules_match_her_card() {
+        assert_eq!(
+            AMALLYN_SHADOWGUIDE.loadout.rules_lines(),
+            [
+                "Move: any die, up to 3 hexes",
+                "Long Rifle: any die, 2+ hexes in sight",
+                "  1-3: 1 attack, 4-6: 1 attack, re-roll a miss",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
+                "  4+ hexes: d12, hit on 5+, crit on 9+",
+                "Power Blade: any die, up to 1 hex in sight",
+                "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
                 "Every attack: hit 1 damage, crit 3",
