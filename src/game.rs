@@ -555,11 +555,17 @@ impl Game {
     }
 
     fn perform(&mut self, user: UnitId, effect: Effect, target: Target, rng: &mut impl Rng) {
-        match (effect, target) {
-            (Effect::Move { .. }, Target::Hex(dest)) => {
+        match effect {
+            Effect::Move { .. } => {
+                let Target::Hex(dest) = target else {
+                    unreachable!("targets_of offers a move only hexes")
+                };
                 self.units.iter_mut().find(|u| u.id == user).unwrap().pos = dest;
             }
-            (Effect::Attack(attack), Target::Unit(victim)) => {
+            Effect::Attack(attack) => {
+                let Target::Unit(victim) = target else {
+                    unreachable!("targets_of offers an attack only units")
+                };
                 let distance = self
                     .unit(user)
                     .unwrap()
@@ -581,14 +587,13 @@ impl Game {
                 self.change_hp(victim, -attack.damage(outcome));
                 self.outcome_reached();
             }
-            (Effect::Heal { hp }, Target::Unit(_)) => {
+            Effect::Heal { hp } => {
                 let healer = self.unit(user).unwrap();
                 let restored = hp.min(stats(healer.kind).max_hp - healer.hp);
                 let label = healer.label();
                 self.say(format!("{label} heals {label} for {restored}"));
                 self.change_hp(user, hp);
             }
-            _ => unreachable!("targets_of offers each effect only the target kind it takes"),
         }
     }
 
