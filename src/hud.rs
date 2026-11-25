@@ -97,6 +97,7 @@ pub const ABILITY_KEYS: [(KeyCode, &str); MAX_ABILITIES] = [
     (KeyCode::X, "X"),
     (KeyCode::C, "C"),
     (KeyCode::V, "V"),
+    (KeyCode::B, "B"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

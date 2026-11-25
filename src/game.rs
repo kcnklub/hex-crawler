@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::ability::{Effect, Loadout, Target};
+use crate::ability::{Effect, HealReach, Loadout, Target};
 use crate::attack::{Attack, AttackRoll};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
@@ -534,15 +534,33 @@ impl Game {
                 .into_iter()
                 .map(Target::Unit)
                 .collect(),
-            Effect::Heal { .. } => {
-                let healer = self.unit(user).expect("a living user");
-                if healer.hp < stats(healer.kind).max_hp {
-                    vec![Target::Unit(user)]
-                } else {
+            Effect::Heal { reach, .. } => {
+                if self.wounded_healed_by(user, reach).is_empty() {
                     vec![]
+                } else {
+                    vec![Target::Unit(user)]
                 }
             }
         }
+    }
+
+    fn wounded_healed_by(&self, user: UnitId, reach: HealReach) -> Vec<UnitId> {
+        let healer = self.unit(user).expect("a living user");
+        let friends = self.units.iter().filter(|u| {
+            u.id != user
+                && stats(u.kind).side() == Side::Explorers
+                && match reach {
+                    HealReach::SelfOnly => false,
+                    HealReach::Friends { max_distance } => {
+                        u.pos.distance(healer.pos) <= max_distance
+                    }
+                }
+        });
+        std::iter::once(healer)
+            .chain(friends)
+            .filter(|u| u.hp < stats(u.kind).max_hp)
+            .map(|u| u.id)
+            .collect()
     }
 
     fn attack_targets(&self, user: UnitId, attack: Attack) -> Vec<UnitId> {
@@ -639,12 +657,14 @@ impl Game {
                 }
                 self.outcome_reached();
             }
-            Effect::Heal { hp } => {
-                let healer = self.unit(user).unwrap();
-                let restored = hp.min(stats(healer.kind).max_hp - healer.hp);
-                let label = healer.label();
-                self.say(format!("{label} heals {label} for {restored}"));
-                self.change_hp(user, hp);
+            Effect::Heal { hp, reach } => {
+                let label = self.unit(user).unwrap().label();
+                for id in self.wounded_healed_by(user, reach) {
+                    let patient = self.unit(id).unwrap();
+                    let restored = hp.min(stats(patient.kind).max_hp - patient.hp);
+                    self.say(format!("{label} heals {} for {restored}", patient.label()));
+                    self.change_hp(id, hp);
+                }
             }
         }
     }
@@ -1235,6 +1255,59 @@ mod tests {
         let mut rng = Script(vec![5, 5]);
         heal(&mut game, 1, &mut rng).unwrap();
         assert_eq!(rng.0, [5, 5]);
+    }
+
+    const HEAL_FRIENDS_SLOT: usize = 4;
+
+    fn wounded(id: UnitId, kind: Kind, pos: Hex) -> Unit {
+        Unit {
+            hp: 1,
+            ..Unit::new(id, kind, pos)
+        }
+    }
+
+    #[test]
+    fn heal_friends_heals_the_user_and_explorers_within_reach_only() {
+        let mut game = explorer_turn(
+            vec![
+                wounded(1, Kind::TestExplorer, h(1)),
+                wounded(2, Kind::Explorer, h(2)),
+                wounded(3, Kind::Explorer, h(3)),
+                wounded(4, Kind::Drone, h(0)),
+            ],
+            [6, 1, 1, 1],
+        );
+        game.select_die(0);
+        heal_with(&mut game, HEAL_FRIENDS_SLOT, 1, &mut Script(vec![])).unwrap();
+        let hp = |id| game.unit(id).unwrap().hp;
+        assert_eq!([hp(1), hp(2), hp(3), hp(4)], [2, 2, 1, 1]);
+        assert_eq!(
+            game.log[game.log.len() - 2..],
+            [
+                "Test Explorer 1 heals Test Explorer 1 for 1",
+                "Test Explorer 1 heals Explorer 2 for 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn heal_friends_is_offered_on_yourself_only_while_someone_in_reach_is_wounded() {
+        let offered = |units: Vec<Unit>| {
+            let mut game = explorer_turn(units, [6, 1, 1, 1]);
+            game.select_die(0);
+            targets(&game, HEAL_FRIENDS_SLOT)
+        };
+        let user = || Unit::new(1, Kind::TestExplorer, h(1));
+        assert_eq!(
+            offered(vec![user(), wounded(2, Kind::Explorer, h(0))]),
+            [Target::Unit(1)],
+            "an adjacent friend is wounded"
+        );
+        assert!(
+            offered(vec![user(), wounded(2, Kind::Explorer, h(3))]).is_empty(),
+            "the only wounded friend is 2 hexes away"
+        );
+        assert!(offered(vec![user(), Unit::new(2, Kind::Explorer, h(1))]).is_empty());
     }
 
     #[test]

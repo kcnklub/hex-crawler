@@ -7,7 +7,7 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::ability::{Effect, Target};
+use crate::ability::{Effect, HealReach, Target};
 use crate::board::Terrain;
 use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
@@ -37,6 +37,7 @@ const WALL_THICK: f32 = 0.10 * HEX_R;
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
 const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
 const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
+const HEAL_FRIENDS_HINT: Color = Color::new(0.72, 0.52, 1.0, 1.0);
 const SHADOW: Color = Color::new(0.0, 0.0, 0.0, 0.35);
 const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
 pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
@@ -50,7 +51,14 @@ fn hint_color(effect: Effect) -> Color {
     match effect {
         Effect::Move { .. } => MOVE_HINT,
         Effect::Attack(_) => ATTACK_HINT,
-        Effect::Heal { .. } => HEAL_HINT,
+        Effect::Heal {
+            reach: HealReach::SelfOnly,
+            ..
+        } => HEAL_HINT,
+        Effect::Heal {
+            reach: HealReach::Friends { .. },
+            ..
+        } => HEAL_FRIENDS_HINT,
     }
 }
 

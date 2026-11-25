@@ -5,7 +5,7 @@ use crate::game::UnitId;
 use crate::hex::Hex;
 
 /// The most abilities one explorer can have; the HUD has one ability key for each.
-pub const MAX_ABILITIES: usize = 4;
+pub const MAX_ABILITIES: usize = 5;
 
 /// Something an explorer can do by spending one action die of at least `min_die`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +22,19 @@ pub enum Effect {
     Move { max_distance: u32 },
     /// Roll the dice for the target's distance against an enemy in sight.
     Attack(Attack),
-    /// Restore up to `hp` to the user. Only the user can be healed, never a friend.
-    Heal { hp: i32 },
+    /// Restore up to `hp` to the user, or to every explorer `reach` covers.
+    Heal { hp: i32, reach: HealReach },
+}
+
+/// Who a heal restores: only the user, or every explorer within `max_distance` of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealReach {
+    SelfOnly,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no explorer heals friends yet; tests cover it")
+    )]
+    Friends { max_distance: u32 },
 }
 
 /// What an ability is used on.
@@ -48,10 +59,10 @@ impl Ability {
 
     /// The side-panel lines for this ability, such as "Move: any die, up to 3 hexes".
     pub fn rules_lines(self) -> Vec<String> {
-        let cost = if self.min_die == 1 {
-            "any die".to_string()
-        } else {
-            format!("die {}+", self.min_die)
+        let cost = match self.min_die {
+            1 => "any die".to_string(),
+            6 => "die 6".to_string(),
+            min_die => format!("die {min_die}+"),
         };
         let header = |reach: String| format!("{}: {cost}, {reach}", self.name);
         match self.effect {
@@ -65,9 +76,22 @@ impl Ability {
                     .chain(attack.rules_lines())
                     .collect()
             }
-            Effect::Heal { hp } => vec![
-                format!("{}: {cost}, yourself only", self.name),
+            Effect::Heal {
+                hp,
+                reach: HealReach::SelfOnly,
+            } => vec![
+                header("yourself only".into()),
                 format!("  restores {hp} hp"),
+            ],
+            Effect::Heal {
+                hp,
+                reach: HealReach::Friends { max_distance },
+            } => vec![
+                header(format!(
+                    "you and explorers up to {} away",
+                    hexes(max_distance)
+                )),
+                format!("  restores {hp} hp to each"),
             ],
         }
     }
@@ -97,7 +121,7 @@ impl Loadout {
                 Effect::Move { max_distance } => {
                     assert!(max_distance >= 1, "a move must reach at least one hex")
                 }
-                Effect::Heal { hp } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
+                Effect::Heal { hp, .. } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
                 Effect::Attack(attack) => {
                     let volleys = attack.volleys;
                     assert!(
@@ -193,7 +217,10 @@ pub const ATTACK: Ability = Ability {
 pub const HEAL: Ability = Ability {
     name: "Heal",
     min_die: 1,
-    effect: Effect::Heal { hp: 1 },
+    effect: Effect::Heal {
+        hp: 1,
+        reach: HealReach::SelfOnly,
+    },
 };
 #[cfg(test)]
 pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAL]);
@@ -218,7 +245,17 @@ pub const HEAVY_ATTACK: Ability = Ability {
 };
 
 #[cfg(test)]
-pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, HEAL]);
+pub const HEAL_FRIENDS: Ability = Ability {
+    name: "Heal friends",
+    min_die: 6,
+    effect: Effect::Heal {
+        hp: 1,
+        reach: HealReach::Friends { max_distance: 1 },
+    },
+};
+
+#[cfg(test)]
+pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, HEAL, HEAL_FRIENDS]);
 
 #[cfg(test)]
 mod tests {
@@ -264,7 +301,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "1 to MAX_ABILITIES")]
     fn a_loadout_past_max_abilities_is_rejected() {
-        Loadout::new(&[MOVE, MOVE, MOVE, MOVE, MOVE]);
+        Loadout::new(&[MOVE, MOVE, MOVE, MOVE, MOVE, MOVE]);
     }
 
     #[test]
