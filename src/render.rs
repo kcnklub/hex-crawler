@@ -12,7 +12,7 @@ use crate::board::Terrain;
 use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
 };
-use crate::hud::{Aim, HudHit, HudLayout};
+use crate::hud::{Aim, HudHit, HudLayout, wrap};
 use crate::roster::Rgb;
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
@@ -430,17 +430,14 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
     let s = hud.scale;
     let p = hud.side_panel;
     let x = p.x + 14.0 * s;
+    let size = 18.0 * s;
+    let fit = |line: &str| {
+        wrap(line, p.w - 28.0 * s, |t| {
+            measure_text(t, None, size as u16, 1.0).width
+        })
+    };
     draw_rectangle(p.x, p.y, p.w, p.h, PANEL);
     draw_text("Log", x, p.y + 28.0 * s, 24.0 * s, WHITE);
-    for (i, line) in game.log.iter().rev().take(6).rev().enumerate() {
-        draw_text(
-            line,
-            x,
-            p.y + (60.0 + i as f32 * 24.0) * s,
-            18.0 * s,
-            LIGHTGRAY,
-        );
-    }
     let status = match &game.phase {
         Phase::ExplorerActivation { unit, .. } => {
             format!("{}'s activation", game.unit(*unit).unwrap().label())
@@ -459,8 +456,7 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Victory => "VICTORY! Press R to play again".into(),
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
-    draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
-    let rules = game
+    let rules: Vec<String> = game
         .shown_explorer()
         .into_iter()
         .flat_map(|u| {
@@ -473,9 +469,22 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         })
         .chain([format!(
             "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
-        )]);
-    for (i, line) in rules.enumerate() {
-        draw_text(line, x, p.y + (290.0 + i as f32 * 22.0) * s, 18.0 * s, GRAY);
+        )])
+        .flat_map(|line| fit(&line))
+        .collect();
+    let (rule_step, log_step) = (20.0 * s, 22.0 * s);
+    let rules_top = p.bottom() - 12.0 * s - (rules.len() as f32 - 1.0) * rule_step;
+    for (i, line) in rules.iter().enumerate() {
+        draw_text(line, x, rules_top + i as f32 * rule_step, size, GRAY);
+    }
+    let status_y = rules_top - 34.0 * s;
+    draw_text(&status, x, status_y, 20.0 * s, YELLOW);
+    let log_top = p.y + 60.0 * s;
+    let log_rows = ((status_y - 30.0 * s - log_top) / log_step + 1.0) as usize;
+    let recent = &game.log[game.log.len().saturating_sub(log_rows)..];
+    let log: Vec<String> = recent.iter().flat_map(|line| fit(line)).collect();
+    for (i, line) in log[log.len().saturating_sub(log_rows)..].iter().enumerate() {
+        draw_text(line, x, log_top + i as f32 * log_step, size, LIGHTGRAY);
     }
 }
 

@@ -240,6 +240,27 @@ impl Aim {
     }
 }
 
+pub fn wrap(line: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let continued = format!("{indent}    ");
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in line.split_whitespace() {
+        if row.is_empty() {
+            row = format!("{indent}{word}");
+            continue;
+        }
+        let longer = format!("{row} {word}");
+        if width(&longer) <= max_width {
+            row = longer;
+        } else {
+            rows.push(std::mem::replace(&mut row, format!("{continued}{word}")));
+        }
+    }
+    rows.push(row);
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +347,21 @@ mod tests {
 
     fn use_on(ability: usize, target: Target) -> Option<Command> {
         Some(Command::Use(AbilityUse { ability, target }))
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_to_fit_and_indents_the_rows_after_the_first() {
+        let chars = |t: &str| t.len() as f32;
+        assert_eq!(wrap("  1 hex: d12", 20.0, chars), ["  1 hex: d12"]);
+        assert_eq!(
+            wrap("  hit 1 damage, crit 3", 12.0, chars),
+            ["  hit 1", "      damage,", "      crit 3"]
+        );
+        assert_eq!(
+            wrap("Taddeus misses", 4.0, chars),
+            ["Taddeus", "    misses"],
+            "a word wider than a row still shows whole"
+        );
     }
 
     #[test]
