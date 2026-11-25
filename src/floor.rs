@@ -13,7 +13,7 @@ use crate::lighting::{Emitter, Lighting};
 use crate::view::world_of;
 
 /// Highest point of the floor model's raised tiles above y = 0, where its recessed plate sits.
-pub const FLOOR_TOP: f32 = 0.017;
+pub const FLOOR_TOP: f32 = 0.036;
 
 /// Seam glow per map piece: blue, violet, cyan and amber.
 const PIECE_GLOWS: [Color; 4] = [

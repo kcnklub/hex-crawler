@@ -18,7 +18,7 @@ scene.collection.children.link(col)
 # Game hex: circumradius 1.0, corners on the ±Y axis, centres √3 apart.
 SLAB_R = 0.97
 GRID_R = 0.94  # raised tiles stay inside this, leaving a dark stone rim
-BOTTOM = -0.058
+BOTTOM = -0.25
 CHAMFER = 0.008
 N = 5  # cells along each sextant edge, as on the wall bases
 TRI_SHRINK = 0.88
@@ -174,7 +174,7 @@ def shrink(poly, amount):
 
 def tile_height(rng):
     r = rng.random()
-    return 0.013 + rng.uniform(0, 0.004) - (0.005 if r < 0.06 else 0.0)
+    return 0.030 + rng.uniform(0, 0.006) - (0.008 if r < 0.06 else 0.0)
 
 
 def floor_tile(name, pattern, seed):
