@@ -1,0 +1,185 @@
+use crate::ability::{self, Loadout};
+use crate::game::Size;
+use crate::rng::Rng;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+pub const MAX_LABEL_LEN: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Character {
+    pub name: &'static str,
+    pub max_hp: i32,
+    pub size: Size,
+    pub loadout: Loadout,
+    pub color: Rgb,
+    pub label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Roster {
+    characters: &'static [Character],
+}
+
+const fn same_str(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn same_rgb(a: Rgb, b: Rgb) -> bool {
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+}
+
+impl Roster {
+    pub const fn new(characters: &'static [Character]) -> Roster {
+        assert!(
+            !characters.is_empty(),
+            "a roster has at least one character"
+        );
+        let mut i = 0;
+        while i < characters.len() {
+            let c = characters[i];
+            assert!(c.max_hp >= 1, "a character has at least 1 max hp");
+            assert!(!c.name.is_empty(), "a character has a name");
+            assert!(
+                !c.label.is_empty() && c.label.len() <= MAX_LABEL_LEN,
+                "a label has 1 to MAX_LABEL_LEN bytes"
+            );
+            let mut j = i + 1;
+            while j < characters.len() {
+                let o = characters[j];
+                assert!(!same_str(c.name, o.name), "two characters share a name");
+                assert!(!same_str(c.label, o.label), "two characters share a label");
+                assert!(!same_rgb(c.color, o.color), "two characters share a color");
+                j += 1;
+            }
+            i += 1;
+        }
+        Roster { characters }
+    }
+
+    pub fn deal(self, count: usize, rng: &mut impl Rng) -> Vec<&'static Character> {
+        let mut all: Vec<&'static Character> = self.characters.iter().collect();
+        rng.shuffle(&mut all);
+        all.into_iter().cycle().take(count).collect()
+    }
+}
+
+pub const ROSTER: Roster = Roster::new(&[GENERIC]);
+
+pub const GENERIC: Character = Character {
+    name: "Explorer",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: ability::EXPLORER_ABILITIES,
+    color: Rgb(64, 153, 242),
+    label: "E",
+};
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::rng::doubles::Lcg;
+
+    struct NoDraws;
+
+    impl Rng for NoDraws {
+        fn below(&mut self, _: u32) -> u32 {
+            panic!("the deal drew from the rng")
+        }
+    }
+
+    const fn row(name: &'static str, label: &'static str, red: u8) -> Character {
+        Character {
+            name,
+            label,
+            color: Rgb(red, 0, 0),
+            ..GENERIC
+        }
+    }
+
+    #[test]
+    fn a_one_row_roster_deals_every_seat_without_drawing_from_the_rng() {
+        let party = Roster::new(&[GENERIC]).deal(4, &mut NoDraws);
+        assert_eq!(party, [&GENERIC; 4]);
+    }
+
+    #[test]
+    fn a_roster_of_at_least_the_party_size_deals_nobody_twice() {
+        const BIG: Roster = Roster::new(&[
+            row("A", "A", 1),
+            row("B", "B", 2),
+            row("C", "C", 3),
+            row("D", "D", 4),
+            row("F", "F", 5),
+        ]);
+        let mut parties = HashSet::new();
+        for seed in 0..50 {
+            let party = BIG.deal(4, &mut Lcg(seed));
+            let names: Vec<&str> = party.iter().map(|c| c.name).collect();
+            assert_eq!(names.iter().collect::<HashSet<_>>().len(), 4, "{names:?}");
+            parties.insert(names);
+        }
+        assert!(parties.len() > 1, "the deal ignores the rng");
+    }
+
+    #[test]
+    fn a_short_roster_still_fills_every_seat_evenly() {
+        const SHORT: Roster = Roster::new(&[row("A", "A", 1), row("B", "B", 2)]);
+        let party = SHORT.deal(4, &mut Lcg(3));
+        assert_eq!(party.len(), 4);
+        assert_eq!(party.iter().filter(|c| c.name == "A").count(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "share a name")]
+    fn a_roster_rejects_a_repeated_name() {
+        Roster::new(Vec::leak(vec![row("A", "A", 1), row("A", "B", 2)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "share a label")]
+    fn a_roster_rejects_a_repeated_label() {
+        Roster::new(Vec::leak(vec![row("A", "A", 1), row("B", "A", 2)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "share a color")]
+    fn a_roster_rejects_a_repeated_color() {
+        Roster::new(Vec::leak(vec![row("A", "A", 1), row("B", "B", 1)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to MAX_LABEL_LEN")]
+    fn a_roster_rejects_a_label_past_max_label_len() {
+        Roster::new(Vec::leak(vec![row("A", "ABC", 1)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "at least 1 max hp")]
+    fn a_roster_rejects_a_character_without_hp() {
+        Roster::new(Vec::leak(vec![Character {
+            max_hp: 0,
+            ..GENERIC
+        }]));
+    }
+
+    #[test]
+    #[should_panic(expected = "at least one character")]
+    fn a_roster_rejects_an_empty_table() {
+        Roster::new(&[]);
+    }
+}

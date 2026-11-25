@@ -8,6 +8,7 @@ mod hud;
 mod map;
 mod render;
 mod rng;
+mod roster;
 mod view;
 
 use game::{Game, Phase};

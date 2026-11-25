@@ -13,6 +13,7 @@ use crate::game::{
     AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
 };
 use crate::hud::{Aim, HudHit, HudLayout};
+use crate::roster::Rgb;
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
 const TILE_DEPTH: f32 = 0.25;
@@ -33,8 +34,6 @@ const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
 const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
 const WALL_HEIGHT: f32 = 0.16;
 const WALL_THICK: f32 = 0.10 * HEX_R;
-const EXPLORER: Color = Color::new(0.25, 0.60, 0.95, 1.0);
-const DRONE: Color = Color::new(0.90, 0.35, 0.30, 1.0);
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
 const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
 const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
@@ -43,12 +42,8 @@ const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
 pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
 
 pub fn kind_color(kind: Kind) -> Color {
-    match kind {
-        Kind::Explorer => EXPLORER,
-        Kind::Drone => DRONE,
-        #[cfg(test)]
-        Kind::TestExplorer => EXPLORER,
-    }
+    let Rgb(r, g, b) = stats(kind).color;
+    Color::from_rgba(r, g, b, 255)
 }
 
 fn hint_color(effect: Effect) -> Color {
@@ -345,12 +340,7 @@ pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
 }
 
 fn short_label(kind: Kind, id: UnitId) -> String {
-    match kind {
-        Kind::Explorer => format!("E{id}"),
-        Kind::Drone => format!("D{id}"),
-        #[cfg(test)]
-        Kind::TestExplorer => format!("T{id}"),
-    }
+    format!("{}{id}", stats(kind).label)
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.

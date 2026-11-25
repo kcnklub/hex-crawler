@@ -141,16 +141,20 @@ fn take_nearest(distances: &HashMap<Hex, u32>, count: usize) -> Option<Vec<Hex>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::spawn_gap;
+    use crate::game::{Kind, spawn_gap};
     use crate::hex::connected;
     use crate::map::BOARDS;
     use crate::rng::doubles::Lcg;
+
+    fn gap() -> SpawnGap {
+        spawn_gap(&[Kind::Explorer])
+    }
 
     fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
         BOARDS
             .iter()
             .zip(0..)
-            .map(move |(b, s)| (b, Deployment::place(b, 4, groups, spawn_gap(), &mut Lcg(s))))
+            .map(move |(b, s)| (b, Deployment::place(b, 4, groups, gap(), &mut Lcg(s))))
     }
 
     fn assert_spawns_open_reachable_and_distinct(board: &Board, d: &Deployment) {
@@ -186,7 +190,7 @@ mod tests {
         let SpawnGap {
             min_center_distance,
             min_enemy_distance,
-        } = spawn_gap();
+        } = gap();
         for &e in &d.explorers {
             let too_close_for_enemies = board.reachable(e, min_enemy_distance - 1, &none);
             assert!(
@@ -257,7 +261,7 @@ mod tests {
     fn group_center_varies_with_rng_on_some_board() {
         let varies = |b: &Board| {
             (0..8)
-                .map(|s| Deployment::place(b, 4, &[4], spawn_gap(), &mut Lcg(s)).groups[0][0])
+                .map(|s| Deployment::place(b, 4, &[4], gap(), &mut Lcg(s)).groups[0][0])
                 .collect::<HashSet<_>>()
                 .len()
                 > 1

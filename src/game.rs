@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
-use crate::ability::{self, Effect, Loadout, Target};
+use crate::ability::{Effect, Loadout, Target};
 use crate::attack::{Attack, AttackRoll};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
+use crate::roster::{Character, ROSTER, Rgb};
 
 pub type UnitId = u32;
 pub type GroupId = u32;
@@ -19,8 +20,10 @@ pub enum Turn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Explorer,
+    Character(&'static Character),
     Drone,
+    #[cfg(test)]
+    Explorer,
     #[cfg(test)]
     TestExplorer,
 }
@@ -73,6 +76,8 @@ pub struct Stats {
     pub max_hp: i32,
     pub size: Size,
     pub role: Role,
+    pub color: Rgb,
+    pub label: &'static str,
 }
 
 impl Stats {
@@ -93,25 +98,37 @@ impl Stats {
 
 pub fn stats(kind: Kind) -> Stats {
     match kind {
-        Kind::Explorer => Stats {
-            name: "Explorer",
-            max_hp: 4,
-            size: Size::Medium,
-            role: Role::Explorer(ability::EXPLORER_ABILITIES),
-        },
+        Kind::Character(c) => character_stats(c),
         Kind::Drone => Stats {
             name: "Spindle Drone",
             max_hp: 3,
             size: Size::Small,
             role: Role::Enemy,
+            color: Rgb(230, 89, 77),
+            label: "D",
         },
+        #[cfg(test)]
+        Kind::Explorer => character_stats(&crate::roster::GENERIC),
         #[cfg(test)]
         Kind::TestExplorer => Stats {
             name: "Test Explorer",
             max_hp: 4,
             size: Size::Medium,
-            role: Role::Explorer(ability::TEST_ABILITIES),
+            role: Role::Explorer(crate::ability::TEST_ABILITIES),
+            color: crate::roster::GENERIC.color,
+            label: "T",
         },
+    }
+}
+
+fn character_stats(c: &Character) -> Stats {
+    Stats {
+        name: c.name,
+        max_hp: c.max_hp,
+        size: c.size,
+        role: Role::Explorer(c.loadout),
+        color: c.color,
+        label: c.label,
     }
 }
 
@@ -126,8 +143,13 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     }
 }
 
-pub fn spawn_gap() -> SpawnGap {
-    let explorer_move = ability::EXPLORER_ABILITIES.max_move_distance();
+pub fn spawn_gap(party: &[Kind]) -> SpawnGap {
+    let explorer_move = party
+        .iter()
+        .filter_map(|&k| stats(k).loadout())
+        .map(Loadout::max_move_distance)
+        .max()
+        .unwrap_or(0);
     let zap_reach = DRONE_MAX_MOVE_DISTANCE + 1;
     let one_exchange = explorer_move + zap_reach;
     SpawnGap {
@@ -237,16 +259,22 @@ impl Game {
     pub fn new(rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
+        let party: Vec<Kind> = ROSTER
+            .deal(EXPLORERS, rng)
+            .into_iter()
+            .map(Kind::Character)
+            .collect();
         let Deployment { explorers, groups } = Deployment::place(
             &board,
-            EXPLORERS,
+            party.len(),
             &vec![GROUP_SIZE; count],
-            spawn_gap(),
+            spawn_gap(&party),
             rng,
         );
         let explorers = explorers
             .into_iter()
-            .map(|h| Unit::new(0, Kind::Explorer, h));
+            .zip(&party)
+            .map(|(h, &kind)| Unit::new(0, kind, h));
         let drones = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
             hexes
                 .into_iter()
