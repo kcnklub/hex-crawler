@@ -470,6 +470,14 @@ impl Game {
         }
     }
 
+    pub fn shown_explorer(&self) -> Option<&Unit> {
+        let explorer = |u: &&Unit| stats(u.kind).side() == Side::Explorers;
+        self.active_unit()
+            .and_then(|id| self.unit(id))
+            .filter(explorer)
+            .or_else(|| self.units.iter().filter(explorer).min_by_key(|u| u.id))
+    }
+
     /// The active explorer's abilities, or `None` outside an explorer's activation.
     pub fn active_loadout(&self) -> Option<Loadout> {
         let Phase::ExplorerActivation { unit, .. } = self.phase else {
@@ -1201,6 +1209,27 @@ mod tests {
         let mut rng = Script(vec![5, 5]);
         heal(&mut game, 1, &mut rng).unwrap();
         assert_eq!(rng.0, [5, 5]);
+    }
+
+    #[test]
+    fn shown_explorer_is_the_acting_one_else_the_lowest_id_one_alive() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Explorer, h(1)),
+                Unit::new(3, Kind::TestExplorer, h(2)),
+                Unit::new(4, Kind::Drone, h(10)),
+            ],
+            [1, 1, 1, 1],
+        );
+        game.begin_activation(3, &mut Script(vec![]));
+        assert_eq!(game.shown_explorer().map(|u| u.id), Some(3));
+        game.begin_activation(4, &mut Script(vec![]));
+        assert_eq!(game.shown_explorer().map(|u| u.id), Some(1));
+        game.units.retain(|u| u.id != 1);
+        assert_eq!(game.shown_explorer().map(|u| u.id), Some(2));
+        game.units.retain(|u| u.id == 4);
+        assert_eq!(game.shown_explorer().map(|u| u.id), None);
     }
 
     #[test]

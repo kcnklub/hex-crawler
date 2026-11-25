@@ -452,12 +452,17 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
     draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
-    let loadout = game
-        .active_loadout()
-        .or_else(|| game.units.iter().find_map(|u| stats(u.kind).loadout()));
-    let rules = loadout
+    let rules = game
+        .shown_explorer()
         .into_iter()
-        .flat_map(|l| l.abilities().iter().flat_map(|a| a.rules_lines()))
+        .flat_map(|u| {
+            let s = stats(u.kind);
+            std::iter::once(format!("{}:", s.name)).chain(
+                s.loadout()
+                    .into_iter()
+                    .flat_map(|l| l.abilities().iter().flat_map(|a| a.rules_lines())),
+            )
+        })
         .chain([format!(
             "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
         )]);
