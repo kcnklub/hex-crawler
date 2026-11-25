@@ -18,10 +18,6 @@ pub const D8: ActionDie = ActionDie {
     miss_faces: 4,
     hit_faces: 2,
 };
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
-)]
 pub const D12: ActionDie = ActionDie {
     faces: 12,
     miss_faces: 4,
@@ -76,10 +72,6 @@ impl ActionDie {
 pub enum Dice {
     One(ActionDie),
     /// Roll the die twice and keep the better outcome, the first roll on a tie.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
-    )]
     BestOfTwo(ActionDie),
 }
 

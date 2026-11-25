@@ -30,10 +30,6 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealReach {
     SelfOnly,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no explorer heals friends yet; tests cover it")
-    )]
     Friends { max_distance: u32 },
 }
 

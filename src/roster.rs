@@ -1,5 +1,5 @@
-use crate::ability::{self, Ability, Effect, Loadout};
-use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, Dice, Reach, Volley};
+use crate::ability::{self, Ability, Effect, HealReach, Loadout};
+use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
 use crate::game::Size;
 use crate::rng::Rng;
 
@@ -79,7 +79,7 @@ impl Roster {
     }
 }
 
-pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK]);
+pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK, TADDEUS_THE_PURIFIER]);
 
 pub const JANUS_DRAIK: Character = Character {
     name: "Janus Draik",
@@ -138,6 +138,81 @@ pub const JANUS_DRAIK: Character = Character {
     label: "JD",
 };
 
+pub const TADDEUS_THE_PURIFIER: Character = Character {
+    name: "Taddeus the Purifier",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(2),
+        Ability {
+            name: "Servo-stubber",
+            min_die: 3,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::BestOfTwo(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                volleys: &[
+                    Volley {
+                        min_die: 3,
+                        attacks: 1,
+                    },
+                    Volley {
+                        min_die: 5,
+                        attacks: 2,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Power Maul & Laspistol",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D6)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Rallying Cry",
+            min_die: 6,
+            effect: Effect::Heal {
+                hp: 1,
+                reach: HealReach::Friends { max_distance: 1 },
+            },
+        },
+        ability::HEAL,
+    ]),
+    color: Rgb(226, 218, 196),
+    label: "TP",
+};
+
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
@@ -193,6 +268,37 @@ mod tests {
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
                 "  hit 1 damage, crit 3",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+            ]
+        );
+    }
+
+    #[test]
+    fn taddeus_the_purifier_rules_match_his_card() {
+        let lines: Vec<String> = TADDEUS_THE_PURIFIER
+            .loadout
+            .abilities()
+            .iter()
+            .flat_map(|a| a.rules_lines())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Move: any die, up to 2 hexes",
+                "Servo-stubber: die 3+, any distance in sight",
+                "  3-4: 1 attack, 5-6: 2 attacks",
+                "  1 hex: no attack",
+                "  2-3 hexes: best of 2 d8, hit on 5+, crit on 7+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "  hit 1 damage, crit 3",
+                "Power Maul & Laspistol: any die, any distance in sight",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
+                "  4+ hexes: hit on 5+, crit on 6",
+                "  hit 1 damage, crit 3",
+                "Rallying Cry: die 6, you and explorers up to 1 hex away",
+                "  restores 1 hp to each",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
             ]
