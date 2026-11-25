@@ -175,13 +175,15 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     );
 }
 
-/// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, spheres), translucent last
+/// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, units), translucent last
 /// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_world(
     game: &Game,
     spheres: &SphereMesh,
     floor: &crate::floor::FloorModels,
     walls: &crate::walls::WallModels,
+    drones: &crate::drones::DroneModels,
     lighting: &crate::lighting::Lighting,
     uses: &[AbilityUse],
     hover: Option<Pick>,
@@ -202,14 +204,17 @@ pub fn draw_world(
     crate::prof::add("walls", t);
     let t = std::time::Instant::now();
     let placed = placements(game);
+    let mut drone_bases = Vec::new();
     for p in &placed {
-        spheres.draw(
-            p.centre,
-            p.radius,
-            kind_color(game.unit(p.id).unwrap().kind),
-        );
+        match game.unit(p.id).unwrap().kind {
+            Kind::Drone => drone_bases.push(p.base() + vec3(0.0, FLOOR_TOP, 0.0)),
+            kind => spheres.draw(p.centre, p.radius, kind_color(kind)),
+        }
     }
     crate::prof::add("spheres", t);
+    let t = std::time::Instant::now();
+    drones.draw(drone_bases, lighting);
+    crate::prof::add("drones", t);
     lighting.end();
     let t = std::time::Instant::now();
 
@@ -272,7 +277,7 @@ pub fn draw_world(
     }
 }
 
-/// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
+/// Pass 2, after `set_default_camera()`: nameplates pinned above each unit by projection,
 /// far to near so closer units paint over farther ones.
 pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
     let s = hud.scale;

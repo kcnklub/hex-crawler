@@ -85,13 +85,15 @@ pub enum Emitter {
     Lattice = 1,
     Sentinel = 2,
     Floor = 3,
+    Drone = 4,
 }
 
-const EMISSIONS: [Option<&str>; 4] = [
+const EMISSIONS: [Option<&str>; 5] = [
     None,
     Some("assets/walls/blackstone_wall_lattice_emission.png"),
     Some("assets/walls/blackstone_wall_sentinel_emission.png"),
     Some("assets/floor/blackstone_floor_emission.png"),
+    Some("assets/enemies/drone_emission.png"),
 ];
 
 pub struct Lighting {

@@ -6,7 +6,7 @@ use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
 use crate::board::{Board, Terrain};
-use crate::game::{Game, HEX_SHARES, Size, UnitId, stats};
+use crate::game::{Game, HEX_SHARES, Kind, Size, UnitId, stats};
 use crate::hex::{Edge, Hex};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
@@ -14,6 +14,9 @@ pub const HEX_R: f32 = 1.0;
 const INLAY_FRACTION: f32 = 0.9;
 const SQRT_3: f32 = 1.732_050_8;
 const TILE_SPAN: f32 = INLAY_FRACTION * SQRT_3 * HEX_R;
+/// Height of the drone model, `assets/enemies/drone.glb`. It stands in a small unit's slot but is
+/// taller than that slot's sphere.
+pub const DRONE_HEIGHT: f32 = 0.613;
 
 const FOVY: f32 = 40.0 * std::f32::consts::PI / 180.0;
 const Z_NEAR: f32 = 0.5;
@@ -60,13 +63,16 @@ pub struct Placement {
     pub id: UnitId,
     pub hex: Hex,
     pub slot: usize,
+    /// Middle of the unit's body, half its height above the floor.
     pub centre: Vec3,
+    /// How far the body reaches out from its centre line.
     pub radius: f32,
+    pub height: f32,
 }
 
 impl Placement {
     pub fn top(&self) -> Vec3 {
-        self.centre + vec3(0.0, self.radius, 0.0)
+        self.centre + vec3(0.0, self.height / 2.0, 0.0)
     }
 
     pub fn base(&self) -> Vec3 {
@@ -79,13 +85,17 @@ pub fn placements(game: &Game) -> Vec<Placement> {
     for (hex, stack) in game.stacks() {
         let sizes: Vec<Size> = stack.iter().map(|u| stats(u.kind).size).collect();
         for (slot, (u, (x, radius))) in stack.iter().zip(row(&sizes)).enumerate() {
-            let centre = world_of(hex) + vec3(x, radius, 0.0);
+            let height = match u.kind {
+                Kind::Drone => DRONE_HEIGHT,
+                _ => 2.0 * radius,
+            };
             out.push(Placement {
                 id: u.id,
                 hex,
                 slot,
-                centre,
+                centre: world_of(hex) + vec3(x, height / 2.0, 0.0),
                 radius,
+                height,
             });
         }
     }
@@ -395,12 +405,12 @@ impl View {
 
     pub fn pick(&self, px: Vec2, game: &Game) -> Option<Pick> {
         let ray = self.ray_at(px);
-        let sphere_hit = placements(game)
+        let unit_hit = placements(game)
             .into_iter()
-            .filter_map(|p| ray_sphere(&ray, p.centre, p.radius).map(|t| (t, p.id)))
+            .filter_map(|p| ray_body(&ray, &p).map(|t| (t, p.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
-        match (sphere_hit, ground_hit) {
+        match (unit_hit, ground_hit) {
             (Some((_, id)), _) => Some(Pick::Unit(id)),
             (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(Pick::Hex(h)),
             _ => None,
@@ -408,15 +418,19 @@ impl View {
     }
 }
 
-/// Nearest non-negative hit distance along the ray, if any.
-fn ray_sphere(ray: &Ray, c: Vec3, r: f32) -> Option<f32> {
-    let oc = ray.origin - c;
-    let b = oc.dot(ray.dir);
-    let disc = b * b - (oc.dot(oc) - r * r);
+/// Nearest non-negative hit distance along the ray on the upright ellipsoid that wraps a unit's
+/// body: `radius` across and `height` tall. A sphere unit's ellipsoid is its sphere.
+fn ray_body(ray: &Ray, p: &Placement) -> Option<f32> {
+    // Squashing y turns the ellipsoid into a sphere of `radius` without changing t.
+    let squash = vec3(1.0, 2.0 * p.radius / p.height, 1.0);
+    let o = (ray.origin - p.centre) * squash;
+    let d = ray.dir * squash;
+    let (a, b, c) = (d.dot(d), o.dot(d), o.dot(o) - p.radius * p.radius);
+    let disc = b * b - a * c;
     if disc < 0.0 {
         return None;
     }
-    let t = -b - disc.sqrt();
+    let t = (-b - disc.sqrt()) / a;
     (t >= 0.0).then_some(t)
 }
 
@@ -643,6 +657,20 @@ mod tests {
         );
         assert_eq!(game.board.terrain(ground), Some(Terrain::Open));
         assert_eq!(view.pick(aim, &game), Some(Pick::Unit(1)));
+    }
+
+    #[test]
+    fn a_drone_is_pickable_by_its_head() {
+        let game = game_with(vec![Unit::new(1, Kind::Drone, Hex::from_offset(2, 3))]);
+        let f = Framing::of(&game.board);
+        let cam = OrbitCamera {
+            pitch: PITCH_RANGE.0 + 0.1,
+            ..OrbitCamera::default()
+        };
+        let view = cam.view(&f, canvas(1280.0, 800.0));
+        let p = placements(&game)[0];
+        let head = view.project(p.top() - vec3(0.0, 0.03, 0.0)).unwrap();
+        assert_eq!(view.pick(head, &game), Some(Pick::Unit(1)));
     }
 
     #[test]

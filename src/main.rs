@@ -3,6 +3,7 @@ mod attack;
 mod baked;
 mod board;
 mod deployment;
+mod drones;
 mod floor;
 mod game;
 mod hex;
@@ -124,6 +125,7 @@ async fn main() {
     let spheres = SphereMesh::new(12, 20);
     let floor = floor::FloorModels::load().await;
     let walls = walls::WallModels::load().await;
+    let drones = drones::DroneModels::load().await;
     let lighting = lighting::Lighting::load().await;
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
     let mut frame = 0u32;
@@ -196,6 +198,7 @@ async fn main() {
             &spheres,
             &floor,
             &walls,
+            &drones,
             &lighting,
             &uses,
             aim.hover(),
