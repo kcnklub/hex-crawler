@@ -14,6 +14,7 @@ pub struct Character {
     pub size: Size,
     pub loadout: Loadout,
     pub color: Rgb,
+    /// Drawn before the unit id on its nameplate and initiative chip, such as "E" in "E1".
     pub label: &'static str,
 }
 
@@ -69,6 +70,7 @@ impl Roster {
         Roster { characters }
     }
 
+    /// Shuffles the roster and fills `count` seats, starting over when the roster runs out.
     pub fn deal(self, count: usize, rng: &mut impl Rng) -> Vec<&'static Character> {
         let mut all: Vec<&'static Character> = self.characters.iter().collect();
         rng.shuffle(&mut all);

@@ -22,8 +22,10 @@ pub enum Turn {
 pub enum Kind {
     Character(&'static Character),
     Drone,
+    /// The generic roster explorer.
     #[cfg(test)]
     Explorer,
+    /// An explorer with the test-only abilities in `ability::TEST_ABILITIES`.
     #[cfg(test)]
     TestExplorer,
 }
@@ -470,6 +472,7 @@ impl Game {
         }
     }
 
+    /// The explorer whose rules the side panel shows: the acting one, else the lowest id alive.
     pub fn shown_explorer(&self) -> Option<&Unit> {
         let explorer = |u: &&Unit| stats(u.kind).side() == Side::Explorers;
         self.active_unit()
