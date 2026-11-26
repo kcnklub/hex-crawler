@@ -1,0 +1,730 @@
+//! The one owner of the table on this machine. main.rs builds a `Session` from the menu choice
+//! and then only calls `tick`, `screen`, `submit` and `deal`.
+//!
+//! Playing alone is hosting with no listener, so solo play runs the host's code. A joiner never
+//! runs the game: it sends commands and shows the last table the host sent.
+
+use std::io;
+
+use serde::{Deserialize, Serialize};
+
+use crate::game::{Game, Phase};
+use crate::hud::Command;
+use crate::net::{Dial, Link, Listener, lan_address};
+use crate::rng::Rng;
+use crate::table::{Control, Deal, NameTaken, Player, Stamp, Table};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How long the host keeps a refused guest's link open so the refusal reaches them.
+const REFUSAL_LINGER: f32 = 2.0;
+
+/// What a window shows this frame.
+pub enum Screen<'a> {
+    /// Joiner only: dialing, or connected with no table yet. Holds the typed address.
+    Connecting(&'a str),
+    Lobby(Lobby<'a>),
+    Play(Play<'a>),
+}
+
+pub struct Lobby<'a> {
+    /// The host first, then the rest in join order.
+    pub players: &'a [Player],
+    pub me: &'a str,
+    /// `You` for the host, who may start. `Waiting(host)` for everyone else.
+    pub control: Control<'a>,
+    /// Host only: where friends join, such as "192.168.1.20:47474".
+    pub address: Option<&'a str>,
+}
+
+pub struct Play<'a> {
+    pub table: &'a Table,
+    pub deal: &'a Deal,
+    pub control: Control<'a>,
+}
+
+/// Why a joiner's table ended, in words for the menu's notice line.
+#[derive(Debug)]
+pub struct Ended(pub String);
+
+pub struct Session {
+    me: String,
+    role: Role,
+}
+
+enum Role {
+    Host(Host),
+    Join(Join),
+}
+
+struct Host {
+    table: Table,
+    rng: MacroRng,
+    /// `None` when playing alone.
+    listener: Option<Listener>,
+    address: Option<String>,
+    guests: Vec<Guest>,
+}
+
+struct Guest {
+    link: Link,
+    state: GuestState,
+}
+
+enum GuestState {
+    /// Connected, no Hello yet.
+    Greeting,
+    Seated {
+        name: String,
+        /// The last table line sent to them. A frame whose encoding equals it sends nothing.
+        sent: Option<String>,
+    },
+    /// Refused. Dropped once they hang up or `REFUSAL_LINGER` passes.
+    Leaving { age: f32 },
+}
+
+struct Join {
+    address: String,
+    hello: String,
+    connection: Connection,
+    /// The host's latest table. `None` until the first one arrives.
+    table: Option<Table>,
+}
+
+enum Connection {
+    Dialing(Dial),
+    Open(Link),
+}
+
+#[derive(Serialize, Deserialize)]
+enum ToHost {
+    Hello { version: String, name: String },
+    Command { stamp: Stamp, command: Command },
+}
+
+/// Generic so the host sends a borrowed table and the joiner reads an owned one.
+#[derive(Serialize, Deserialize)]
+enum ToJoiner<T> {
+    Table(T),
+    Refused(String),
+}
+
+struct MacroRng;
+
+impl Rng for MacroRng {
+    fn below(&mut self, n: u32) -> u32 {
+        macroquad::rand::gen_range(0, n)
+    }
+}
+
+fn encode(message: &impl Serialize) -> String {
+    serde_json::to_string(message).expect("wire messages always encode")
+}
+
+impl Session {
+    /// A table of one, dealt at once, with no socket.
+    pub fn local(me: String, seed: u64) -> Session {
+        let mut session = Session::hosting(me, seed, None, None);
+        session.deal();
+        session
+    }
+
+    /// Opens a lobby listening on every interface. Port 0 picks a free port.
+    pub fn host(me: String, seed: u64, port: u16) -> io::Result<Session> {
+        let listener = Listener::bind(port)?;
+        let port = listener.port();
+        let address = match lan_address() {
+            Some(ip) => format!("{ip}:{port}"),
+            None => format!("this computer's IP, port {port}"),
+        };
+        Ok(Session::hosting(me, seed, Some(listener), Some(address)))
+    }
+
+    fn hosting(
+        me: String,
+        seed: u64,
+        listener: Option<Listener>,
+        address: Option<String>,
+    ) -> Session {
+        macroquad::rand::srand(seed);
+        Session {
+            role: Role::Host(Host {
+                table: Table::new(me.clone()),
+                rng: MacroRng,
+                listener,
+                address,
+                guests: Vec::new(),
+            }),
+            me,
+        }
+    }
+
+    /// Starts dialing and returns at once. A bad address ends a later `tick`.
+    pub fn join(me: String, address: &str) -> Session {
+        Session::join_as(me, address, VERSION)
+    }
+
+    fn join_as(me: String, address: &str, version: &str) -> Session {
+        let hello = encode(&ToHost::Hello {
+            version: version.to_string(),
+            name: me.clone(),
+        });
+        Session {
+            role: Role::Join(Join {
+                address: address.trim().to_string(),
+                hello,
+                connection: Connection::Dialing(Dial::start(address)),
+                table: None,
+            }),
+            me,
+        }
+    }
+
+    /// Once per frame. The host reads its guests, applies their commands, runs the enemies'
+    /// delay, then sends the table to each guest whose copy is out of date. A joiner reads the
+    /// host's table. Only a joiner's table ends.
+    pub fn tick(&mut self, dt: f32) -> Result<(), Ended> {
+        match &mut self.role {
+            Role::Host(host) => {
+                host.tick(dt);
+                Ok(())
+            }
+            Role::Join(join) => join.tick(),
+        }
+    }
+
+    pub fn screen(&self) -> Screen<'_> {
+        let (table, address) = match &self.role {
+            Role::Host(host) => (&host.table, host.address.as_deref()),
+            Role::Join(join) => match &join.table {
+                Some(table) => (table, None),
+                None => return Screen::Connecting(&join.address),
+            },
+        };
+        let control = table.control_for(&self.me);
+        match table.deal() {
+            None => Screen::Lobby(Lobby {
+                players: table.players(),
+                me: &self.me,
+                control,
+                address,
+            }),
+            Some(deal) => Screen::Play(Play {
+                table,
+                deal,
+                control,
+            }),
+        }
+    }
+
+    /// What this window's player did. The host applies it if they may act now. A joiner sends
+    /// it and also selects the die on its own copy at once, so the targets show without waiting
+    /// for the host. The host's next table replaces that guess either way.
+    pub fn submit(&mut self, command: Command) {
+        match &mut self.role {
+            Role::Host(host) => {
+                if let Some(stamp) = host.table.stamp() {
+                    host.apply_from(&self.me, stamp, command);
+                }
+            }
+            Role::Join(join) => {
+                let (Connection::Open(link), Some(table)) = (&mut join.connection, &mut join.table)
+                else {
+                    return;
+                };
+                let Some(stamp) = table.stamp() else {
+                    return;
+                };
+                link.send_line(&encode(&ToHost::Command { stamp, command }));
+                if let (Command::SelectDie(i), Some(game)) = (command, table.game_mut()) {
+                    game.select_die(i);
+                }
+            }
+        }
+    }
+
+    /// The host starts a game from the lobby, or a new one after a game ends. Does nothing for
+    /// a joiner or mid-game.
+    pub fn deal(&mut self) {
+        let Role::Host(host) = &mut self.role else {
+            return;
+        };
+        let between_games = host
+            .table
+            .deal()
+            .is_none_or(|d| matches!(d.game.phase, Phase::Victory | Phase::Defeat));
+        if between_games {
+            host.table.deal_new_game(&mut host.rng);
+        }
+    }
+
+    /// The game itself when playing alone, for the screenshot hooks. `None` at a shared table.
+    pub fn solo_game_mut(&mut self) -> Option<&mut Game> {
+        match &mut self.role {
+            Role::Host(host) if host.listener.is_none() => host.table.game_mut(),
+            _ => None,
+        }
+    }
+}
+
+impl Host {
+    fn tick(&mut self, dt: f32) {
+        if let Some(listener) = &mut self.listener {
+            for link in listener.accept() {
+                self.guests.push(Guest {
+                    link,
+                    state: GuestState::Greeting,
+                });
+            }
+        }
+        let mut guests = std::mem::take(&mut self.guests);
+        for guest in &mut guests {
+            self.read(guest, dt);
+        }
+        guests.retain(|guest| {
+            let gone = guest.link.is_closed()
+                || matches!(guest.state, GuestState::Leaving { age } if age >= REFUSAL_LINGER);
+            if gone && let GuestState::Seated { name, .. } = &guest.state {
+                self.table.drop_player(name);
+            }
+            !gone
+        });
+        self.guests = guests;
+
+        if let Some(game) = self.table.game_mut() {
+            game.update(dt, &mut self.rng);
+        }
+        self.send_tables();
+    }
+
+    fn read(&mut self, guest: &mut Guest, dt: f32) {
+        if let GuestState::Leaving { age } = &mut guest.state {
+            *age += dt;
+            guest.link.poll();
+            return;
+        }
+        for line in guest.link.poll() {
+            match serde_json::from_str::<ToHost>(&line) {
+                Ok(ToHost::Hello { version, name })
+                    if matches!(guest.state, GuestState::Greeting) =>
+                {
+                    match self.greet(&version, &name) {
+                        Ok(()) => guest.state = GuestState::Seated { name, sent: None },
+                        Err(reason) => {
+                            let refused = ToJoiner::<&Table>::Refused(reason);
+                            guest.link.send_line(&encode(&refused));
+                            guest.state = GuestState::Leaving { age: 0.0 };
+                            return;
+                        }
+                    }
+                }
+                Ok(ToHost::Command { stamp, command })
+                    if matches!(guest.state, GuestState::Seated { .. }) =>
+                {
+                    if let GuestState::Seated { name, sent } = &mut guest.state {
+                        self.apply_from(name, stamp, command);
+                        // Always answered, so a joiner's guessed die selection never outlives
+                        // a refusal.
+                        *sent = None;
+                    }
+                }
+                _ => {
+                    if let GuestState::Seated { name, .. } = &guest.state {
+                        self.table.drop_player(name);
+                    }
+                    guest.state = GuestState::Leaving {
+                        age: REFUSAL_LINGER,
+                    };
+                    return;
+                }
+            }
+        }
+    }
+
+    fn greet(&mut self, version: &str, name: &str) -> Result<(), String> {
+        let host = self.table.host().to_string();
+        if version != VERSION {
+            return Err(format!(
+                "{host} has version {VERSION} of the game and you have {version}. \
+                 Everyone needs the same version."
+            ));
+        }
+        if name.trim().is_empty() {
+            return Err("Type a name before joining.".to_string());
+        }
+        self.table.seat(name).map_err(|NameTaken| {
+            format!(
+                "Someone called {name} is already at {host}'s table. Pick another name, \
+                 or wait a few seconds if that was you."
+            )
+        })
+    }
+
+    /// The host's own check, for every command from every window including its own.
+    fn apply_from(&mut self, sender: &str, stamp: Stamp, command: Command) {
+        if !self.table.accepts(sender, stamp) {
+            return;
+        }
+        if let Some(game) = self.table.game_mut() {
+            command.apply(game, &mut self.rng);
+        }
+    }
+
+    fn send_tables(&mut self) {
+        let seated = |g: &Guest| matches!(g.state, GuestState::Seated { .. });
+        if !self.guests.iter().any(seated) {
+            return;
+        }
+        let line = encode(&ToJoiner::Table(&self.table));
+        for guest in &mut self.guests {
+            if let GuestState::Seated { sent, .. } = &mut guest.state
+                && sent.as_deref() != Some(line.as_str())
+            {
+                guest.link.send_latest(&line);
+                *sent = Some(line.clone());
+            }
+        }
+    }
+}
+
+impl Join {
+    fn tick(&mut self) -> Result<(), Ended> {
+        let Join {
+            address,
+            hello,
+            connection,
+            table,
+        } = self;
+        if let Connection::Dialing(dial) = connection {
+            match dial.poll() {
+                None => return Ok(()),
+                Some(Err(error)) => {
+                    return Err(Ended(format!("Could not reach {address}: {error}")));
+                }
+                Some(Ok(mut link)) => {
+                    link.send_line(hello);
+                    *connection = Connection::Open(link);
+                }
+            }
+        }
+        let Connection::Open(link) = connection else {
+            return Ok(());
+        };
+        for line in link.poll() {
+            match serde_json::from_str::<ToJoiner<Table>>(&line) {
+                Ok(ToJoiner::Table(received)) => *table = Some(received),
+                Ok(ToJoiner::Refused(reason)) => return Err(Ended(reason)),
+                Err(_) => {
+                    let host = table.as_ref().map_or(address.as_str(), Table::host);
+                    return Err(Ended(format!(
+                        "{host} sent a game this version cannot read"
+                    )));
+                }
+            }
+        }
+        if link.is_closed() {
+            let host = table.as_ref().map_or(address.as_str(), Table::host);
+            return Err(Ended(format!("Lost connection to {host}")));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::game::{Die, UnitId};
+
+    fn address(session: &Session) -> String {
+        match &session.role {
+            Role::Host(host) => format!("127.0.0.1:{}", host.listener.as_ref().unwrap().port()),
+            Role::Join(_) => panic!("not the host"),
+        }
+    }
+
+    fn host_table(session: &mut Session) -> &mut Table {
+        match &mut session.role {
+            Role::Host(host) => &mut host.table,
+            Role::Join(_) => panic!("not the host"),
+        }
+    }
+
+    /// Ticks every session until `done` holds. Fails after 3 s, or when a joiner's table ends.
+    fn pump(sessions: &mut [&mut Session], done: impl Fn(&[&mut Session]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done(sessions) {
+            assert!(Instant::now() < deadline, "sessions settled in time");
+            for session in sessions.iter_mut() {
+                if let Err(Ended(why)) = session.tick(0.0) {
+                    panic!("a table ended: {why}");
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Ticks `joiner` and `others` until the joiner's table ends, and returns why.
+    fn ended(joiner: &mut Session, others: &mut [&mut Session]) -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "the joiner's table ended");
+            for session in others.iter_mut() {
+                session.tick(0.0).unwrap();
+            }
+            if let Err(Ended(why)) = joiner.tick(0.0) {
+                return why;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn names(session: &Session) -> Vec<String> {
+        let players = match session.screen() {
+            Screen::Connecting(_) => return Vec::new(),
+            Screen::Lobby(lobby) => lobby.players,
+            Screen::Play(play) => play.table.players(),
+        };
+        players
+            .iter()
+            .map(|p| match p.connected {
+                true => p.name.clone(),
+                false => format!("{} (away)", p.name),
+            })
+            .collect()
+    }
+
+    fn encoded(session: &Session) -> Option<String> {
+        match session.screen() {
+            Screen::Play(play) => Some(serde_json::to_string(play.table).unwrap()),
+            _ => None,
+        }
+    }
+
+    fn same_table(sessions: &[&mut Session]) -> bool {
+        let first = encoded(sessions[0]);
+        first.is_some() && sessions.iter().all(|s| encoded(s) == first)
+    }
+
+    fn control(session: &Session) -> String {
+        let control = match session.screen() {
+            Screen::Connecting(_) => return "connecting".to_string(),
+            Screen::Lobby(lobby) => lobby.control,
+            Screen::Play(play) => play.control,
+        };
+        format!("{control:?}")
+    }
+
+    fn deal_number(session: &Session) -> u32 {
+        match session.screen() {
+            Screen::Play(play) => play.deal.number,
+            _ => 0,
+        }
+    }
+
+    fn shown_phase(session: &Session) -> Phase {
+        match session.screen() {
+            Screen::Play(play) => play.deal.game.phase.clone(),
+            _ => panic!("in play"),
+        }
+    }
+
+    fn explorers(session: &mut Session) -> Vec<UnitId> {
+        let deal = host_table(session).deal().unwrap();
+        deal.seats.keys().copied().collect()
+    }
+
+    fn activate(session: &mut Session, unit: UnitId) {
+        host_table(session).game_mut().unwrap().phase = Phase::ExplorerActivation {
+            unit,
+            dice: vec![Die {
+                value: 1,
+                spent: false,
+            }],
+            selected_die: None,
+        };
+    }
+
+    fn die_selected(phase: &Phase) -> bool {
+        matches!(
+            phase,
+            Phase::ExplorerActivation {
+                selected_die: Some(0),
+                ..
+            }
+        )
+    }
+
+    fn hosted_by_kyle() -> Session {
+        Session::host("Kyle".to_string(), 1, 0).unwrap()
+    }
+
+    /// Kyle hosts, Alice joins, Kyle deals. Kyle plays explorers 0 and 2, Alice 1 and 3.
+    fn dealt_pair() -> (Session, Session, Vec<UnitId>) {
+        let mut host = hosted_by_kyle();
+        let mut alice = Session::join("Alice".to_string(), &address(&host));
+        pump(&mut [&mut host, &mut alice], |s| names(s[1]).len() == 2);
+        host.deal();
+        pump(&mut [&mut host, &mut alice], same_table);
+        let ids = explorers(&mut host);
+        (host, alice, ids)
+    }
+
+    #[test]
+    fn playing_alone_deals_at_once_and_every_explorer_is_yours() {
+        let mut solo = Session::local("Kyle".to_string(), 3);
+        solo.tick(0.0).unwrap();
+        for unit in explorers(&mut solo) {
+            activate(&mut solo, unit);
+            assert_eq!(control(&solo), "You");
+        }
+        assert!(solo.solo_game_mut().is_some());
+    }
+
+    #[test]
+    fn a_joiner_waits_in_the_lobby_then_sees_the_hosts_game() {
+        let mut host = hosted_by_kyle();
+        let mut alice = Session::join("Alice".to_string(), &address(&host));
+        assert!(matches!(alice.screen(), Screen::Connecting(_)));
+        pump(&mut [&mut host, &mut alice], |s| names(s[1]).len() == 2);
+        assert_eq!(names(&host), ["Kyle", "Alice"]);
+        assert_eq!(names(&alice), ["Kyle", "Alice"]);
+        assert_eq!(control(&host), "You");
+        assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
+        assert!(host.solo_game_mut().is_none());
+
+        alice.deal();
+        alice.tick(0.0).unwrap();
+        assert!(
+            matches!(alice.screen(), Screen::Lobby(_)),
+            "only the host deals"
+        );
+        host.deal();
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert_eq!(deal_number(&alice), 1);
+    }
+
+    #[test]
+    fn a_joiner_cannot_play_the_hosts_explorer() {
+        let (mut host, mut alice, ids) = dealt_pair();
+        activate(&mut host, ids[0]);
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
+        let kyles_turn = shown_phase(&host);
+        alice.submit(Command::SelectDie(0));
+        alice.submit(Command::EndActivation);
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert_eq!(shown_phase(&host), kyles_turn);
+        assert_eq!(
+            shown_phase(&alice),
+            kyles_turn,
+            "her guessed selection is undone"
+        );
+    }
+
+    #[test]
+    fn a_joiner_plays_their_own_explorer_and_sees_the_die_at_once() {
+        let (mut host, mut alice, ids) = dealt_pair();
+        activate(&mut host, ids[1]);
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert_eq!(control(&alice), "You");
+        assert_eq!(control(&host), r#"Waiting("Alice")"#);
+
+        host.submit(Command::SelectDie(0));
+        assert!(
+            !die_selected(&shown_phase(&host)),
+            "Kyle cannot play Alice's explorer"
+        );
+
+        alice.submit(Command::SelectDie(0));
+        assert!(
+            die_selected(&shown_phase(&alice)),
+            "before the host answers"
+        );
+        pump(&mut [&mut host, &mut alice], |s| {
+            die_selected(&shown_phase(s[0])) && same_table(s)
+        });
+    }
+
+    #[test]
+    fn a_command_sent_for_an_earlier_activation_is_dropped() {
+        let (mut host, mut alice, ids) = dealt_pair();
+        activate(&mut host, ids[1]);
+        pump(&mut [&mut host, &mut alice], same_table);
+        activate(&mut host, ids[3]);
+        alice.submit(Command::EndActivation);
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert!(
+            matches!(shown_phase(&host), Phase::ExplorerActivation { unit, .. } if unit == ids[3]),
+            "Alice's End for her first explorer does not end her second"
+        );
+    }
+
+    #[test]
+    fn a_dropped_joiners_explorer_falls_to_the_host_until_they_rejoin() {
+        let (mut host, alice, ids) = dealt_pair();
+        activate(&mut host, ids[1]);
+        drop(alice);
+        pump(&mut [&mut host], |s| {
+            names(s[0]) == ["Kyle", "Alice (away)"]
+        });
+        assert_eq!(control(&host), "You");
+
+        let mut alice = Session::join("Alice".to_string(), &address(&host));
+        pump(&mut [&mut host, &mut alice], |s| {
+            names(s[0]) == ["Kyle", "Alice"] && same_table(s)
+        });
+        assert_eq!(control(&alice), "You");
+        assert_eq!(control(&host), r#"Waiting("Alice")"#);
+    }
+
+    #[test]
+    fn the_host_leaving_ends_the_joiners_table() {
+        let (host, mut alice, _) = dealt_pair();
+        drop(host);
+        assert_eq!(ended(&mut alice, &mut []), "Lost connection to Kyle");
+    }
+
+    #[test]
+    fn dealing_again_after_a_game_counts_up() {
+        let (mut host, mut alice, _) = dealt_pair();
+        host.deal();
+        assert_eq!(deal_number(&host), 1, "no new deal mid-game");
+        host_table(&mut host).game_mut().unwrap().phase = Phase::Victory;
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
+        host.deal();
+        pump(&mut [&mut host, &mut alice], |s| deal_number(s[1]) == 2);
+    }
+
+    #[test]
+    fn a_name_already_at_the_table_is_refused() {
+        let mut host = hosted_by_kyle();
+        let mut alice = Session::join("Alice".to_string(), &address(&host));
+        pump(&mut [&mut host, &mut alice], |s| names(s[1]).len() == 2);
+        for name in ["Alice", "Kyle"] {
+            let mut again = Session::join(name.to_string(), &address(&host));
+            let why = ended(&mut again, &mut [&mut host, &mut alice]);
+            assert!(why.contains(&format!("Someone called {name}")), "{why}");
+        }
+        assert_eq!(names(&host), ["Kyle", "Alice"]);
+    }
+
+    #[test]
+    fn a_different_version_is_refused_naming_both() {
+        let mut host = hosted_by_kyle();
+        let mut old = Session::join_as("Alice".to_string(), &address(&host), "0.0.1");
+        let why = ended(&mut old, &mut [&mut host]);
+        assert!(why.contains(VERSION) && why.contains("0.0.1"), "{why}");
+        assert_eq!(names(&host), ["Kyle"]);
+    }
+
+    #[test]
+    fn an_address_nobody_listens_on_ends_with_the_reason() {
+        let port = Listener::bind(0).unwrap().port();
+        let mut alice = Session::join("Alice".to_string(), &format!("127.0.0.1:{port}"));
+        let why = ended(&mut alice, &mut []);
+        assert!(why.starts_with("Could not reach 127.0.0.1:"), "{why}");
+    }
+}

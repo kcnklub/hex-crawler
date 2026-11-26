@@ -12,12 +12,12 @@ mod hex;
 mod hud;
 mod lighting;
 mod map;
-#[allow(dead_code)]
+mod menu;
 mod net;
 mod render;
 mod rng;
 mod roster;
-#[allow(dead_code)]
+mod session;
 mod table;
 mod view;
 mod walls;
@@ -25,18 +25,18 @@ mod walls;
 use game::{Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
-use render::{Art, SKY, Scenery, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
-use rng::Rng;
+use menu::{
+    Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, Start, default_name, parse_args,
+};
+use net::DEFAULT_PORT;
+use render::{
+    Art, SKY, Scenery, draw_connecting, draw_cursor_label, draw_hud, draw_lobby, draw_menu,
+    draw_nameplates, draw_world,
+};
 use roster::MAX_ACTION_DICE;
+use session::{Ended, Screen, Session};
+use table::Control;
 use view::{CameraInput, Framing, Look, OrbitCamera};
-
-struct MacroRng;
-
-impl Rng for MacroRng {
-    fn below(&mut self, n: u32) -> u32 {
-        macroquad::rand::gen_range(0, n)
-    }
-}
 
 fn window_conf() -> Conf {
     Conf {
@@ -137,6 +137,66 @@ fn main() {
 }
 
 async fn play() {
+    let scenery = Scenery::load();
+    let art = Art::load();
+    if let Ok(l) = std::env::var("HEX_CRAWLER_LOOK") {
+        Look::set(Look::parse(&l).expect("HEX_CRAWLER_LOOK=orbs|standees|tokens"));
+    }
+    let probe = std::env::var("HEX_CRAWLER_PROBE")
+        .ok()
+        .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = parse_args(&args).unwrap_or_else(|usage| {
+        eprintln!("{usage}");
+        std::process::exit(2);
+    });
+    let login = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok();
+    let mut menu = Menu::new(&args.name.unwrap_or_else(|| default_name(login)));
+    let me = menu.name().to_string();
+    // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
+    let solo_hooks = [
+        "HEX_CRAWLER_PICKCHECK",
+        "HEX_CRAWLER_PROBE",
+        "HEX_CRAWLER_STACK",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some());
+    let mut start = match args.start {
+        Some(Start::Host) => Some(Choice::Host(me)),
+        Some(Start::Join(address)) => Some(Choice::Join(me, address)),
+        None => solo_hooks.then_some(Choice::Alone(me)),
+    };
+    loop {
+        let choice = match start.take() {
+            Some(choice) => choice,
+            None => run_menu(&mut menu).await,
+        };
+        let mut session = match choice {
+            Choice::Alone(me) => Session::local(me, seed()),
+            Choice::Host(me) => match Session::host(me, seed(), DEFAULT_PORT) {
+                Ok(session) => session,
+                Err(error) => {
+                    menu.set_notice(format!("Could not host on port {DEFAULT_PORT}: {error}"));
+                    continue;
+                }
+            },
+            Choice::Join(me, address) => Session::join(me, &address),
+        };
+        if std::env::var("HEX_CRAWLER_STACK").is_ok()
+            && let Some(game) = session.solo_game_mut()
+        {
+            stack_first_two(game);
+        }
+        if let Some(why) = run_table(session, &scenery, &art, probe).await {
+            menu.set_notice(why);
+        }
+    }
+}
+
+/// `HEX_CRAWLER_SEED`, else the clock. Only a host rolls dice, so only a host uses it.
+fn seed() -> u64 {
     let clock = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -148,114 +208,196 @@ async fn play() {
         .map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>"))
         .unwrap_or_else(clock);
     eprintln!("seed {seed}");
-    macroquad::rand::srand(seed);
-    let mut rng = MacroRng;
-    let mut game = Game::new(&mut rng);
-    let scenery = Scenery::load();
-    let art = Art::load();
-    if let Ok(l) = std::env::var("HEX_CRAWLER_LOOK") {
-        Look::set(Look::parse(&l).expect("HEX_CRAWLER_LOOK=orbs|standees|tokens"));
-    }
-    let probe = std::env::var("HEX_CRAWLER_PROBE")
-        .ok()
-        .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
-    // Prototype screenshot hooks: put the second explorer on the first one's hex, and aim a
-    // probe camera at the explorers.
-    if std::env::var("HEX_CRAWLER_STACK").is_ok() {
-        let explorers: Vec<usize> = (0..game.units.len())
-            .filter(|&i| view::is_explorer(&game, game.units[i].id))
-            .collect();
-        game.units[explorers[1]].pos = game.units[explorers[0]].pos;
-    }
-    let mut probe = probe;
-    if let (Some(cam), Ok(_)) = (probe.as_mut(), std::env::var("HEX_CRAWLER_FOCUS")) {
-        let at = view::placements(&game)
+    seed
+}
+
+/// Screenshot hook: put the second explorer on the first one's hex.
+fn stack_first_two(game: &mut Game) {
+    let explorers: Vec<usize> = (0..game.units.len())
+        .filter(|&i| view::is_explorer(game, game.units[i].id))
+        .collect();
+    game.units[explorers[1]].pos = game.units[explorers[0]].pos;
+}
+
+/// The camera a new deal starts with: the probe pose, aimed at the explorers when
+/// `HEX_CRAWLER_FOCUS` is set. `None` frames the board on the first frame, when the live size
+/// is known.
+fn probe_camera(probe: Option<OrbitCamera>, game: &Game) -> Option<OrbitCamera> {
+    let mut cam = probe?;
+    if std::env::var("HEX_CRAWLER_FOCUS").is_ok() {
+        let at = view::placements(game)
             .iter()
-            .filter(|p| view::is_explorer(&game, p.id))
+            .filter(|p| view::is_explorer(game, p.id))
             .map(|p| p.base())
             .fold((Vec3::ZERO, 0.0), |(sum, n), b| (sum + b, n + 1.0));
         cam.focus(&Framing::of(&game.board), at.0 / at.1);
     }
-    let mut camera = probe; // otherwise framed on the first frame, when the live size is known
+    Some(cam)
+}
+
+/// Smoke test for release builds: print what each explorer picks as under every look, then
+/// quit.
+fn pick_check(game: &Game, view: &view::View) -> ! {
+    for look in [Look::Orbs, Look::Standees, Look::Tokens] {
+        Look::set(look);
+        for p in view::placements(game) {
+            if !view::is_explorer(game, p.id) {
+                continue;
+            }
+            let at = match look {
+                Look::Orbs => p.centre,
+                Look::Standees => p.base() + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0),
+                Look::Tokens => vec3(p.centre.x, view::TOKEN_Y, p.centre.z),
+            };
+            let hit = view.project(at).and_then(|px| view.pick(px, game));
+            eprintln!("pickcheck {} unit {} -> {:?}", look.name(), p.id, hit);
+        }
+    }
+    std::process::exit(0);
+}
+
+/// The menu until the player picks Play alone, Host or Join. Device reads only; `Menu` decides.
+async fn run_menu(menu: &mut Menu) -> Choice {
+    loop {
+        let layout = MenuLayout::new(vec2(screen_width(), screen_height()));
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        while let Some(c) = get_char_pressed() {
+            if !ctrl {
+                menu.type_char(c);
+            }
+        }
+        if ctrl
+            && is_key_pressed(KeyCode::V)
+            && let Some(text) = macroquad::miniquad::window::clipboard_get()
+        {
+            menu.paste(&text);
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            menu.backspace();
+        }
+        if is_key_pressed(KeyCode::Tab) {
+            let other = match menu.focus() {
+                Field::Name => Field::Address,
+                Field::Address => Field::Name,
+            };
+            menu.click(MenuHit::Field(other));
+        }
+        let cursor: Vec2 = mouse_position().into();
+        let hover = layout.hit(cursor);
+        let choice = if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+            menu.enter()
+        } else if is_mouse_button_pressed(MouseButton::Left) {
+            hover.and_then(|hit| menu.click(hit))
+        } else {
+            None
+        };
+        clear_background(SKY);
+        draw_menu(menu, &layout, hover);
+        next_frame().await;
+        if let Some(choice) = choice {
+            return choice;
+        }
+    }
+}
+
+/// One table, from its first frame until Esc (`None`) or the host's table ending for this
+/// joiner (`Some(why)`). Dropping the session closes its connections.
+async fn run_table(
+    mut session: Session,
+    scenery: &Scenery,
+    art: &Art,
+    probe: Option<OrbitCamera>,
+) -> Option<String> {
+    let pickcheck = std::env::var("HEX_CRAWLER_PICKCHECK").is_ok();
+    let mut camera = None;
+    let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
+        if let Err(Ended(why)) = session.tick(get_frame_time()) {
+            return Some(why);
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            return None;
+        }
         let hud = HudLayout::new(vec2(screen_width(), screen_height()));
-        let framing = Framing::of(&game.board);
-        let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
-        let cam = camera.get_or_insert_with(framed);
         let cursor: Vec2 = mouse_position().into();
-        if probe.is_none() {
-            if is_key_pressed(KeyCode::Home) {
-                *cam = framed();
+        let mut deal = false;
+        let mut command = None;
+        clear_background(SKY);
+        match session.screen() {
+            Screen::Connecting(address) => draw_connecting(address, &hud),
+            Screen::Lobby(lobby) => {
+                let layout = LobbyLayout::new(hud.screen);
+                let on_start = layout.start.contains(cursor);
+                let start = is_mouse_button_pressed(MouseButton::Left) && on_start;
+                let start = start || is_key_pressed(KeyCode::Enter);
+                deal = lobby.control == Control::You && start;
+                draw_lobby(&lobby, &layout, on_start);
             }
-            cam.apply(
-                &read_camera_input(cursor, last_cursor),
-                get_frame_time(),
-                &framing,
-                hud.canvas(),
-            );
-        }
-        last_cursor = cursor;
-        if is_key_pressed(KeyCode::P) {
-            Look::set(Look::current().next());
-        }
-        let view = cam.view(&framing, hud.canvas());
-        let focus = cam.target(&framing);
-        if std::env::var("HEX_CRAWLER_PICKCHECK").is_ok() {
-            let start = view::Look::current();
-            for look in [Look::Orbs, Look::Standees, Look::Tokens] {
-                Look::set(look);
-                for p in view::placements(&game) {
-                    if !view::is_explorer(&game, p.id) {
-                        continue;
+            Screen::Play(play) => {
+                let game = &play.deal.game;
+                if framed_deal != Some(play.deal.number) {
+                    framed_deal = Some(play.deal.number);
+                    camera = probe_camera(probe, game);
+                }
+                let framing = Framing::of(&game.board);
+                let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
+                let cam = camera.get_or_insert_with(framed);
+                if probe.is_none() {
+                    if is_key_pressed(KeyCode::Home) {
+                        *cam = framed();
                     }
-                    let at = match look {
-                        Look::Orbs => p.centre,
-                        Look::Standees => {
-                            p.base() + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0)
-                        }
-                        Look::Tokens => vec3(p.centre.x, view::TOKEN_Y, p.centre.z),
-                    };
-                    let hit = view.project(at).and_then(|px| view.pick(px, &game));
-                    eprintln!("pickcheck {} unit {} -> {:?}", look.name(), p.id, hit);
+                    cam.apply(
+                        &read_camera_input(cursor, last_cursor),
+                        get_frame_time(),
+                        &framing,
+                        hud.canvas(),
+                    );
+                }
+                if is_key_pressed(KeyCode::P) {
+                    Look::set(Look::current().next());
+                }
+                let view = cam.view(&framing, hud.canvas());
+                let focus = cam.target(&framing);
+                if pickcheck {
+                    pick_check(game, &view);
+                }
+
+                // The ownership gate: off your turn the cursor aims at nothing and no key
+                // acts. The host checks the same rule again.
+                let yours = play.control == Control::You;
+                let uses = game.uses();
+                let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
+                let aim = match yours {
+                    true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
+                    false => Aim::Nothing,
+                };
+                if matches!(game.phase, Phase::Victory | Phase::Defeat) {
+                    deal = yours && is_key_pressed(KeyCode::R);
+                } else if yours {
+                    command = read_keyboard_command(game).or_else(|| {
+                        is_mouse_button_pressed(MouseButton::Left)
+                            .then(|| aim.click())
+                            .flatten()
+                    });
+                }
+
+                set_camera(&view);
+                draw_world(game, scenery, focus, &uses, aim.hover(), art, view.eye);
+                set_default_camera();
+                draw_nameplates(&play, &view, &hud);
+                draw_hud(&play, &hud, aim, art);
+                if let Some(label) = aim.label(&uses, game) {
+                    draw_cursor_label(&label, cursor, &hud);
                 }
             }
-            Look::set(start);
-            std::process::exit(0);
         }
-
-        // One resolution per frame: hover feedback and the click both read it.
-        let uses = game.uses();
-        let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
-        let aim = Aim::resolve(cursor, &hud, &view, &game, &uses, held);
-        let label = aim.label(&uses, &game);
-        if matches!(game.phase, Phase::Victory | Phase::Defeat) {
-            if is_key_pressed(KeyCode::R) {
-                game = Game::new(&mut rng);
-                camera = probe;
-            }
-        } else {
-            let command = read_keyboard_command(&game).or_else(|| {
-                is_mouse_button_pressed(MouseButton::Left)
-                    .then(|| aim.click())
-                    .flatten()
-            });
-            if let Some(c) = command {
-                c.apply(&mut game, &mut rng);
-            }
+        last_cursor = cursor;
+        if let Some(command) = command {
+            session.submit(command);
         }
-        game.update(get_frame_time(), &mut rng);
-
-        let uses = game.uses();
-
-        clear_background(SKY);
-        set_camera(&view);
-        draw_world(&game, &scenery, focus, &uses, aim.hover(), &art, view.eye);
-        set_default_camera();
-        draw_nameplates(&game, &view, &hud);
-        draw_hud(&game, &hud, aim, &art);
-        if let Some(label) = &label {
-            draw_cursor_label(label, cursor, &hud);
+        if deal {
+            session.deal();
         }
         next_frame().await;
     }
