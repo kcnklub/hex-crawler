@@ -9,6 +9,8 @@ mod hex;
 mod hud;
 mod lighting;
 mod map;
+#[allow(dead_code)]
+mod net;
 mod render;
 mod rng;
 mod roster;
