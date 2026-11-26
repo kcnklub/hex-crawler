@@ -415,7 +415,9 @@ impl Join {
                 Ok(ToJoiner::Refused(reason)) => return Err(Ended(reason)),
                 Err(_) => {
                     let host = table.as_ref().map_or(address.as_str(), Table::host);
-                    return Err(Ended(format!("{host} sent a game this version cannot read")));
+                    return Err(Ended(format!(
+                        "{host} sent a game this version cannot read"
+                    )));
                 }
             }
         }

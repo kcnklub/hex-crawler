@@ -924,7 +924,13 @@ fn draw_button(rect: Rect, label: &str, lit: bool, s: f32) {
     let size = (26.0 * s) as u16;
     let d = measure_text(label, None, size, 1.0);
     let x = rect.x + (rect.w - d.width) / 2.0;
-    draw_text(label, x, rect.y + rect.h / 2.0 + 9.0 * s, size as f32, WHITE);
+    draw_text(
+        label,
+        x,
+        rect.y + rect.h / 2.0 + 9.0 * s,
+        size as f32,
+        WHITE,
+    );
 }
 
 fn draw_text_box(rect: Rect, text: &str, focused: bool, s: f32) {
@@ -933,7 +939,8 @@ fn draw_text_box(rect: Rect, text: &str, focused: bool, s: f32) {
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, edge);
     let caret = if focused { "_" } else { "" };
     let y = rect.y + rect.h / 2.0 + 9.0 * s;
-    draw_text(&format!("{text}{caret}"), rect.x + 10.0 * s, y, 26.0 * s, WHITE);
+    let shown = format!("{text}{caret}");
+    draw_text(shown, rect.x + 10.0 * s, y, 26.0 * s, WHITE);
 }
 
 pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>) {
@@ -941,7 +948,13 @@ pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>) {
     let label = |text: &str, at: Vec2, color: Color| {
         draw_text(text, at.x, at.y, 22.0 * s, color);
     };
-    draw_text("HEX CRAWLER", layout.title.x, layout.title.y, 56.0 * s, WHITE);
+    draw_text(
+        "HEX CRAWLER",
+        layout.title.x,
+        layout.title.y,
+        56.0 * s,
+        WHITE,
+    );
     label("Your name", layout.name_label, LIGHTGRAY);
     let focus = menu.focus();
     draw_text_box(layout.name_box, menu.name(), focus == Field::Name, s);

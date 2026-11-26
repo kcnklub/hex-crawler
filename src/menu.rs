@@ -344,7 +344,10 @@ mod tests {
             Some(Choice::Join("Alice".into(), "10.0.0.5".into()))
         );
         assert_eq!(menu.notice(), None);
-        assert_eq!(menu.click(MenuHit::Host), Some(Choice::Host("Alice".into())));
+        assert_eq!(
+            menu.click(MenuHit::Host),
+            Some(Choice::Host("Alice".into()))
+        );
         assert_eq!(
             menu.click(MenuHit::Alone),
             Some(Choice::Alone("Alice".into()))
