@@ -1,10 +1,13 @@
 mod ability;
 mod attack;
+mod baked;
 mod board;
 mod deployment;
+mod floor;
 mod game;
 mod hex;
 mod hud;
+mod lighting;
 mod map;
 mod render;
 mod rng;
@@ -14,7 +17,7 @@ mod view;
 use game::{Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
-use render::{Art, SKY, SphereMesh, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
+use render::{Art, SKY, Scenery, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
 use rng::Rng;
 use roster::MAX_ACTION_DICE;
 use view::{CameraInput, Framing, Look, OrbitCamera};
@@ -32,6 +35,7 @@ fn window_conf() -> Conf {
         window_title: "Hex Crawler".into(),
         window_width: 1280,
         window_height: 800,
+        sample_count: 4,
         ..Default::default()
     }
 }
@@ -115,7 +119,7 @@ async fn main() {
     macroquad::rand::srand(seed);
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
-    let spheres = SphereMesh::new(12, 20);
+    let scenery = Scenery::load().await;
     let art = Art::load().await;
     if let Ok(l) = std::env::var("HEX_CRAWLER_LOOK") {
         Look::set(Look::parse(&l).expect("HEX_CRAWLER_LOOK=orbs|standees|tokens"));
@@ -164,6 +168,7 @@ async fn main() {
             Look::set(Look::current().next());
         }
         let view = cam.view(&framing, hud.canvas());
+        let focus = cam.target(&framing);
         if std::env::var("HEX_CRAWLER_PICKCHECK").is_ok() {
             let start = view::Look::current();
             for look in [Look::Orbs, Look::Standees, Look::Tokens] {
@@ -213,7 +218,7 @@ async fn main() {
 
         clear_background(SKY);
         set_camera(&view);
-        draw_world(&game, &spheres, &uses, aim.hover(), &art, view.eye);
+        draw_world(&game, &scenery, focus, &uses, aim.hover(), &art, view.eye);
         set_default_camera();
         draw_nameplates(&game, &view, &hud);
         draw_hud(&game, &hud, aim, &art);

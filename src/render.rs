@@ -9,8 +9,10 @@ use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
 use crate::board::Terrain;
+use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
+use crate::lighting::Lighting;
 use crate::roster::Rgb;
 use crate::view::{
     HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, is_explorer, placements, screen_right,
@@ -51,17 +53,8 @@ impl Art {
     }
 }
 
-const TILE_DEPTH: f32 = 0.25;
-const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
-const HINT_Y: f32 = INLAY_LIFT + 0.012; // every flat overlay sits at or above this
+const HINT_Y: f32 = FLOOR_TOP + 0.012; // every flat overlay sits at or above this
 
-const PIECE_INLAYS: [Color; 4] = [
-    Color::new(0.20, 0.21, 0.25, 1.0),
-    Color::new(0.25, 0.23, 0.27, 1.0),
-    Color::new(0.18, 0.24, 0.25, 1.0),
-    Color::new(0.25, 0.24, 0.21, 1.0),
-];
-const FLOOR_EDGE: Color = Color::new(0.30, 0.32, 0.37, 1.0);
 const BLOCK: Color = Color::new(0.42, 0.37, 0.31, 1.0);
 const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
 const BLOCK_HEIGHT: f32 = 0.30;
@@ -97,24 +90,26 @@ fn hint_color(effect: Effect) -> Color {
     }
 }
 
-/// A unit sphere with world-fixed Lambert light baked into vertex colours (macroquad has no
-/// lighting, so a flat `draw_sphere` would read as a disc). Built once, drawn per unit.
-pub struct SphereMesh {
-    /// Unit-sphere position and light intensity per vertex.
-    verts: Vec<(Vec3, f32)>,
+/// A sphere of radius 1 with a normal per vertex for the lit material. Built once and drawn
+/// for every unit shown as an orb.
+struct SphereMesh {
+    /// Points on the sphere. Each is also its vertex's normal.
+    verts: Vec<Vec3>,
     indices: Vec<u16>,
 }
 
 impl SphereMesh {
-    pub fn new(rings: u16, slices: u16) -> SphereMesh {
-        let light = vec3(-0.4, 0.8, 0.45).normalize();
+    fn new(rings: u16, slices: u16) -> SphereMesh {
         let mut verts = Vec::new();
         for i in 0..=rings {
             let lat = PI * i as f32 / rings as f32 - PI / 2.0;
             for j in 0..slices {
                 let lon = TAU * j as f32 / slices as f32;
-                let n = vec3(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
-                verts.push((n, 0.40 + 0.60 * n.dot(light).max(0.0)));
+                verts.push(vec3(
+                    lat.cos() * lon.cos(),
+                    lat.sin(),
+                    lat.cos() * lon.sin(),
+                ));
             }
         }
         let mut indices = Vec::new();
@@ -133,10 +128,7 @@ impl SphereMesh {
         let vertices = self
             .verts
             .iter()
-            .map(|&(n, l)| {
-                let c = Color::new(tint.r * l, tint.g * l, tint.b * l, 1.0);
-                Vertex::new2(centre + n * radius, Vec2::ZERO, c)
-            })
+            .map(|&n| lit_vertex(centre + n * radius, n, tint))
             .collect();
         draw_mesh(&Mesh {
             vertices,
@@ -172,24 +164,37 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
     });
 }
 
-/// Darker sides under a lighter cap, since macroquad has no lighting.
+/// A lit-material vertex that never glows. `normal` points out of the surface.
+fn lit_vertex(at: Vec3, normal: Vec3, color: Color) -> Vertex {
+    Vertex {
+        position: at,
+        uv: Vec2::ZERO,
+        color: color.into(),
+        normal: normal.extend(0.0),
+    }
+}
+
+/// A low box along a cover edge, each face with its own flat normal for the lit material.
 fn draw_wall(from: Vec3, to: Vec3) {
     let along = (to - from).normalize();
     let across = vec3(-along.z, 0.0, along.x) * (WALL_THICK / 2.0);
     let corner_overlap = along * WALL_THICK / 2.0;
     let (start, end) = (from - corner_overlap, to + corner_overlap);
     let footprint = [start - across, start + across, end + across, end - across];
+    let middle = (start + end) / 2.0;
     let up = vec3(0.0, WALL_HEIGHT, 0.0);
-    let vertex = |at: Vec3, color: Color| Vertex::new2(at, Vec2::ZERO, color);
-    let mut vertices: Vec<Vertex> = footprint.iter().map(|&c| vertex(c, WALL)).collect();
-    vertices.extend(footprint.iter().map(|&c| vertex(c + up, WALL)));
-    vertices.extend(footprint.iter().map(|&c| vertex(c + up, WALL_TOP)));
+    let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u16> = Vec::new();
     for i in 0..4 {
-        let j = (i + 1) % 4;
-        indices.extend([i, j, 4 + j, i, 4 + j, 4 + i]);
+        let (a, b) = (footprint[i], footprint[(i + 1) % 4]);
+        let n = ((a + b) / 2.0 - middle).normalize();
+        let k = vertices.len() as u16;
+        vertices.extend([a, b, b + up, a + up].map(|p| lit_vertex(p, n, WALL)));
+        indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     }
-    indices.extend([8, 9, 10, 8, 10, 11]);
+    let k = vertices.len() as u16;
+    vertices.extend(footprint.map(|p| lit_vertex(p + up, Vec3::Y, WALL_TOP)));
+    indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     draw_mesh(&Mesh {
         vertices,
         indices,
@@ -212,11 +217,31 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     );
 }
 
-/// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, spheres), translucent last
-/// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
+/// The meshes and lit materials the 3D pass draws with, loaded once.
+pub struct Scenery {
+    spheres: SphereMesh,
+    floor: FloorModels,
+    lighting: Lighting,
+}
+
+impl Scenery {
+    pub async fn load() -> Scenery {
+        Scenery {
+            spheres: SphereMesh::new(12, 20),
+            floor: FloorModels::load().await,
+            lighting: Lighting::load().await,
+        }
+    }
+}
+
+/// Pass 1, under `set_camera(view)`. Draws solid things first (floor, cover, spheres, blocked
+/// hexes) and see-through things last (hints, shadows, rings), because everything writes the
+/// depth buffer and a see-through mark drawn early would hide what is behind it. Floor, cover
+/// and spheres use the lit material, the rest do not.
 pub fn draw_world(
     game: &Game,
-    spheres: &SphereMesh,
+    scenery: &Scenery,
+    focus: Vec3,
     uses: &[AbilityUse],
     hover: Option<Pick>,
     art: &Art,
@@ -228,30 +253,30 @@ pub fn draw_world(
         sides: 6,
         ..Default::default()
     };
+    let Scenery {
+        spheres,
+        floor,
+        lighting,
+    } = scenery;
+    lighting.begin(game, focus);
+    floor.draw(game, lighting);
+    for e in game.board.cover_edges() {
+        let (from, to) = wall_span(e);
+        draw_wall(from, to);
+    }
+    let placed = placements(game);
+    for p in placed.iter().filter(|p| as_orb(p)) {
+        spheres.draw(
+            p.centre,
+            p.radius,
+            kind_color(game.unit(p.id).unwrap().kind),
+        );
+    }
+    lighting.end();
     for (h, cell) in game.board.cells() {
-        let c = world_of(h);
-        let inlay = PIECE_INLAYS[cell.piece as usize % PIECE_INLAYS.len()];
-        draw_cylinder_ex(
-            c - vec3(0.0, TILE_DEPTH, 0.0),
-            0.97 * HEX_R,
-            0.97 * HEX_R,
-            TILE_DEPTH,
-            None,
-            FLOOR_EDGE,
-            hex.clone(),
-        );
-        draw_cylinder_ex(
-            c,
-            0.90 * HEX_R,
-            0.90 * HEX_R,
-            INLAY_LIFT,
-            None,
-            inlay,
-            hex.clone(),
-        );
         if cell.terrain == Terrain::Blocked {
-            // macroquad has no lighting: a lighter cap over darker sides reads as a solid block.
-            let base = c + vec3(0.0, INLAY_LIFT, 0.0);
+            // Unlit: a lighter cap over darker sides reads as a solid block.
+            let base = world_of(h);
             draw_cylinder_ex(
                 base,
                 0.62 * HEX_R,
@@ -272,18 +297,6 @@ pub fn draw_world(
             );
         }
     }
-    for e in game.board.cover_edges() {
-        let (from, to) = wall_span(e);
-        draw_wall(from, to);
-    }
-    let placed = placements(game);
-    for p in placed.iter().filter(|p| as_orb(p)) {
-        spheres.draw(
-            p.centre,
-            p.radius,
-            kind_color(game.unit(p.id).unwrap().kind),
-        );
-    }
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
     let abilities = game.active_loadout().map_or(&[][..], |l| l.abilities());
@@ -296,7 +309,7 @@ pub fn draw_world(
     for &(target, color) in &marks {
         if let Target::Hex(h) = target {
             draw_cylinder_ex(
-                world_of(h) + vec3(0.0, INLAY_LIFT, 0.0),
+                world_of(h) + vec3(0.0, FLOOR_TOP, 0.0),
                 0.78 * HEX_R,
                 0.78 * HEX_R,
                 0.01,
