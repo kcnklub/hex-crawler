@@ -409,8 +409,13 @@ impl OrbitCamera {
         at(lo)
     }
 
+    /// The point on the board the camera looks at.
+    pub fn target(&self, f: &Framing) -> Vec3 {
+        f.centre + vec3(self.pan.x, 0.0, self.pan.y)
+    }
+
     pub fn view(&self, f: &Framing, c: Canvas) -> View {
-        let target = f.centre + vec3(self.pan.x, 0.0, self.pan.y);
+        let target = self.target(f);
         let dist = Self::fit_distance(f, &c) / self.zoom;
         let dir = vec3(
             self.pitch.cos() * self.yaw.sin(),
