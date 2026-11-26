@@ -8,7 +8,6 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
-use crate::board::Terrain;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
@@ -18,6 +17,7 @@ use crate::view::{
     HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, is_explorer, placements, screen_right,
     standee_height, wall_span, world_of,
 };
+use crate::walls::WallModels;
 
 const LABELS: [&str; 7] = ["JD", "TP", "EL", "PV", "UR", "DG", "AS"];
 
@@ -55,9 +55,6 @@ impl Art {
 
 const HINT_Y: f32 = FLOOR_TOP + 0.012; // every flat overlay sits at or above this
 
-const BLOCK: Color = Color::new(0.42, 0.37, 0.31, 1.0);
-const BLOCK_TOP: Color = Color::new(0.62, 0.56, 0.46, 1.0);
-const BLOCK_HEIGHT: f32 = 0.30;
 const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
 const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
 const WALL_HEIGHT: f32 = 0.16;
@@ -221,6 +218,7 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 pub struct Scenery {
     spheres: SphereMesh,
     floor: FloorModels,
+    walls: WallModels,
     lighting: Lighting,
 }
 
@@ -229,15 +227,16 @@ impl Scenery {
         Scenery {
             spheres: SphereMesh::new(12, 20),
             floor: FloorModels::load().await,
+            walls: WallModels::load().await,
             lighting: Lighting::load().await,
         }
     }
 }
 
-/// Pass 1, under `set_camera(view)`. Draws solid things first (floor, cover, spheres, blocked
-/// hexes) and see-through things last (hints, shadows, rings), because everything writes the
-/// depth buffer and a see-through mark drawn early would hide what is behind it. Floor, cover
-/// and spheres use the lit material, the rest do not.
+/// Pass 1, under `set_camera(view)`. Draws solid things first (floor, cover, walls, spheres)
+/// and see-through things last (hints, shadows, rings), because everything writes the depth
+/// buffer and a see-through mark drawn early would hide what is behind it. The solid things
+/// use the lit material, the rest do not.
 pub fn draw_world(
     game: &Game,
     scenery: &Scenery,
@@ -256,6 +255,7 @@ pub fn draw_world(
     let Scenery {
         spheres,
         floor,
+        walls,
         lighting,
     } = scenery;
     lighting.begin(game, focus);
@@ -264,6 +264,7 @@ pub fn draw_world(
         let (from, to) = wall_span(e);
         draw_wall(from, to);
     }
+    walls.draw(game, lighting);
     let placed = placements(game);
     for p in placed.iter().filter(|p| as_orb(p)) {
         spheres.draw(
@@ -273,30 +274,6 @@ pub fn draw_world(
         );
     }
     lighting.end();
-    for (h, cell) in game.board.cells() {
-        if cell.terrain == Terrain::Blocked {
-            // Unlit: a lighter cap over darker sides reads as a solid block.
-            let base = world_of(h);
-            draw_cylinder_ex(
-                base,
-                0.62 * HEX_R,
-                0.62 * HEX_R,
-                BLOCK_HEIGHT,
-                None,
-                BLOCK,
-                hex.clone(),
-            );
-            draw_cylinder_ex(
-                base + vec3(0.0, BLOCK_HEIGHT, 0.0),
-                0.62 * HEX_R,
-                0.62 * HEX_R,
-                0.01,
-                None,
-                BLOCK_TOP,
-                hex.clone(),
-            );
-        }
-    }
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
     let abilities = game.active_loadout().map_or(&[][..], |l| l.abilities());

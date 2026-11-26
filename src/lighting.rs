@@ -83,13 +83,23 @@ void main() {
 pub enum Emitter {
     Plain = 0,
     Floor = 1,
+    Lattice = 2,
+    Sentinel = 3,
 }
 
-const EMISSIONS: [Option<&str>; 2] = [
+const EMISSIONS: [Option<&str>; 4] = [
     None,
     Some(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/assets/floor/blackstone_floor_emission.png"
+    )),
+    Some(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/walls/blackstone_wall_lattice_emission.png"
+    )),
+    Some(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/walls/blackstone_wall_sentinel_emission.png"
     )),
 ];
 
@@ -194,8 +204,8 @@ impl Lighting {
 }
 
 /// Puts a torch over open hexes in board order, skipping any hex closer than `TORCH_SPACING`
-/// to a torch already placed. Each light is (position, with radius in w) and (colour, with
-/// brightness in w).
+/// to a torch already placed, then adds the glow lights of every wall. Each light is
+/// (position, with radius in w) and (colour, with brightness in w).
 fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
     const TORCH_SPACING: u32 = 3;
     let mut torches: Vec<Hex> = Vec::new();
@@ -204,13 +214,15 @@ fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
             torches.push(h);
         }
     }
-    torches
+    let mut lights: Vec<(Vec4, Vec4)> = torches
         .iter()
         .map(|&h| {
             let p = world_of(h) + vec3(0.0, 1.3, 0.0);
             (p.extend(3.5 * HEX_R * 1.2), vec4(1.0, 0.62, 0.30, 2.6))
         })
-        .collect()
+        .collect();
+    lights.extend(crate::walls::wall_lights(game));
+    lights
 }
 
 /// Builds smaller copies of the texture so distant surfaces sample a blend instead of

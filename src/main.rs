@@ -13,6 +13,7 @@ mod render;
 mod rng;
 mod roster;
 mod view;
+mod walls;
 
 use game::{Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
