@@ -14,6 +14,8 @@ mod net;
 mod render;
 mod rng;
 mod roster;
+#[allow(dead_code)]
+mod table;
 mod view;
 mod walls;
 

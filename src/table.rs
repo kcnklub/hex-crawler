@@ -1,0 +1,378 @@
+//! Who sits at a hosted table, which explorers each player plays, and who may act right now.
+//! The host owns the one live `Table` and sends it whole; joiners replace theirs with it.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::game::{Game, Phase, Side, UnitId, stats};
+use crate::rng::Rng;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Player {
+    pub name: String,
+    /// False once their connection drops. Their explorers fall to the host until they come
+    /// back under the same name.
+    pub connected: bool,
+}
+
+/// One game in progress and who plays what in it.
+#[derive(Serialize, Deserialize)]
+pub struct Deal {
+    /// Counts deals at this table from 1, so a command sent during an earlier game is stale.
+    pub number: u32,
+    pub game: Game,
+    /// Explorer id to the name of the player who plays it.
+    pub seats: BTreeMap<UnitId, String>,
+}
+
+/// The activation a command was sent for. The host drops a command whose stamp is not the
+/// current one, so a double-pressed End cannot also end the next activation, even when the
+/// same player owns it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub deal: u32,
+    pub round: u32,
+    pub turn_index: usize,
+    pub unit: UnitId,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "TableParts")]
+pub struct Table {
+    /// `players[0]` is the host; the rest are in join order.
+    players: Vec<Player>,
+    /// `None` is the lobby.
+    deal: Option<Deal>,
+}
+
+#[derive(Deserialize)]
+struct TableParts {
+    players: Vec<Player>,
+    deal: Option<Deal>,
+}
+
+impl TryFrom<TableParts> for Table {
+    type Error = &'static str;
+    fn try_from(parts: TableParts) -> Result<Table, &'static str> {
+        if parts.players.is_empty() {
+            return Err("a table has a host");
+        }
+        Ok(Table {
+            players: parts.players,
+            deal: parts.deal,
+        })
+    }
+}
+
+/// What one player may do right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control<'a> {
+    You,
+    Waiting(&'a str),
+    Enemies,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameTaken;
+
+impl Table {
+    pub fn new(host: String) -> Table {
+        Table {
+            players: vec![Player {
+                name: host,
+                connected: true,
+            }],
+            deal: None,
+        }
+    }
+
+    pub fn host(&self) -> &str {
+        &self.players[0].name
+    }
+
+    pub fn players(&self) -> &[Player] {
+        &self.players
+    }
+
+    pub fn deal(&self) -> Option<&Deal> {
+        self.deal.as_ref()
+    }
+
+    pub fn game_mut(&mut self) -> Option<&mut Game> {
+        self.deal.as_mut().map(|d| &mut d.game)
+    }
+
+    /// A player arrives. A name that dropped earlier is connected again and keeps its seats. A
+    /// new name joins at the end and, mid-game, watches until the next deal. A name that is
+    /// connected already is refused, so nobody can act as another player.
+    pub fn seat(&mut self, name: &str) -> Result<(), NameTaken> {
+        match self.players.iter_mut().find(|p| p.name == name) {
+            Some(p) if p.connected => Err(NameTaken),
+            Some(p) => {
+                p.connected = true;
+                Ok(())
+            }
+            None => {
+                self.players.push(Player {
+                    name: name.to_string(),
+                    connected: true,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// A player's connection closed. The host never drops: the table ends with them.
+    pub fn drop_player(&mut self, name: &str) {
+        if let Some(p) = self.players[1..].iter_mut().find(|p| p.name == name) {
+            p.connected = false;
+        }
+    }
+
+    /// Starts a game, from the lobby or after one ends. Drops disconnected players, then deals
+    /// the explorers in id order to the players in join order, round-robin.
+    pub fn deal_new_game(&mut self, rng: &mut impl Rng) {
+        self.players.retain(|p| p.connected);
+        let game = Game::new(rng);
+        let mut explorers: Vec<UnitId> = game
+            .units
+            .iter()
+            .filter(|u| stats(u.kind).side() == Side::Explorers)
+            .map(|u| u.id)
+            .collect();
+        explorers.sort();
+        let names = self.players.iter().map(|p| p.name.clone()).cycle();
+        let seats = explorers.into_iter().zip(names).collect();
+        let number = self.deal.as_ref().map_or(1, |d| d.number + 1);
+        self.deal = Some(Deal {
+            number,
+            game,
+            seats,
+        });
+    }
+
+    /// The one player who may act now: the host in the lobby and after a game ends, the owner
+    /// of the active explorer (or the host while the owner is away), nobody while enemies act.
+    pub fn controller(&self) -> Option<&str> {
+        let Some(deal) = &self.deal else {
+            return Some(self.host());
+        };
+        match &deal.game.phase {
+            Phase::Victory | Phase::Defeat => Some(self.host()),
+            Phase::EnemyActivation { .. } => None,
+            Phase::ExplorerActivation { unit, .. } => {
+                let owner = deal.seats.get(unit).map(String::as_str);
+                let present = owner.filter(|&o| self.is_connected(o));
+                Some(present.unwrap_or(self.host()))
+            }
+        }
+    }
+
+    pub fn control_for(&self, name: &str) -> Control<'_> {
+        match self.controller() {
+            Some(p) if p == name => Control::You,
+            Some(p) => Control::Waiting(p),
+            None => Control::Enemies,
+        }
+    }
+
+    /// The current activation, or `None` in the lobby and after a game ends.
+    pub fn stamp(&self) -> Option<Stamp> {
+        let deal = self.deal.as_ref()?;
+        Some(Stamp {
+            deal: deal.number,
+            round: deal.game.round.number,
+            turn_index: deal.game.round.index,
+            unit: deal.game.active_unit()?,
+        })
+    }
+
+    /// Whether the host applies a command from `sender` sent for the activation `stamp`.
+    pub fn accepts(&self, sender: &str, stamp: Stamp) -> bool {
+        self.controller() == Some(sender) && self.stamp() == Some(stamp)
+    }
+
+    fn is_connected(&self, name: &str) -> bool {
+        self.players.iter().any(|p| p.connected && p.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Die;
+    use crate::rng::doubles::Lcg;
+
+    fn table_of(names: &[&str]) -> Table {
+        let mut table = Table::new(names[0].to_string());
+        for name in &names[1..] {
+            table.seat(name).unwrap();
+        }
+        table
+    }
+
+    fn seats(table: &Table) -> Vec<&str> {
+        table
+            .deal()
+            .unwrap()
+            .seats
+            .values()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn game(table: &mut Table) -> &mut Game {
+        table.game_mut().unwrap()
+    }
+
+    fn activate(table: &mut Table, unit: UnitId) {
+        game(table).phase = Phase::ExplorerActivation {
+            unit,
+            dice: vec![Die {
+                value: 1,
+                spent: false,
+            }],
+            selected_die: None,
+        };
+    }
+
+    #[test]
+    fn explorers_are_dealt_round_robin_in_join_order() {
+        let cases: [(&[&str], [&str; 4]); 5] = [
+            (&["host"], ["host", "host", "host", "host"]),
+            (&["host", "a"], ["host", "a", "host", "a"]),
+            (&["host", "a", "b"], ["host", "a", "b", "host"]),
+            (&["host", "a", "b", "c"], ["host", "a", "b", "c"]),
+            (&["host", "a", "b", "c", "d"], ["host", "a", "b", "c"]),
+        ];
+        for (names, expected) in cases {
+            let mut table = table_of(names);
+            table.deal_new_game(&mut Lcg(1));
+            assert_eq!(seats(&table), expected, "{} players", names.len());
+            let explorer_ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
+            let mut alive: Vec<UnitId> = table
+                .deal()
+                .unwrap()
+                .game
+                .units
+                .iter()
+                .filter(|u| stats(u.kind).side() == Side::Explorers)
+                .map(|u| u.id)
+                .collect();
+            alive.sort();
+            assert_eq!(explorer_ids, alive);
+        }
+    }
+
+    #[test]
+    fn the_host_controls_the_lobby_and_the_end_and_nobody_controls_enemies() {
+        let mut table = table_of(&["host", "a"]);
+        assert_eq!(table.controller(), Some("host"));
+        assert_eq!(table.control_for("a"), Control::Waiting("host"));
+        table.deal_new_game(&mut Lcg(1));
+
+        let a_explorer = *table.deal().unwrap().seats.keys().nth(1).unwrap();
+        activate(&mut table, a_explorer);
+        assert_eq!(table.controller(), Some("a"));
+        assert_eq!(table.control_for("a"), Control::You);
+        assert_eq!(table.control_for("host"), Control::Waiting("a"));
+
+        game(&mut table).phase = Phase::EnemyActivation {
+            unit: 99,
+            timer: 0.0,
+        };
+        assert_eq!(table.controller(), None);
+        assert_eq!(table.control_for("host"), Control::Enemies);
+
+        for over in [Phase::Victory, Phase::Defeat] {
+            game(&mut table).phase = over;
+            assert_eq!(table.controller(), Some("host"));
+            assert_eq!(table.control_for("a"), Control::Waiting("host"));
+        }
+    }
+
+    #[test]
+    fn a_dropped_player_is_covered_by_the_host_and_rejoins_with_their_seats() {
+        let mut table = table_of(&["host", "a"]);
+        table.deal_new_game(&mut Lcg(1));
+        let before = seats(&table).join(",");
+        let a_explorer = *table.deal().unwrap().seats.keys().nth(1).unwrap();
+        activate(&mut table, a_explorer);
+
+        table.drop_player("a");
+        assert_eq!(table.controller(), Some("host"));
+        table.seat("a").unwrap();
+        assert_eq!(table.controller(), Some("a"));
+        assert_eq!(seats(&table).join(","), before);
+    }
+
+    #[test]
+    fn a_connected_name_is_refused_and_the_host_never_drops() {
+        let mut table = table_of(&["host", "a"]);
+        assert_eq!(table.seat("a"), Err(NameTaken));
+        assert_eq!(table.seat("host"), Err(NameTaken));
+        table.drop_player("host");
+        assert_eq!(table.seat("host"), Err(NameTaken));
+        assert_eq!(table.players().len(), 2);
+    }
+
+    #[test]
+    fn a_latecomer_watches_until_the_next_deal() {
+        let mut table = table_of(&["host"]);
+        table.deal_new_game(&mut Lcg(1));
+        table.seat("late").unwrap();
+        assert!(!seats(&table).contains(&"late"));
+        table.deal_new_game(&mut Lcg(2));
+        assert!(seats(&table).contains(&"late"));
+    }
+
+    #[test]
+    fn a_new_deal_drops_absent_players_and_counts_up() {
+        let mut table = table_of(&["host", "a", "b"]);
+        table.deal_new_game(&mut Lcg(1));
+        table.drop_player("a");
+        table.deal_new_game(&mut Lcg(2));
+        let names: Vec<&str> = table.players().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["host", "b"]);
+        assert_eq!(seats(&table), ["host", "b", "host", "b"]);
+        assert_eq!(table.deal().unwrap().number, 2);
+    }
+
+    #[test]
+    fn the_host_accepts_only_the_controller_for_the_current_activation() {
+        let mut table = table_of(&["host", "a"]);
+        table.deal_new_game(&mut Lcg(1));
+        let ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
+        activate(&mut table, ids[1]);
+        let now = table.stamp().unwrap();
+        assert!(table.accepts("a", now));
+        assert!(!table.accepts("host", now));
+        assert!(!table.accepts("b", now));
+
+        activate(&mut table, ids[3]);
+        assert!(!table.accepts("a", now));
+        assert!(table.accepts("a", table.stamp().unwrap()));
+
+        let restarted = Stamp {
+            deal: now.deal + 1,
+            ..table.stamp().unwrap()
+        };
+        assert!(!table.accepts("a", restarted));
+    }
+
+    #[test]
+    fn a_table_reads_back_whole_and_refuses_one_without_a_host() {
+        let mut table = table_of(&["host", "a"]);
+        table.deal_new_game(&mut Lcg(4));
+        table.drop_player("a");
+        let json = serde_json::to_string(&table).unwrap();
+        let back: Table = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        assert_eq!(back.players(), table.players());
+        assert_eq!(back.stamp(), table.stamp());
+
+        assert!(serde_json::from_str::<Table>(r#"{"players":[],"deal":null}"#).is_err());
+        assert!(serde_json::from_str::<Table>("not json").is_err());
+    }
+}
