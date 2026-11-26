@@ -77,6 +77,12 @@ impl Roster {
         Roster { characters }
     }
 
+    /// The character with this label. Labels are unique, so a label names one character on the
+    /// wire however the roster is reordered.
+    pub fn by_label(self, label: &str) -> Option<&'static Character> {
+        self.characters.iter().find(|c| c.label == label)
+    }
+
     /// Shuffles the roster and fills `count` seats, starting over when the roster runs out.
     pub fn deal(self, count: usize, rng: &mut impl Rng) -> Vec<&'static Character> {
         let mut all: Vec<&'static Character> = self.characters.iter().collect();

@@ -2,6 +2,7 @@
 
 use macroquad::input::KeyCode;
 use macroquad::math::{Rect, Vec2, vec2};
+use serde::{Deserialize, Serialize};
 
 use crate::ability::{MAX_ABILITIES, Target};
 use crate::game::{AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Stats};
@@ -155,7 +156,7 @@ pub const ABILITY_KEYS: [(KeyCode, &str); MAX_ABILITIES] = [
     (KeyCode::B, "B"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     SelectDie(usize),
     EndActivation,

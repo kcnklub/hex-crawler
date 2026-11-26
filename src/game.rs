@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ability::{Effect, HealReach, Loadout, Target};
 use crate::attack::{Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
@@ -12,15 +14,16 @@ use crate::roster::{Character, ROSTER, Rgb};
 pub type UnitId = u32;
 pub type GroupId = u32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Turn {
     Unit(UnitId),
     Group(GroupId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
-    Character(&'static Character),
+    /// Written as the roster label, as in `{"Character":"JD"}`.
+    Character(#[serde(with = "character_label")] &'static Character),
     Drone,
     /// The generic roster explorer.
     #[cfg(test)]
@@ -28,6 +31,23 @@ pub enum Kind {
     /// An explorer with the test-only abilities in `ability::TEST_ABILITIES`.
     #[cfg(test)]
     TestExplorer,
+}
+
+mod character_label {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    use crate::roster::{Character, ROSTER};
+
+    pub fn serialize<S: Serializer>(c: &&'static Character, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(c.label)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<&'static Character, D::Error> {
+        let label = String::deserialize(d)?;
+        ROSTER
+            .by_label(&label)
+            .ok_or_else(|| D::Error::custom(format!("no character is labelled {label:?}")))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +198,7 @@ pub const DRONE_MIN_HIT_ROLL: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Unit {
     pub id: UnitId,
     pub kind: Kind,
@@ -214,7 +234,7 @@ impl Unit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Die {
     pub value: u8,
     pub spent: bool,
@@ -222,7 +242,7 @@ pub struct Die {
 
 /// One thing the active explorer can do with the selected die: the loadout slot of an ability and
 /// what it is used on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbilityUse {
     pub ability: usize,
     pub target: Target,
@@ -236,7 +256,7 @@ pub enum ActionError {
     NotATarget,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
     ExplorerActivation {
         unit: UnitId,
@@ -245,18 +265,23 @@ pub enum Phase {
     },
     EnemyActivation {
         unit: UnitId,
+        /// Only the host ticks it, so it stays out of snapshots. A snapshot then does not
+        /// change while the enemy delay counts down.
+        #[serde(skip)]
         timer: f32,
     },
     Victory,
     Defeat,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Round {
     pub number: u32,
     pub order: Vec<Turn>,
     pub index: usize,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Game {
     pub board: Board,
     pub units: Vec<Unit>,
@@ -1998,5 +2023,74 @@ mod tests {
             assert_eq!(first_use_on(&game, 3), Some("Long Rifle"));
             assert_eq!(first_use_on(&game, 4), Some("Long Rifle"));
         }
+    }
+
+    /// Encodes, decodes and encodes again. The copy offers the same uses, in any order: move
+    /// targets come out of a hash set.
+    fn read_back(game: &Game) -> Game {
+        let json = serde_json::to_string(game).unwrap();
+        let back: Game = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        let (offered, read) = (game.uses(), back.uses());
+        assert_eq!(read.len(), offered.len());
+        assert!(offered.iter().all(|u| read.contains(u)));
+        back
+    }
+
+    #[test]
+    fn a_game_reads_back_the_same_at_every_step_of_play() {
+        let (mut saw_explorer, mut saw_enemy) = (false, false);
+        for seed in 0..200 {
+            let mut rng = Lcg(seed);
+            let mut game = Game::new(&mut rng);
+            for _ in 0..80 {
+                game = read_back(&game);
+                let uses = game.uses();
+                match &game.phase {
+                    Phase::ExplorerActivation { .. } if !uses.is_empty() => {
+                        saw_explorer = true;
+                        let chosen = *rng.choose(&uses).unwrap();
+                        assert!(game.use_ability(chosen, &mut rng).is_ok());
+                    }
+                    Phase::ExplorerActivation {
+                        dice, selected_die, ..
+                    } => {
+                        let next = (0..dice.len())
+                            .filter(|&i| !dice[i].spent)
+                            .find(|&i| selected_die.is_none_or(|s| i > s));
+                        match next {
+                            Some(i) => game.select_die(i),
+                            None => game.end_activation(&mut rng),
+                        }
+                    }
+                    Phase::EnemyActivation { .. } => {
+                        saw_enemy = true;
+                        game.update(1.0, &mut rng);
+                    }
+                    Phase::Victory | Phase::Defeat => break,
+                }
+            }
+        }
+        assert!(saw_explorer && saw_enemy);
+    }
+
+    #[test]
+    fn every_character_travels_as_its_label() {
+        for character in ROSTER.deal(64, &mut Lcg(0)) {
+            let kind = Kind::Character(character);
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!(r#"{{"Character":"{}"}}"#, character.label));
+            assert_eq!(serde_json::from_str::<Kind>(&json).unwrap(), kind);
+        }
+        assert!(serde_json::from_str::<Kind>(r#"{"Character":"ZZ"}"#).is_err());
+    }
+
+    #[test]
+    fn malformed_snapshots_are_errors() {
+        let json = serde_json::to_string(&Game::new(&mut Lcg(5))).unwrap();
+        assert!(serde_json::from_str::<Game>(&json[..json.len() / 2]).is_err());
+        assert!(serde_json::from_str::<Game>("{}").is_err());
+        let unknown = json.replacen(r#""Character":""#, r#""Character":"Z"#, 1);
+        assert!(serde_json::from_str::<Game>(&unknown).is_err());
     }
 }

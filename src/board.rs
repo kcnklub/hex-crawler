@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
 use crate::hex::{Edge, Hex};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Terrain {
     Open,
     Blocked,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Cell {
     pub terrain: Terrain,
     pub piece: u8,
@@ -17,6 +19,31 @@ pub struct Cell {
 pub struct Board {
     cells: BTreeMap<Hex, Cell>,
     cover: BTreeSet<Edge>,
+}
+
+/// How a board is written down: JSON object keys must be strings, so cells go as pairs, and
+/// reading one back goes through the cover check in `Board::try_new`.
+#[derive(Serialize, Deserialize)]
+struct BoardParts {
+    cells: Vec<(Hex, Cell)>,
+    cover: Vec<Edge>,
+}
+
+impl Serialize for Board {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        BoardParts {
+            cells: self.cells().collect(),
+            cover: self.cover_edges().collect(),
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Board {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Board, D::Error> {
+        let parts = BoardParts::deserialize(d)?;
+        Board::try_new(parts.cells, parts.cover).map_err(D::Error::custom)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,17 +75,25 @@ impl Board {
         cells: impl IntoIterator<Item = (Hex, Cell)>,
         cover: impl IntoIterator<Item = Edge>,
     ) -> Board {
+        Board::try_new(cells, cover).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// `new` without the panic: the error names the first cover edge that does not separate two
+    /// Open cells.
+    pub fn try_new(
+        cells: impl IntoIterator<Item = (Hex, Cell)>,
+        cover: impl IntoIterator<Item = Edge>,
+    ) -> Result<Board, String> {
         let cells: BTreeMap<Hex, Cell> = cells.into_iter().collect();
         let cover: BTreeSet<Edge> = cover.into_iter().collect();
         for e in &cover {
             for h in e.hexes() {
-                assert!(
-                    cells.get(&h).is_some_and(|c| c.terrain == Terrain::Open),
-                    "cover {e:?} faces {h:?}"
-                );
+                if !cells.get(&h).is_some_and(|c| c.terrain == Terrain::Open) {
+                    return Err(format!("cover {e:?} faces {h:?}"));
+                }
             }
         }
-        Board { cells, cover }
+        Ok(Board { cells, cover })
     }
 
     pub fn terrain(&self, hex: Hex) -> Option<Terrain> {
@@ -416,19 +451,38 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "faces")]
     fn cover_facing_void_is_rejected() {
-        Board::new(
+        let board = Board::try_new(
             line_cells(6),
             [Edge::between(Hex::new(5, 0), Hex::new(6, 0))],
         );
+        assert!(board.is_err());
     }
 
     #[test]
-    #[should_panic(expected = "faces")]
     fn cover_facing_a_blocked_hex_is_rejected() {
         let mut cells: Vec<(Hex, Cell)> = line_cells(3).collect();
         cells[2].1.terrain = Terrain::Blocked;
-        Board::new(cells, [Edge::between(Hex::new(1, 0), Hex::new(2, 0))]);
+        let board = Board::try_new(cells, [Edge::between(Hex::new(1, 0), Hex::new(2, 0))]);
+        assert!(board.is_err());
+    }
+
+    #[test]
+    fn a_board_reads_back_whole_and_refuses_bad_cover() {
+        let board = map::generate(&mut Lcg(3));
+        let json = serde_json::to_string(&board).unwrap();
+        let back: Board = serde_json::from_str(&json).unwrap();
+        assert!(back.cells().eq(board.cells()));
+        assert!(back.cover_edges().eq(board.cover_edges()));
+
+        let open = r#"{"terrain":"Open","piece":0}"#;
+        let blocked = r#"{"terrain":"Blocked","piece":0}"#;
+        let hex = |q: i32| format!(r#"{{"q":{q},"r":0}}"#);
+        let with = |second: &str| {
+            let cells = format!("[[{},{open}],[{},{second}]]", hex(0), hex(1));
+            format!(r#"{{"cells":{cells},"cover":[[{},{}]]}}"#, hex(0), hex(1))
+        };
+        assert!(serde_json::from_str::<Board>(&with(open)).is_ok());
+        assert!(serde_json::from_str::<Board>(&with(blocked)).is_err());
     }
 }

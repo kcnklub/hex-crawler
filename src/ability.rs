@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::attack::Attack;
 #[cfg(test)]
 use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice, Reach};
@@ -34,7 +36,7 @@ pub enum HealReach {
 }
 
 /// What an ability is used on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Target {
     Hex(Hex),
     Unit(UnitId),
