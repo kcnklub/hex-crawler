@@ -69,8 +69,124 @@ impl Placement {
         self.centre + vec3(0.0, self.radius, 0.0)
     }
 
+    /// Where the nameplate pins for this unit in the current look.
+    pub fn plate_anchor(&self, game: &Game, eye: Vec3) -> Vec3 {
+        if !is_explorer(game, self.id) {
+            return self.top();
+        }
+        match Look::current() {
+            Look::Orbs => self.top(),
+            Look::Standees => self.base() + vec3(0.0, standee_height(self.radius), 0.0),
+            Look::Tokens => {
+                self.base() - facing(self.base(), eye) * self.radius + vec3(0.0, TOKEN_Y, 0.0)
+            }
+        }
+    }
+
     pub fn base(&self) -> Vec3 {
         vec3(self.centre.x, 0.0, self.centre.z)
+    }
+}
+
+/// Prototype: how explorers are drawn on the board. Global so picking deep in `hud` can read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Orbs,
+    Standees,
+    Tokens,
+}
+
+static LOOK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl Look {
+    pub fn current() -> Look {
+        match LOOK.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Look::Standees,
+            2 => Look::Tokens,
+            _ => Look::Orbs,
+        }
+    }
+    pub fn set(l: Look) {
+        LOOK.store(l as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn next(self) -> Look {
+        match self {
+            Look::Orbs => Look::Standees,
+            Look::Standees => Look::Tokens,
+            Look::Tokens => Look::Orbs,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Orbs => "orbs",
+            Look::Standees => "standees",
+            Look::Tokens => "tokens",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Look> {
+        [Look::Orbs, Look::Standees, Look::Tokens]
+            .into_iter()
+            .find(|l| l.name() == s.trim())
+    }
+}
+
+pub const TOKEN_Y: f32 = 0.05;
+
+pub fn standee_height(radius: f32) -> f32 {
+    3.0 * radius
+}
+
+/// Unit vector on the floor pointing from `at` toward the camera.
+pub fn facing(at: Vec3, eye: Vec3) -> Vec3 {
+    let f = vec3(eye.x - at.x, 0.0, eye.z - at.z);
+    if f.length_squared() < 1e-6 {
+        vec3(0.0, 0.0, 1.0)
+    } else {
+        f.normalize()
+    }
+}
+
+/// Screen-right on the floor for something facing the camera along `f`.
+pub fn screen_right(f: Vec3) -> Vec3 {
+    vec3(f.z, 0.0, -f.x)
+}
+
+pub fn is_explorer(game: &Game, id: UnitId) -> bool {
+    game.unit(id)
+        .is_some_and(|u| stats(u.kind).side() == crate::game::Side::Explorers)
+}
+
+/// Hit distance for one unit's shape in the current look.
+fn ray_unit(ray: &Ray, p: &Placement, game: &Game, eye: Vec3) -> Option<f32> {
+    let look = if is_explorer(game, p.id) {
+        Look::current()
+    } else {
+        Look::Orbs
+    };
+    match look {
+        Look::Orbs => ray_sphere(ray, p.centre, p.radius),
+        Look::Standees => {
+            let base = p.base();
+            let n = facing(base, eye);
+            let denom = ray.dir.dot(n);
+            if denom.abs() < 1e-6 {
+                return None;
+            }
+            let t = (base - ray.origin).dot(n) / denom;
+            let q = ray.origin + ray.dir * t;
+            let side = (q - base).dot(screen_right(n)).abs();
+            (t >= 0.0 && side <= 0.8 * p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
+                .then_some(t)
+        }
+        Look::Tokens => {
+            if ray.dir.y.abs() < 1e-6 {
+                return None;
+            }
+            let t = (TOKEN_Y - ray.origin.y) / ray.dir.y;
+            let q = ray.origin + ray.dir * t;
+            let d = vec3(q.x - p.centre.x, 0.0, q.z - p.centre.z).length();
+            (t >= 0.0 && d <= p.radius).then_some(t)
+        }
     }
 }
 
@@ -208,6 +324,11 @@ impl OrbitCamera {
             zoom: zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
             pan: Vec2::ZERO,
         }
+    }
+
+    /// Prototype screenshot hook: aim the orbit target at a floor point.
+    pub fn focus(&mut self, f: &Framing, at: Vec3) {
+        self.pan = vec2(at.x - f.centre.x, at.z - f.centre.z);
     }
 
     pub fn apply(&mut self, input: &CameraInput, dt: f32, f: &Framing, c: Canvas) {
@@ -393,7 +514,7 @@ impl View {
         let ray = self.ray_at(px);
         let sphere_hit = placements(game)
             .into_iter()
-            .filter_map(|p| ray_sphere(&ray, p.centre, p.radius).map(|t| (t, p.id)))
+            .filter_map(|p| ray_unit(&ray, &p, game, self.eye).map(|t| (t, p.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
         match (sphere_hit, ground_hit) {

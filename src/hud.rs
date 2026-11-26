@@ -37,7 +37,7 @@ impl HudLayout {
     pub fn new(screen: Vec2) -> HudLayout {
         let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
         let m = 10.0 * s;
-        let top_bar = Rect::new(0.0, 0.0, screen.x, 70.0 * s);
+        let top_bar = Rect::new(0.0, 0.0, screen.x, 96.0 * s);
         let die = 64.0 * s;
         let dice_y = screen.y - 118.0 * s;
         let dice = std::array::from_fn(|i| {
