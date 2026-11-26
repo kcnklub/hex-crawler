@@ -384,8 +384,13 @@ fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Ve
         color,
     );
     let f = facing(base, eye);
-    let right = screen_right(f) * p.radius;
-    let up = vec3(0.0, standee_height(p.radius), 0.0);
+    let height = standee_height(p.radius);
+    let half_width = match figure {
+        Some(t) => 0.5 * height * t.width() / t.height(),
+        None => p.radius,
+    };
+    let right = screen_right(f) * half_width;
+    let up = vec3(0.0, height, 0.0);
     let corners = [
         base - right + up,
         base + right + up,

@@ -132,7 +132,6 @@ impl Look {
 
 pub const TOKEN_Y: f32 = 0.05;
 
-/// The figure art is 256x384, so a standee is 1.5 times as tall as it is wide.
 pub fn standee_height(radius: f32) -> f32 {
     3.0 * radius
 }
