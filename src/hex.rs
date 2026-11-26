@@ -2,10 +2,12 @@
 use std::collections::BTreeSet;
 use std::ops::{Add, Sub};
 
+use serde::{Deserialize, Serialize};
+
 const SQRT3: f32 = 1.732_050_8;
 
 /// Axial coordinates on a pointy-top hex grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Hex {
     pub q: i32,
     pub r: i32,
@@ -100,24 +102,43 @@ fn cube_round(fq: f32, fr: f32) -> Hex {
 }
 
 /// The border between two neighbouring hexes. Each physical border has exactly one value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Read back through `try_between`, so a snapshot cannot hold a border between non-neighbours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "[Hex; 2]", try_from = "[Hex; 2]")]
 pub struct Edge {
     lo: Hex,
     hi: Hex,
 }
 
 impl Edge {
-    /// Panics unless `a` and `b` are neighbours.
-    pub fn between(a: Hex, b: Hex) -> Edge {
-        assert_eq!(a.distance(b), 1, "{a:?} and {b:?} share no border");
-        Edge {
+    /// `None` unless `a` and `b` are neighbours.
+    pub fn try_between(a: Hex, b: Hex) -> Option<Edge> {
+        (a.distance(b) == 1).then(|| Edge {
             lo: a.min(b),
             hi: a.max(b),
-        }
+        })
+    }
+
+    /// Panics unless `a` and `b` are neighbours.
+    pub fn between(a: Hex, b: Hex) -> Edge {
+        Edge::try_between(a, b).unwrap_or_else(|| panic!("{a:?} and {b:?} share no border"))
     }
 
     pub fn hexes(self) -> [Hex; 2] {
         [self.lo, self.hi]
+    }
+}
+
+impl From<Edge> for [Hex; 2] {
+    fn from(e: Edge) -> [Hex; 2] {
+        e.hexes()
+    }
+}
+
+impl TryFrom<[Hex; 2]> for Edge {
+    type Error = String;
+    fn try_from([a, b]: [Hex; 2]) -> Result<Edge, String> {
+        Edge::try_between(a, b).ok_or_else(|| format!("{a:?} and {b:?} share no border"))
     }
 }
 
@@ -216,5 +237,14 @@ mod tests {
     #[should_panic(expected = "share no border")]
     fn an_edge_needs_neighbours() {
         Edge::between(Hex::new(0, 0), Hex::new(2, 0));
+    }
+
+    #[test]
+    fn an_edge_reads_back_only_between_neighbours() {
+        let edge = Edge::between(Hex::new(1, 0), Hex::new(0, 0));
+        let json = serde_json::to_string(&edge).unwrap();
+        assert_eq!(serde_json::from_str::<Edge>(&json).unwrap(), edge);
+        let apart = r#"[{"q":0,"r":0},{"q":2,"r":0}]"#;
+        assert!(serde_json::from_str::<Edge>(apart).is_err());
     }
 }
