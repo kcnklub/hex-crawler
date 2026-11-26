@@ -14,10 +14,10 @@ mod view;
 use game::{Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
-use render::{SKY, SphereMesh, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
+use render::{Art, SKY, SphereMesh, draw_cursor_label, draw_hud, draw_nameplates, draw_world};
 use rng::Rng;
 use roster::MAX_ACTION_DICE;
-use view::{CameraInput, Framing, OrbitCamera};
+use view::{CameraInput, Framing, Look, OrbitCamera};
 
 struct MacroRng;
 
@@ -116,9 +116,30 @@ async fn main() {
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
     let spheres = SphereMesh::new(12, 20);
+    let art = Art::load().await;
+    if let Ok(l) = std::env::var("HEX_CRAWLER_LOOK") {
+        Look::set(Look::parse(&l).expect("HEX_CRAWLER_LOOK=orbs|standees|tokens"));
+    }
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
+    // Prototype screenshot hooks: put the second explorer on the first one's hex, and aim a
+    // probe camera at the explorers.
+    if std::env::var("HEX_CRAWLER_STACK").is_ok() {
+        let explorers: Vec<usize> = (0..game.units.len())
+            .filter(|&i| view::is_explorer(&game, game.units[i].id))
+            .collect();
+        game.units[explorers[1]].pos = game.units[explorers[0]].pos;
+    }
+    let mut probe = probe;
+    if let (Some(cam), Ok(_)) = (probe.as_mut(), std::env::var("HEX_CRAWLER_FOCUS")) {
+        let at = view::placements(&game)
+            .iter()
+            .filter(|p| view::is_explorer(&game, p.id))
+            .map(|p| p.base())
+            .fold((Vec3::ZERO, 0.0), |(sum, n), b| (sum + b, n + 1.0));
+        cam.focus(&Framing::of(&game.board), at.0 / at.1);
+    }
     let mut camera = probe; // otherwise framed on the first frame, when the live size is known
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
@@ -139,7 +160,32 @@ async fn main() {
             );
         }
         last_cursor = cursor;
+        if is_key_pressed(KeyCode::P) {
+            Look::set(Look::current().next());
+        }
         let view = cam.view(&framing, hud.canvas());
+        if std::env::var("HEX_CRAWLER_PICKCHECK").is_ok() {
+            let start = view::Look::current();
+            for look in [Look::Orbs, Look::Standees, Look::Tokens] {
+                Look::set(look);
+                for p in view::placements(&game) {
+                    if !view::is_explorer(&game, p.id) {
+                        continue;
+                    }
+                    let at = match look {
+                        Look::Orbs => p.centre,
+                        Look::Standees => {
+                            p.base() + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0)
+                        }
+                        Look::Tokens => vec3(p.centre.x, view::TOKEN_Y, p.centre.z),
+                    };
+                    let hit = view.project(at).and_then(|px| view.pick(px, &game));
+                    eprintln!("pickcheck {} unit {} -> {:?}", look.name(), p.id, hit);
+                }
+            }
+            Look::set(start);
+            std::process::exit(0);
+        }
 
         // One resolution per frame: hover feedback and the click both read it.
         let uses = game.uses();
@@ -167,10 +213,10 @@ async fn main() {
 
         clear_background(SKY);
         set_camera(&view);
-        draw_world(&game, &spheres, &uses, aim.hover());
+        draw_world(&game, &spheres, &uses, aim.hover(), &art, view.eye);
         set_default_camera();
         draw_nameplates(&game, &view, &hud);
-        draw_hud(&game, &hud, aim);
+        draw_hud(&game, &hud, aim, &art);
         if let Some(label) = &label {
             draw_cursor_label(label, cursor, &hud);
         }
