@@ -6,6 +6,8 @@
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation};
 use macroquad::prelude::*;
 
+use crate::assets;
+use crate::baked::{Glb, mipmapped_texture};
 use crate::board::Terrain;
 use crate::game::Game;
 use crate::hex::Hex;
@@ -87,21 +89,25 @@ pub enum Emitter {
     Sentinel = 3,
 }
 
-const EMISSIONS: [Option<&str>; 4] = [
-    None,
-    Some(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/floor/blackstone_floor_emission.png"
-    )),
-    Some(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/walls/blackstone_wall_lattice_emission.png"
-    )),
-    Some(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/walls/blackstone_wall_sentinel_emission.png"
-    )),
+/// In `Emitter` value order, because the materials are looked up by that value.
+const EMITTERS: [Emitter; 4] = [
+    Emitter::Plain,
+    Emitter::Floor,
+    Emitter::Lattice,
+    Emitter::Sentinel,
 ];
+
+impl Emitter {
+    /// The `.glb` whose glow texture this material uses.
+    pub fn model(self) -> Option<&'static [u8]> {
+        match self {
+            Emitter::Plain => None,
+            Emitter::Floor => Some(assets::FLOOR),
+            Emitter::Lattice => Some(assets::WALL_LATTICE),
+            Emitter::Sentinel => Some(assets::WALL_SENTINEL),
+        }
+    }
+}
 
 pub struct Lighting {
     materials: Vec<Material>,
@@ -111,17 +117,12 @@ pub struct Lighting {
 }
 
 impl Lighting {
-    pub async fn load() -> Lighting {
+    pub fn load() -> Lighting {
         let mut materials = Vec::new();
         let mut emissions = Vec::new();
-        for path in EMISSIONS {
-            let emission = match path {
-                Some(path) => {
-                    let t = load_texture(path).await.expect("load emission map");
-                    t.set_filter(FilterMode::Linear);
-                    build_mipmaps(&t);
-                    t
-                }
+        for emitter in EMITTERS {
+            let emission = match emitter.model() {
+                Some(glb) => mipmapped_texture(Glb::parse(glb).emission()),
                 None => Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]),
             };
             let material = Self::material();

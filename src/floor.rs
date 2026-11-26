@@ -6,7 +6,8 @@ use std::f32::consts::PI;
 
 use macroquad::prelude::*;
 
-use crate::baked::{Chunks, Source, hash, load_albedo, load_glb};
+use crate::assets;
+use crate::baked::{Chunks, Glb, Source, hash, mipmapped_texture};
 use crate::game::Game;
 use crate::hex::Hex;
 use crate::lighting::{Emitter, Lighting};
@@ -32,21 +33,14 @@ pub struct FloorModels {
 }
 
 impl FloorModels {
-    pub async fn load() -> FloorModels {
-        let mut meshes = load_glb(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/floor/blackstone_floor.glb"
-        ));
+    pub fn load() -> FloorModels {
+        let glb = Glb::parse(assets::FLOOR);
+        let mut meshes = glb.meshes();
         let mut take = |name| meshes.remove(name).expect("floor mesh");
         let tiles = [take("Floor_Tri"), take("Floor_Rhombus")];
-        let albedo = load_albedo(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/floor/blackstone_floor_albedo.png"
-        ))
-        .await;
         FloorModels {
             tiles,
-            chunks: RefCell::new(Chunks::new(albedo)),
+            chunks: RefCell::new(Chunks::new(mipmapped_texture(glb.albedo()))),
             built_for: RefCell::new(Vec::new()),
         }
     }

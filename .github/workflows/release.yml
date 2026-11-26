@@ -1,0 +1,137 @@
+# Builds the Windows and Linux downloads. A `v*` tag also publishes them as a GitHub release.
+# Pull requests and manual runs leave the archives as run artifacts.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - src/**
+      - assets/**
+      - Cargo.*
+      - PLAYING.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest hosted Ubuntu, because the binary needs at least the glibc it was built on.
+          - os: ubuntu-22.04
+            exe: hex-crawler
+            archive: hex-crawler-linux-x86_64.tar.gz
+          - os: windows-latest
+            exe: hex-crawler.exe
+            archive: hex-crawler-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev \
+            xvfb libgl1-mesa-dri binutils
+
+      # Panic messages inside dependencies carry their source path, which would otherwise be
+      # the runner's home folder. The smoke test then only finds paths the game itself uses.
+      - name: Keep build folders out of the binary
+        if: runner.os == 'Linux'
+        run: |
+          echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$GITHUB_WORKSPACE=." \
+            >> "$GITHUB_ENV"
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          mkdir -p dist/hex-crawler
+          cp "target/release/${{ matrix.exe }}" PLAYING.md dist/hex-crawler/
+          cd dist
+          if [[ "${{ matrix.archive }}" == *.zip ]]; then
+            7z a "${{ matrix.archive }}" hex-crawler
+          else
+            tar czf "${{ matrix.archive }}" hex-crawler
+            tar tvzf "${{ matrix.archive }}" | grep -E '^-rwx.* hex-crawler/hex-crawler$'
+          fi
+          ls -l hex-crawler "${{ matrix.archive }}"
+
+      - name: Check the exe opens no console window
+        if: runner.os == 'Windows'
+        run: |
+          python - "target/release/${{ matrix.exe }}" <<'EOF'
+          import struct, sys
+          exe = open(sys.argv[1], "rb").read()
+          pe = struct.unpack_from("<I", exe, 0x3C)[0]
+          subsystem = struct.unpack_from("<H", exe, pe + 24 + 68)[0]
+          print("PE subsystem", subsystem, "(2 is windows, 3 is console)")
+          sys.exit(subsystem != 2)
+          EOF
+
+      - name: Smoke test the binary alone in an empty folder
+        if: runner.os == 'Linux'
+        run: |
+          alone="$(mktemp -d)"
+          cp target/release/hex-crawler "$alone/"
+          cd "$alone"
+          if strings hex-crawler | grep -E "/home/|$GITHUB_WORKSPACE"; then
+            echo "the binary names a build machine path"
+            exit 1
+          fi
+          HEX_CRAWLER_PICKCHECK=1 xvfb-run -a ./hex-crawler 2>&1 | tee run.log
+          grep -q '^pickcheck ' run.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --generate-notes

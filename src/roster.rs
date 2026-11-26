@@ -828,4 +828,16 @@ mod tests {
     fn a_roster_rejects_an_empty_table() {
         Roster::new(&[]);
     }
+
+    #[test]
+    fn every_character_has_explorer_art_and_every_art_has_a_character() {
+        let roster: HashSet<&str> = ROSTER.characters.iter().map(|c| c.label).collect();
+        let art: HashSet<&str> = crate::assets::EXPLORERS.iter().map(|e| e.label).collect();
+        assert_eq!(roster, art);
+        assert_eq!(
+            art.len(),
+            crate::assets::EXPLORERS.len(),
+            "art labels are unique"
+        );
+    }
 }

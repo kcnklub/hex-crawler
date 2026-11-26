@@ -6,7 +6,7 @@ use std::f32::consts::PI;
 
 use macroquad::prelude::*;
 
-use crate::baked::{Chunks, Source, hash, load_albedo, load_glb};
+use crate::baked::{Chunks, Glb, Source, hash, mipmapped_texture};
 use crate::board::Terrain;
 use crate::game::Game;
 use crate::hex::Hex;
@@ -17,30 +17,7 @@ use crate::view::world_of;
 const GLOW_COLOR: Color = Color::new(0.3, 0.85, 1.0, 1.0);
 const GLOW: f32 = 0.6;
 
-const MODELS: [(&str, &str, Emitter); 2] = [
-    (
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/walls/blackstone_wall_lattice.glb"
-        ),
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/walls/blackstone_wall_lattice_albedo.png"
-        ),
-        Emitter::Lattice,
-    ),
-    (
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/walls/blackstone_wall_sentinel.glb"
-        ),
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/walls/blackstone_wall_sentinel_albedo.png"
-        ),
-        Emitter::Sentinel,
-    ),
-];
+const MODELS: [Emitter; 2] = [Emitter::Lattice, Emitter::Sentinel];
 
 struct Model {
     source: Source,
@@ -54,11 +31,12 @@ pub struct WallModels {
 }
 
 impl WallModels {
-    pub async fn load() -> WallModels {
+    pub fn load() -> WallModels {
         let mut models = Vec::new();
-        for (glb, albedo, emitter) in MODELS {
-            let source = load_glb(glb).into_values().next().expect("wall mesh");
-            let chunks = Chunks::new(load_albedo(albedo).await);
+        for emitter in MODELS {
+            let glb = Glb::parse(emitter.model().expect("wall model"));
+            let source = glb.meshes().into_values().next().expect("wall mesh");
+            let chunks = Chunks::new(mipmapped_texture(glb.albedo()));
             models.push(Model {
                 source,
                 emitter,
