@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod ability;
 mod assets;
 mod attack;
@@ -107,8 +109,32 @@ fn read_keyboard_command(game: &Game) -> Option<Command> {
         .map(Command::SelectDie)
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+/// A release build on Windows has no console, so without this file a crash leaves no trace.
+#[cfg(not(debug_assertions))]
+fn write_panics_beside_exe() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let log = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("hex-crawler-crash.log")));
+        if let Some(log) = log {
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            let version = env!("CARGO_PKG_VERSION");
+            let report = format!("hex-crawler {version}\n{info}\n\n{backtrace}\n");
+            let _ = std::fs::write(log, report);
+        }
+        print(info);
+    }));
+}
+
+/// Not `#[macroquad::main]`, so the crash log is set up before the window opens.
+fn main() {
+    #[cfg(not(debug_assertions))]
+    write_panics_beside_exe();
+    macroquad::Window::from_config(window_conf(), play());
+}
+
+async fn play() {
     let clock = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
