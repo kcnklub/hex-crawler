@@ -15,7 +15,12 @@ On Windows, SmartScreen may say it protected your PC, because the game is not si
 One player hosts and everyone else joins. Everyone needs the same version of the game.
 
 1. The host clicks **Host**. The game shows the host's address.
-2. Each friend clicks **Join**, types that address, and joins.
+2. Each friend types that address in the Join box and clicks **Join**.
+3. Once everyone is listed, the host clicks **Start**. Explorers are dealt to the players in
+   the order they joined. On someone else's turn you watch; on yours you play.
+
+After a game the host presses **R** for a new one. If a friend's connection drops, the host
+plays their explorers until they join again under the same name. Esc leaves the table.
 
 The game talks over TCP port **47474**.
 

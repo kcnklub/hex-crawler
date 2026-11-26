@@ -14,7 +14,10 @@ use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::lighting::Lighting;
+use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
 use crate::roster::Rgb;
+use crate::session::{Lobby, Play};
+use crate::table::Control;
 use crate::view::{
     HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, is_explorer, placements, screen_right,
     standee_height, wall_span, world_of,
@@ -464,7 +467,9 @@ fn draw_token(p: &Placement, portrait: Option<&Texture2D>, color: Color, eye: Ve
 
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
 /// far to near so closer units paint over farther ones.
-pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
+pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
+    let game = &play.deal.game;
+    let shared = play.table.players().len() > 1;
     let s = hud.scale;
     let mut plates: Vec<_> = placements(game)
         .into_iter()
@@ -475,7 +480,10 @@ pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
         .collect();
     plates.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (_, top, slot, u) in plates {
-        let label = short_label(u.kind, u.id);
+        let label = match play.deal.seats.get(&u.id) {
+            Some(owner) if shared => format!("{} ({owner})", short_label(u.kind, u.id)),
+            _ => short_label(u.kind, u.id),
+        };
         let size = (18.0 * s).round() as u16;
         let dims = measure_text(&label, None, size, 1.0);
         let max = stats(u.kind).max_hp;
@@ -515,7 +523,8 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
-pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim, art: &Art) {
+pub fn draw_hud(play: &Play, hud: &HudLayout, aim: Aim, art: &Art) {
+    let game = &play.deal.game;
     draw_initiative(game, hud, art);
     let s = hud.scale;
     let look = format!("Look: {} (P to switch)", Look::current().name());
@@ -527,10 +536,18 @@ pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim, art: &Art) {
         18.0 * s,
         YELLOW,
     );
-    draw_side_panel(game, hud);
-    draw_controls(game, hud, aim);
+    draw_side_panel(play, hud);
+    draw_controls(play, hud, aim);
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
-        draw_banner(game, hud);
+        draw_banner(play, hud);
+    }
+}
+
+/// After a game: what starts the next one, as this window sees it.
+fn next_game_line(play: &Play) -> String {
+    match play.control {
+        Control::You => "Press R to play again".to_string(),
+        _ => format!("Waiting for {} to start a new game", play.table.host()),
     }
 }
 
@@ -675,7 +692,8 @@ fn draw_portrait_card(
     }
 }
 
-fn draw_side_panel(game: &Game, hud: &HudLayout) {
+fn draw_side_panel(play: &Play, hud: &HudLayout) {
+    let game = &play.deal.game;
     let s = hud.scale;
     let p = hud.side_panel;
     let text = hud.panel_text();
@@ -688,7 +706,11 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
     draw_text("Log", text.x, p.y + 28.0 * s, 24.0 * s, WHITE);
     let status = match &game.phase {
         Phase::ExplorerActivation { unit, .. } => {
-            format!("{}'s activation", game.unit(*unit).unwrap().label())
+            let label = game.unit(*unit).unwrap().label();
+            match play.control {
+                Control::Waiting(player) => format!("{label}'s activation ({player})"),
+                _ => format!("{label}'s activation"),
+            }
         }
         Phase::EnemyActivation { unit, .. } => {
             let u = game.unit(*unit).unwrap();
@@ -701,8 +723,10 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
                 None => format!("{} is acting...", u.label()),
             }
         }
-        Phase::Victory => "VICTORY! Press R to play again".into(),
-        Phase::Defeat => "DEFEAT. Press R to try again".into(),
+        Phase::Victory if play.control == Control::You => "VICTORY! Press R to play again".into(),
+        Phase::Defeat if play.control == Control::You => "DEFEAT. Press R to try again".into(),
+        Phase::Victory => format!("VICTORY! {}", next_game_line(play)),
+        Phase::Defeat => format!("DEFEAT. {}", next_game_line(play)),
     };
     let rules: Vec<String> = panel_rules(game.shown_explorer().map(|u| stats(u.kind)))
         .iter()
@@ -734,35 +758,47 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
     }
 }
 
-fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
+fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
+    let game = &play.deal.game;
     let s = hud.scale;
     let t = hud.tray;
     draw_rectangle(t.x, t.y, t.w, t.h, PANEL);
+    let mut how_to_play =
+        "Click a die, then a highlighted target. Space ends the activation.".to_string();
     if let Phase::ExplorerActivation {
-        dice, selected_die, ..
+        unit,
+        dice,
+        selected_die,
     } = &game.phase
     {
         for (i, d) in dice.iter().enumerate() {
             draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
         }
         let b = hud.end_button;
-        let fill = if aim == Aim::Hud(HudHit::EndButton) {
-            Color::new(0.45, 0.30, 0.20, 1.0)
+        if let Control::Waiting(player) = play.control {
+            let label = game.unit(*unit).map(|u| u.label()).unwrap_or_default();
+            how_to_play = format!("{player} is playing {label}.");
+            let waiting = format!("Waiting for {player}");
+            draw_text(&waiting, b.x, b.y + 29.0 * s, 26.0 * s, LIGHTGRAY);
         } else {
-            Color::new(0.35, 0.22, 0.15, 1.0)
-        };
-        draw_rectangle(b.x, b.y, b.w, b.h, fill);
-        draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0 * s, ORANGE);
-        draw_text(
-            "End Activation",
-            b.x + 18.0 * s,
-            b.y + 29.0 * s,
-            26.0 * s,
-            WHITE,
-        );
+            let fill = if aim == Aim::Hud(HudHit::EndButton) {
+                Color::new(0.45, 0.30, 0.20, 1.0)
+            } else {
+                Color::new(0.35, 0.22, 0.15, 1.0)
+            };
+            draw_rectangle(b.x, b.y, b.w, b.h, fill);
+            draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0 * s, ORANGE);
+            draw_text(
+                "End Activation",
+                b.x + 18.0 * s,
+                b.y + 29.0 * s,
+                26.0 * s,
+                WHITE,
+            );
+        }
     }
     let help = [
-        "Click a die, then a highlighted target. Space ends the activation.",
+        how_to_play.as_str(),
         "Camera: right-drag orbit, middle-drag or WASD pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
     ];
     for (line, at) in help.iter().zip(hud.help) {
@@ -829,7 +865,8 @@ fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {
 }
 
 /// The outcome over the stage centre; the panel status line alone is easy to miss in 3D.
-fn draw_banner(game: &Game, hud: &HudLayout) {
+fn draw_banner(play: &Play, hud: &HudLayout) {
+    let game = &play.deal.game;
     let s = hud.scale;
     let (title, color) = if game.phase == Phase::Victory {
         ("VICTORY", GREEN)
@@ -837,9 +874,10 @@ fn draw_banner(game: &Game, hud: &HudLayout) {
         ("DEFEAT", RED)
     };
     let centre = hud.canvas().stage.center();
+    let next = next_game_line(play);
     let lines = [
         (title, (64.0 * s) as u16, color),
-        ("Press R to play again", (24.0 * s) as u16, WHITE),
+        (next.as_str(), (24.0 * s) as u16, WHITE),
     ];
     let w = lines
         .iter()
@@ -862,5 +900,106 @@ fn draw_banner(game: &Game, hud: &HudLayout) {
             size as f32,
             color,
         );
+    }
+}
+
+/// One line while a joiner dials or waits for the host's first table.
+pub fn draw_connecting(address: &str, hud: &HudLayout) {
+    let s = hud.scale;
+    let line = format!("Connecting to {address}...   Esc goes back.");
+    let size = (28.0 * s) as u16;
+    let d = measure_text(&line, None, size, 1.0);
+    let at = hud.screen / 2.0;
+    draw_text(&line, at.x - d.width / 2.0, at.y, size as f32, WHITE);
+}
+
+fn draw_button(rect: Rect, label: &str, lit: bool, s: f32) {
+    let fill = if lit {
+        Color::new(0.45, 0.30, 0.20, 1.0)
+    } else {
+        Color::new(0.35, 0.22, 0.15, 1.0)
+    };
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, ORANGE);
+    let size = (26.0 * s) as u16;
+    let d = measure_text(label, None, size, 1.0);
+    let x = rect.x + (rect.w - d.width) / 2.0;
+    draw_text(label, x, rect.y + rect.h / 2.0 + 9.0 * s, size as f32, WHITE);
+}
+
+fn draw_text_box(rect: Rect, text: &str, focused: bool, s: f32) {
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, PANEL);
+    let edge = if focused { YELLOW } else { GRAY };
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, edge);
+    let caret = if focused { "_" } else { "" };
+    let y = rect.y + rect.h / 2.0 + 9.0 * s;
+    draw_text(&format!("{text}{caret}"), rect.x + 10.0 * s, y, 26.0 * s, WHITE);
+}
+
+pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>) {
+    let s = layout.scale;
+    let label = |text: &str, at: Vec2, color: Color| {
+        draw_text(text, at.x, at.y, 22.0 * s, color);
+    };
+    draw_text("HEX CRAWLER", layout.title.x, layout.title.y, 56.0 * s, WHITE);
+    label("Your name", layout.name_label, LIGHTGRAY);
+    let focus = menu.focus();
+    draw_text_box(layout.name_box, menu.name(), focus == Field::Name, s);
+    let lit = |hit: MenuHit| hover == Some(hit);
+    draw_button(layout.alone, "Play alone", lit(MenuHit::Alone), s);
+    draw_button(layout.host, "Host", lit(MenuHit::Host), s);
+    label(
+        "Join a friend: type the address their game shows",
+        layout.address_label,
+        LIGHTGRAY,
+    );
+    let address_focused = focus == Field::Address;
+    draw_text_box(layout.address_box, menu.address(), address_focused, s);
+    draw_button(layout.join, "Join", lit(MenuHit::Join), s);
+    if let Some(notice) = menu.notice() {
+        label(notice, layout.notice, ORANGE);
+    }
+    label(
+        "The game uses TCP port 47474. Tab switches boxes, Ctrl+V pastes.",
+        layout.help,
+        GRAY,
+    );
+}
+
+pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool) {
+    let s = layout.scale;
+    let Some(host) = lobby.players.first() else {
+        return;
+    };
+    let title = format!("{}'s table", host.name);
+    draw_text(&title, layout.title.x, layout.title.y, 40.0 * s, WHITE);
+    if let Some(address) = lobby.address {
+        let line = format!("Friends join at {address} (or your Tailscale IP)");
+        draw_text(&line, layout.address.x, layout.address.y, 22.0 * s, YELLOW);
+    }
+    for (i, player) in lobby.players.iter().enumerate() {
+        let mut row = format!("{}. {}", i + 1, player.name);
+        if i == 0 {
+            row.push_str(" (host)");
+        }
+        if player.name == lobby.me {
+            row.push_str(" (you)");
+        }
+        if !player.connected {
+            row.push_str(" (away)");
+        }
+        let y = layout.first_row.y + i as f32 * layout.row_step;
+        let color = if player.connected { WHITE } else { GRAY };
+        draw_text(&row, layout.first_row.x, y, 26.0 * s, color);
+    }
+    let hint = "Explorers are dealt in this order. Esc leaves the table.";
+    draw_text(hint, layout.hint.x, layout.hint.y, 20.0 * s, GRAY);
+    match lobby.control {
+        Control::You => draw_button(layout.start, "Start", start_lit, s),
+        _ => {
+            let line = format!("Waiting for {} to start", host.name);
+            let y = layout.start.y + layout.start.h / 2.0 + 9.0 * s;
+            draw_text(&line, layout.start.x, y, 26.0 * s, LIGHTGRAY);
+        }
     }
 }
