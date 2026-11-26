@@ -1,0 +1,91 @@
+# .github/workflows/release.yml
+# Push a tag like v0.2.0 and this builds Windows and Linux copies and attaches them to a
+# GitHub Release. Free on public repos (and within the free minutes on private ones).
+# Run it by hand (workflow_dispatch) to get the archives as job artifacts without a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04, not latest: an older glibc runs on more friends' distros.
+          - os: ubuntu-22.04
+            exe: hex-crawler
+            archive: hex-crawler-linux-x86_64.tar.gz
+          - os: windows-latest
+            exe: hex-crawler.exe
+            archive: hex-crawler-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Read by net::version(). Two copies of one release always agree; a dev build never
+      # matches a release by accident.
+      HEX_CRAWLER_BUILD: ${{ github.ref_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          mkdir -p dist/hex-crawler
+          cp target/release/${{ matrix.exe }} dist/hex-crawler/
+          cp PLAYING.md dist/hex-crawler/
+          cd dist
+          if [[ "${{ matrix.archive }}" == *.zip ]]; then
+            7z a "${{ matrix.archive }}" hex-crawler
+          else
+            tar czf "${{ matrix.archive }}" hex-crawler   # tar keeps the exec bit
+          fi
+
+      # The exe must start from a folder that has no assets/ next to it. It loads every
+      # embedded asset, then HEX_CRAWLER_PICKCHECK exits after the first frame.
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri
+          cd "$(mktemp -d)" && tar xzf "$GITHUB_WORKSPACE/dist/${{ matrix.archive }}"
+          HEX_CRAWLER_PICKCHECK=1 xvfb-run -a ./hex-crawler/hex-crawler
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/${{ matrix.archive }}
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --generate-notes

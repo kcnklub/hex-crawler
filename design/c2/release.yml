@@ -1,0 +1,100 @@
+# .github/workflows/release.yml
+# Push a tag like v0.2.0 (it must equal Cargo.toml's version) -> Windows zip + Linux tar.gz on
+# a GitHub release. workflow_dispatch builds the same files as run artifacts without publishing,
+# which is how the workflow itself is verified before the first real tag.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: hex-crawler-windows-x86_64
+            exe: hex-crawler.exe
+            pack: zip
+          # Oldest hosted Ubuntu: the binary links the runner's glibc, so building on the oldest
+          # keeps it running on most friends' distros.
+          - os: ubuntu-22.04
+            name: hex-crawler-linux-x86_64
+            exe: hex-crawler
+            pack: tar
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          crate=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          test "v$crate" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != crate v$crate"; exit 1; }
+
+      - name: Install Rust stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test
+        run: cargo test --locked --release        # includes the loopback host+join tests
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir "${{ matrix.name }}"
+          cp "target/release/${{ matrix.exe }}" "${{ matrix.name }}/"
+          cp docs/HOW-TO-PLAY.txt "${{ matrix.name }}/"     # host/join, port 7777, Tailscale, firewall
+
+      - name: Pack
+        shell: bash
+        run: |
+          if [ "${{ matrix.pack }}" = zip ]; then
+            7z a "${{ matrix.name }}.zip" "${{ matrix.name }}"
+          else
+            tar czf "${{ matrix.name }}.tar.gz" "${{ matrix.name }}"   # keeps the exec bit
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            ${{ matrix.name }}.zip
+            ${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes --title "$GITHUB_REF_NAME"
