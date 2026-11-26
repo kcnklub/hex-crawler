@@ -12,7 +12,44 @@ use crate::board::Terrain;
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::roster::Rgb;
-use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
+use crate::view::{
+    HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, is_explorer, placements, screen_right,
+    standee_height, wall_span, world_of,
+};
+
+const LABELS: [&str; 7] = ["JD", "TP", "EL", "PV", "UR", "DG", "AS"];
+
+/// Explorer art by roster label. A missing file leaves no entry, and drawing falls back to a
+/// card in the roster colour.
+#[derive(Default)]
+pub struct Art {
+    portraits: std::collections::HashMap<&'static str, Texture2D>,
+    figures: std::collections::HashMap<&'static str, Texture2D>,
+}
+
+impl Art {
+    pub async fn load() -> Art {
+        let dir = std::env::var("HEX_CRAWLER_ART_DIR")
+            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/explorers").into());
+        let mut art = Art::default();
+        for label in LABELS {
+            for (suffix, map) in [
+                ("portrait", &mut art.portraits),
+                ("figure", &mut art.figures),
+            ] {
+                let path = format!("{dir}/{label}_{suffix}.png");
+                match load_texture(&path).await {
+                    Ok(t) => {
+                        t.set_filter(FilterMode::Linear);
+                        map.insert(label, t);
+                    }
+                    Err(_) => eprintln!("no art at {path}, using the roster colour"),
+                }
+            }
+        }
+        art
+    }
+}
 
 const TILE_DEPTH: f32 = 0.25;
 const INLAY_LIFT: f32 = 0.015; // tile top face rises this far above y = 0
@@ -177,7 +214,16 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 
 /// Pass 1, under `set_camera(view)`. Opaque first (tiles, cover, spheres), translucent last
 /// (hints, shadows, rings): the depth buffer is written by everything, so order is the contract.
-pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover: Option<Pick>) {
+pub fn draw_world(
+    game: &Game,
+    spheres: &SphereMesh,
+    uses: &[AbilityUse],
+    hover: Option<Pick>,
+    art: &Art,
+    eye: Vec3,
+) {
+    let look = Look::current();
+    let as_orb = |p: &Placement| look == Look::Orbs || !is_explorer(game, p.id);
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
@@ -231,7 +277,7 @@ pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover:
         draw_wall(from, to);
     }
     let placed = placements(game);
-    for p in &placed {
+    for p in placed.iter().filter(|p| as_orb(p)) {
         spheres.draw(
             p.centre,
             p.radius,
@@ -263,7 +309,9 @@ pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover:
     let active = game.active_unit();
     for p in &placed {
         let (g, r) = (p.base(), p.radius);
-        flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
+        if look != Look::Tokens || as_orb(p) {
+            flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
+        }
         if let Some(&(_, color)) = marks.iter().find(|(t, _)| *t == Target::Unit(p.id)) {
             flat_ring(g, r + 0.06, r + 0.14, 24, HINT_Y + 0.005, color);
         }
@@ -295,6 +343,117 @@ pub fn draw_world(game: &Game, spheres: &SphereMesh, uses: &[AbilityUse], hover:
         }
         None => {}
     }
+
+    // Cards drawn last, far to near: their see-through corners still write depth, so anything
+    // drawn after them behind would vanish.
+    let mut cards: Vec<&Placement> = placed.iter().filter(|p| !as_orb(p)).collect();
+    cards.sort_by(|a, b| b.base().distance(eye).total_cmp(&a.base().distance(eye)));
+    for p in cards {
+        let kind = game.unit(p.id).unwrap().kind;
+        let label = stats(kind).label;
+        let color = kind_color(kind);
+        match look {
+            Look::Standees => draw_standee(p, art.figures.get(label), color, eye),
+            Look::Tokens => draw_token(p, art.portraits.get(label), color, eye),
+            Look::Orbs => {}
+        }
+    }
+}
+
+fn quad(corners: [Vec3; 4], uvs: [Vec2; 4], color: Color, texture: Option<Texture2D>) {
+    let vertices = corners
+        .iter()
+        .zip(uvs)
+        .map(|(&p, uv)| Vertex::new2(p, uv, color))
+        .collect();
+    draw_mesh(&Mesh {
+        vertices,
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture,
+    });
+}
+
+fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3) {
+    let base = p.base() + vec3(0.0, HINT_Y + 0.01, 0.0);
+    flat_ring(
+        p.base(),
+        0.7 * p.radius,
+        0.9 * p.radius,
+        24,
+        HINT_Y + 0.008,
+        color,
+    );
+    let f = facing(base, eye);
+    let height = standee_height(p.radius);
+    let half_width = match figure {
+        Some(t) => 0.5 * height * t.width() / t.height(),
+        None => p.radius,
+    };
+    let right = screen_right(f) * half_width;
+    let up = vec3(0.0, height, 0.0);
+    let corners = [
+        base - right + up,
+        base + right + up,
+        base + right,
+        base - right,
+    ];
+    let uvs = [
+        vec2(0.0, 0.0),
+        vec2(1.0, 0.0),
+        vec2(1.0, 1.0),
+        vec2(0.0, 1.0),
+    ];
+    match figure {
+        Some(t) => quad(corners, uvs, WHITE, Some(t.clone())),
+        None => {
+            let dark = Color::new(color.r * 0.4, color.g * 0.4, color.b * 0.4, 1.0);
+            quad(corners, uvs, dark, None);
+            let inset = |c: Vec3, sx: f32, sy: f32| c + right * 0.12 * sx + up * 0.08 * sy;
+            let inner = [
+                inset(corners[0], 1.0, -1.0),
+                inset(corners[1], -1.0, -1.0),
+                inset(corners[2], -1.0, 1.0),
+                inset(corners[3], 1.0, 1.0),
+            ];
+            let nudge = f * 0.002;
+            quad(inner.map(|c| c + nudge), uvs, color, None);
+        }
+    }
+}
+
+fn draw_token(p: &Placement, portrait: Option<&Texture2D>, color: Color, eye: Vec3) {
+    let c = vec3(p.centre.x, TOKEN_Y, p.centre.z);
+    let r = p.radius;
+    flat_ring(
+        c,
+        0.0,
+        r + 0.02,
+        32,
+        TOKEN_Y - 0.01,
+        Color::new(0.0, 0.0, 0.0, 1.0),
+    );
+    let away = -facing(c, eye);
+    let right = screen_right(-away);
+    let n = 32;
+    let mut vertices = vec![Vertex::new2(c, vec2(0.5, 0.5), WHITE)];
+    let tint = if portrait.is_some() { WHITE } else { color };
+    vertices[0].color = tint.into();
+    for k in 0..=n {
+        let a = TAU * k as f32 / n as f32;
+        let pos = c + (right * a.cos() + away * a.sin()) * (0.88 * r);
+        vertices.push(Vertex::new2(
+            pos,
+            vec2(0.5 + 0.5 * a.cos(), 0.5 - 0.5 * a.sin()),
+            tint,
+        ));
+    }
+    let indices = (1..=n as u16).flat_map(|k| [0, k, k + 1]).collect();
+    draw_mesh(&Mesh {
+        vertices,
+        indices,
+        texture: portrait.cloned(),
+    });
+    flat_ring(c, 0.86 * r, r, 32, TOKEN_Y + 0.003, color);
 }
 
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
@@ -304,7 +463,7 @@ pub fn draw_nameplates(game: &Game, view: &View, hud: &HudLayout) {
     let mut plates: Vec<_> = placements(game)
         .into_iter()
         .filter_map(|p| {
-            let top = view.project(p.top())?;
+            let top = view.project(p.plate_anchor(game, view.eye))?;
             Some((view.eye.distance(p.centre), top, p.slot, game.unit(p.id)?))
         })
         .collect();
@@ -350,8 +509,18 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
-pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim) {
-    draw_initiative(game, hud);
+pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim, art: &Art) {
+    draw_initiative(game, hud, art);
+    let s = hud.scale;
+    let look = format!("Look: {} (P to switch)", Look::current().name());
+    let d = measure_text(&look, None, (18.0 * s) as u16, 1.0);
+    draw_text(
+        &look,
+        hud.side_panel.x - d.width - 12.0 * s,
+        hud.top_bar.bottom() + 24.0 * s,
+        18.0 * s,
+        YELLOW,
+    );
     draw_side_panel(game, hud);
     draw_controls(game, hud, aim);
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
@@ -359,7 +528,7 @@ pub fn draw_hud(game: &Game, hud: &HudLayout, aim: Aim) {
     }
 }
 
-fn draw_initiative(game: &Game, hud: &HudLayout) {
+fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
     let s = hud.scale;
     let bar = hud.top_bar;
     // Bars are opaque because the board renders full-window and bars swallow clicks.
@@ -367,7 +536,7 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
     draw_text(
         format!("Round {}", game.round.number),
         20.0 * s,
-        42.0 * s,
+        54.0 * s,
         26.0 * s,
         WHITE,
     );
@@ -378,49 +547,125 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
         let Some(first) = members.first() else {
             continue;
         };
-        let rect = Rect::new(x, 15.0 * s, 52.0 * s, 44.0 * s);
-        let mut color = kind_color(first.kind);
-        if i < game.round.index {
-            color.a = 0.35;
-        }
-        draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
+        let done = i < game.round.index;
+        let rect = match turn {
+            Turn::Unit(_) => Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s),
+            Turn::Group(_) => Rect::new(x, 26.0 * s, 52.0 * s, 44.0 * s),
+        };
         if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(
-                rect.x - 3.0 * s,
-                rect.y - 3.0 * s,
-                rect.w + 6.0 * s,
-                rect.h + 6.0 * s,
+                rect.x - 4.0 * s,
+                rect.y - 4.0 * s,
+                rect.w + 8.0 * s,
+                rect.h + 8.0 * s,
                 4.0 * s,
                 WHITE,
             );
         }
-        let label = match turn {
-            Turn::Unit(id) => short_label(first.kind, id),
-            Turn::Group(_) => format!("Dx{}", members.len()),
-        };
-        draw_text(label, rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
-        if let Turn::Group(_) = turn {
-            let pip_w = (rect.w - 8.0 * s) / members.len() as f32;
-            for (k, u) in members.iter().enumerate() {
-                let acted = i < game.round.index
-                    || (i == game.round.index && active.is_some_and(|a| u.id < a));
-                let pip = if Some(u.id) == active {
-                    WHITE
-                } else if acted {
-                    Color::new(0.0, 0.0, 0.0, 0.25)
-                } else {
-                    BLACK
-                };
-                draw_rectangle(
-                    rect.x + 4.0 * s + k as f32 * pip_w,
-                    rect.y + rect.h - 9.0 * s,
-                    pip_w - 2.0 * s,
-                    5.0 * s,
-                    pip,
-                );
+        match turn {
+            Turn::Unit(id) => draw_portrait_card(rect, first, id, done, art, s),
+            Turn::Group(_) => {
+                let mut color = kind_color(first.kind);
+                if done {
+                    color.a = 0.35;
+                }
+                draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
+                let label = format!("Dx{}", members.len());
+                draw_text(label, rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
+                let pip_w = (rect.w - 8.0 * s) / members.len() as f32;
+                for (k, u) in members.iter().enumerate() {
+                    let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
+                    let pip = if Some(u.id) == active {
+                        WHITE
+                    } else if acted {
+                        Color::new(0.0, 0.0, 0.0, 0.25)
+                    } else {
+                        BLACK
+                    };
+                    draw_rectangle(
+                        rect.x + 4.0 * s + k as f32 * pip_w,
+                        rect.y + rect.h - 9.0 * s,
+                        pip_w - 2.0 * s,
+                        5.0 * s,
+                        pip,
+                    );
+                }
             }
         }
-        x += 62.0 * s;
+        x += rect.w + 12.0 * s;
+    }
+}
+
+/// Portrait on top, roster-colour frame, label and id, hp pips along the bottom.
+fn draw_portrait_card(
+    rect: Rect,
+    u: &crate::game::Unit,
+    id: UnitId,
+    done: bool,
+    art: &Art,
+    s: f32,
+) {
+    let st = stats(u.kind);
+    let color = kind_color(u.kind);
+    let fade = if done { 0.4 } else { 1.0 };
+    let frame = Color::new(color.r, color.g, color.b, fade);
+    draw_rectangle(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        Color::new(0.05, 0.05, 0.06, 1.0),
+    );
+    let b = 3.0 * s;
+    let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
+    match art.portraits.get(st.label) {
+        Some(t) => draw_texture_ex(
+            t,
+            pic.x,
+            pic.y,
+            Color::new(1.0, 1.0, 1.0, fade),
+            DrawTextureParams {
+                dest_size: Some(vec2(pic.w, pic.h)),
+                ..Default::default()
+            },
+        ),
+        None => {
+            draw_rectangle(pic.x, pic.y, pic.w, pic.h, frame);
+            draw_text(
+                st.label,
+                pic.x + 10.0 * s,
+                pic.y + 34.0 * s,
+                28.0 * s,
+                BLACK,
+            );
+        }
+    }
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, b * 2.0, frame);
+    let label = short_label(u.kind, id);
+    let size = 16.0 * s;
+    let d = measure_text(&label, None, size as u16, 1.0);
+    draw_text(
+        &label,
+        rect.x + (rect.w - d.width) / 2.0,
+        pic.bottom() + 12.0 * s,
+        size,
+        Color::new(1.0, 1.0, 1.0, fade),
+    );
+    let max = st.max_hp.max(1);
+    let pip_w = (rect.w - 2.0 * b - 4.0 * s) / max as f32;
+    for k in 0..max {
+        let c = if k < u.hp {
+            Color::new(0.2, 0.85, 0.3, fade)
+        } else {
+            Color::new(0.3, 0.1, 0.1, fade)
+        };
+        draw_rectangle(
+            rect.x + b + 2.0 * s + k as f32 * pip_w,
+            rect.bottom() - b - 7.0 * s,
+            pip_w - 1.5 * s,
+            5.0 * s,
+            c,
+        );
     }
 }
 
