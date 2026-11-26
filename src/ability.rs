@@ -17,14 +17,11 @@ pub struct Ability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Walk up to `max_distance` hexes, around walls, enemies and full friendly hexes.
-    Move {
-        max_distance: u32,
-    },
+    Move { max_distance: u32 },
+    /// Roll the dice for the target's distance against an enemy in sight.
     Attack(Attack),
     /// Restore up to `hp` to the user. Only the user can be healed, never a friend.
-    Heal {
-        hp: i32,
-    },
+    Heal { hp: i32 },
 }
 
 /// What an ability is used on.

@@ -1,5 +1,6 @@
 use crate::rng::Rng;
 
+/// A die whose lowest `miss_faces` miss, the next `hit_faces` hit, and the rest crit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActionDie {
     pub faces: u8,
@@ -78,6 +79,7 @@ impl ActionDie {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dice {
     One(ActionDie),
+    /// Roll the die twice and keep the better outcome, the first roll on a tie.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
@@ -137,9 +139,12 @@ impl Reach {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttackBand {
     pub max_distance: Reach,
+    /// `None` means no attack at this range.
     pub dice: Option<Dice>,
 }
 
+/// Bands nearest first. A distance uses the first band that covers it. Built only by
+/// `AttackTable::new`, so a bad table in a const fails the build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttackTable {
     bands: &'static [AttackBand],
@@ -262,6 +267,7 @@ impl Outcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttackRoll {
+    /// The face the kept die showed.
     pub roll: u8,
     pub outcome: Outcome,
 }
