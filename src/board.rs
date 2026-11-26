@@ -403,7 +403,7 @@ mod tests {
             for &a in &open {
                 for &b in open
                     .iter()
-                    .filter(|&&b| a.distance(b) <= EXPLORER_ATTACK.table.max_distance())
+                    .filter(|&&b| EXPLORER_ATTACK.table.max_distance().covers(a.distance(b)))
                 {
                     assert_eq!(
                         board.has_line_of_sight(a, b),

@@ -43,7 +43,7 @@ impl HudLayout {
             Rect::new(30.0 * s + i as f32 * (die + 12.0 * s), dice_y, die, die)
         });
         let end_x = dice[3].right() + 24.0 * s;
-        let panel_w = (365.0 * s).min(0.4 * screen.x);
+        let panel_w = (400.0 * s).min(0.4 * screen.x);
         let panel_top = top_bar.h + m;
         let tray = Rect::new(0.0, dice_y - m, screen.x, screen.y - dice_y + m);
         HudLayout {

@@ -1,4 +1,6 @@
-use crate::attack::{Attack, AttackOdds, AttackTable};
+#[cfg(test)]
+use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice};
+use crate::attack::{Attack, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 
@@ -18,7 +20,7 @@ pub struct Ability {
 pub enum Effect {
     /// Walk up to `max_distance` hexes, around walls, enemies and full friendly hexes.
     Move { max_distance: u32 },
-    /// Roll one d6 against an enemy in sight, with odds by distance.
+    /// Roll the dice for the target's distance against an enemy in sight.
     Attack(Attack),
     /// Restore up to `hp` to the user. Only the user can be healed, never a friend.
     Heal { hp: i32 },
@@ -51,11 +53,14 @@ impl Ability {
         } else {
             format!("die {}+", self.min_die)
         };
-        let header = |reach: String| format!("{}: {cost}, up to {reach}", self.name);
+        let header = |reach: String| format!("{}: {cost}, {reach}", self.name);
         match self.effect {
-            Effect::Move { max_distance } => vec![header(hexes(max_distance))],
+            Effect::Move { max_distance } => vec![header(format!("up to {}", hexes(max_distance)))],
             Effect::Attack(attack) => {
-                let reach = format!("{} in sight", hexes(attack.table.max_distance()));
+                let reach = match attack.table.max_distance() {
+                    Reach::Hexes(max) => format!("up to {} in sight", hexes(max)),
+                    Reach::AnyInSight => "any distance in sight".to_string(),
+                };
                 std::iter::once(header(reach))
                     .chain(attack.rules_lines())
                     .collect()
@@ -93,7 +98,23 @@ impl Loadout {
                     assert!(max_distance >= 1, "a move must reach at least one hex")
                 }
                 Effect::Heal { hp } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
-                Effect::Attack(_) => {}
+                Effect::Attack(attack) => {
+                    let volleys = attack.volleys;
+                    assert!(
+                        volleys.is_empty() || volleys[0].min_die == ability.min_die,
+                        "an ability's min_die is its first volley's min_die"
+                    );
+                    let mut v = 0;
+                    while v < volleys.len() {
+                        assert!(volleys[v].attacks >= 1, "a volley has at least 1 attack");
+                        assert!(volleys[v].min_die <= 6, "min_die must be a d6 face");
+                        assert!(
+                            v == 0 || volleys[v].min_die > volleys[v - 1].min_die,
+                            "volleys must cost more in order"
+                        );
+                        v += 1;
+                    }
+                }
             }
             i += 1;
         }
@@ -124,33 +145,46 @@ impl Loadout {
     }
 }
 
+#[cfg(test)]
 pub const EXPLORER_ATTACK: Attack = Attack {
     table: AttackTable::new(&[
-        AttackOdds {
-            max_distance: 1,
-            min_hit_roll: 1,
-            min_crit_roll: 6,
+        AttackBand {
+            max_distance: Reach::Hexes(1),
+            dice: Some(Dice::One(ActionDie {
+                faces: 6,
+                miss_faces: 0,
+                hit_faces: 5,
+            })),
         },
-        AttackOdds {
-            max_distance: 3,
-            min_hit_roll: 3,
-            min_crit_roll: 6,
+        AttackBand {
+            max_distance: Reach::Hexes(3),
+            dice: Some(Dice::One(ActionDie {
+                faces: 6,
+                miss_faces: 2,
+                hit_faces: 3,
+            })),
         },
-        AttackOdds {
-            max_distance: 6,
-            min_hit_roll: 5,
-            min_crit_roll: 6,
+        AttackBand {
+            max_distance: Reach::Hexes(6),
+            dice: Some(Dice::One(D6)),
         },
     ]),
     hit_damage: 1,
     crit_damage: 3,
+    volleys: &[],
 };
 
-pub const MOVE: Ability = Ability {
-    name: "Move",
-    min_die: 1,
-    effect: Effect::Move { max_distance: 3 },
-};
+pub const fn move_up_to(max_distance: u32) -> Ability {
+    Ability {
+        name: "Move",
+        min_die: 1,
+        effect: Effect::Move { max_distance },
+    }
+}
+
+#[cfg(test)]
+pub const MOVE: Ability = move_up_to(3);
+#[cfg(test)]
 pub const ATTACK: Ability = Ability {
     name: "Attack",
     min_die: 3,
@@ -161,6 +195,7 @@ pub const HEAL: Ability = Ability {
     min_die: 1,
     effect: Effect::Heal { hp: 1 },
 };
+#[cfg(test)]
 pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAL]);
 
 #[cfg(test)]
@@ -168,13 +203,17 @@ pub const HEAVY_ATTACK: Ability = Ability {
     name: "Heavy attack",
     min_die: 3,
     effect: Effect::Attack(Attack {
-        table: AttackTable::new(&[AttackOdds {
-            max_distance: 1,
-            min_hit_roll: 1,
-            min_crit_roll: 6,
+        table: AttackTable::new(&[AttackBand {
+            max_distance: Reach::Hexes(1),
+            dice: Some(Dice::One(ActionDie {
+                faces: 6,
+                miss_faces: 0,
+                hit_faces: 5,
+            })),
         }]),
         hit_damage: 2,
         crit_damage: 4,
+        volleys: &[],
     }),
 };
 
@@ -226,5 +265,21 @@ mod tests {
     #[should_panic(expected = "1 to MAX_ABILITIES")]
     fn a_loadout_past_max_abilities_is_rejected() {
         Loadout::new(&[MOVE, MOVE, MOVE, MOVE, MOVE]);
+    }
+
+    #[test]
+    #[should_panic(expected = "first volley's min_die")]
+    fn a_volley_cheaper_than_its_ability_is_rejected() {
+        Loadout::new(&[Ability {
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                volleys: &[crate::attack::Volley {
+                    min_die: 3,
+                    attacks: 2,
+                }],
+                ..EXPLORER_ATTACK
+            }),
+            ..ATTACK
+        }]);
     }
 }
