@@ -7,12 +7,10 @@ use std::f32::consts::{PI, TAU};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::ability::{Effect, Target};
+use crate::ability::{Effect, HealReach, Target};
 use crate::board::Terrain;
-use crate::game::{
-    AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Kind, Phase, Turn, UnitId, stats,
-};
-use crate::hud::{Aim, HudHit, HudLayout};
+use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
+use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::roster::Rgb;
 use crate::view::{HEX_R, Pick, View, placements, wall_span, world_of};
 
@@ -37,6 +35,7 @@ const WALL_THICK: f32 = 0.10 * HEX_R;
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
 const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
 const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
+const HEAL_FRIENDS_HINT: Color = Color::new(0.72, 0.52, 1.0, 1.0);
 const SHADOW: Color = Color::new(0.0, 0.0, 0.0, 0.35);
 const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
 pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
@@ -50,7 +49,14 @@ fn hint_color(effect: Effect) -> Color {
     match effect {
         Effect::Move { .. } => MOVE_HINT,
         Effect::Attack(_) => ATTACK_HINT,
-        Effect::Heal { .. } => HEAL_HINT,
+        Effect::Heal {
+            reach: HealReach::SelfOnly,
+            ..
+        } => HEAL_HINT,
+        Effect::Heal {
+            reach: HealReach::Friends { .. },
+            ..
+        } => HEAL_FRIENDS_HINT,
     }
 }
 
@@ -421,18 +427,14 @@ fn draw_initiative(game: &Game, hud: &HudLayout) {
 fn draw_side_panel(game: &Game, hud: &HudLayout) {
     let s = hud.scale;
     let p = hud.side_panel;
-    let x = p.x + 14.0 * s;
+    let text = hud.panel_text();
+    let fit = |line: &str| {
+        wrap(line, text.width, |t| {
+            measure_text(t, None, text.size as u16, 1.0).width
+        })
+    };
     draw_rectangle(p.x, p.y, p.w, p.h, PANEL);
-    draw_text("Log", x, p.y + 28.0 * s, 24.0 * s, WHITE);
-    for (i, line) in game.log.iter().rev().take(6).rev().enumerate() {
-        draw_text(
-            line,
-            x,
-            p.y + (60.0 + i as f32 * 24.0) * s,
-            18.0 * s,
-            LIGHTGRAY,
-        );
-    }
+    draw_text("Log", text.x, p.y + 28.0 * s, 24.0 * s, WHITE);
     let status = match &game.phase {
         Phase::ExplorerActivation { unit, .. } => {
             format!("{}'s activation", game.unit(*unit).unwrap().label())
@@ -451,23 +453,33 @@ fn draw_side_panel(game: &Game, hud: &HudLayout) {
         Phase::Victory => "VICTORY! Press R to play again".into(),
         Phase::Defeat => "DEFEAT. Press R to try again".into(),
     };
-    draw_text(&status, x, p.y + 240.0 * s, 20.0 * s, YELLOW);
-    let rules = game
-        .shown_explorer()
-        .into_iter()
-        .flat_map(|u| {
-            let s = stats(u.kind);
-            std::iter::once(format!("{}:", s.name)).chain(
-                s.loadout()
-                    .into_iter()
-                    .flat_map(|l| l.abilities().iter().flat_map(|a| a.rules_lines())),
-            )
-        })
-        .chain([format!(
-            "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
-        )]);
-    for (i, line) in rules.enumerate() {
-        draw_text(line, x, p.y + (290.0 + i as f32 * 22.0) * s, 18.0 * s, GRAY);
+    let rules: Vec<String> = panel_rules(game.shown_explorer().map(|u| stats(u.kind)))
+        .iter()
+        .flat_map(|line| fit(line))
+        .collect();
+    let rules_top = text.rules_top(rules.len());
+    for (i, line) in rules.iter().enumerate() {
+        draw_text(
+            line,
+            text.x,
+            rules_top + i as f32 * text.rule_step,
+            text.size,
+            GRAY,
+        );
+    }
+    let status_y = text.status_y(rules.len());
+    draw_text(&status, text.x, status_y, 20.0 * s, YELLOW);
+    let log_rows = text.log_rows(rules.len());
+    let recent = &game.log[game.log.len().saturating_sub(log_rows)..];
+    let log: Vec<String> = recent.iter().flat_map(|line| fit(line)).collect();
+    for (i, line) in log[log.len().saturating_sub(log_rows)..].iter().enumerate() {
+        draw_text(
+            line,
+            text.x,
+            text.log_top + i as f32 * text.log_step,
+            text.size,
+            LIGHTGRAY,
+        );
     }
 }
 
@@ -499,7 +511,7 @@ fn draw_controls(game: &Game, hud: &HudLayout, aim: Aim) {
         );
     }
     let help = [
-        "Click a die (1-4), then a highlighted target. Space ends the activation.",
+        "Click a die, then a highlighted target. Space ends the activation.",
         "Camera: right-drag orbit, middle-drag or WASD pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
     ];
     for (line, at) in help.iter().zip(hud.help) {

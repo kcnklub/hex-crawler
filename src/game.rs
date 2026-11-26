@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::ability::{Effect, Loadout, Target};
-use crate::attack::{Attack, AttackRoll};
+use crate::ability::{Effect, HealReach, Loadout, Target};
+use crate::attack::{Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::hex::Hex;
@@ -69,7 +69,10 @@ pub enum Side {
 /// Explorers are played with action dice and their kind's abilities; enemies act on their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    Explorer(Loadout),
+    Explorer {
+        loadout: Loadout,
+        action_dice: usize,
+    },
     Enemy,
 }
 
@@ -85,14 +88,14 @@ pub struct Stats {
 impl Stats {
     pub fn side(&self) -> Side {
         match self.role {
-            Role::Explorer(_) => Side::Explorers,
+            Role::Explorer { .. } => Side::Explorers,
             Role::Enemy => Side::Enemies,
         }
     }
 
     pub fn loadout(&self) -> Option<Loadout> {
         match self.role {
-            Role::Explorer(loadout) => Some(loadout),
+            Role::Explorer { loadout, .. } => Some(loadout),
             Role::Enemy => None,
         }
     }
@@ -116,7 +119,10 @@ pub fn stats(kind: Kind) -> Stats {
             name: "Test Explorer",
             max_hp: 4,
             size: Size::Medium,
-            role: Role::Explorer(crate::ability::TEST_ABILITIES),
+            role: Role::Explorer {
+                loadout: crate::ability::TEST_ABILITIES,
+                action_dice: crate::roster::GENERIC.action_dice,
+            },
             color: crate::roster::GENERIC.color,
             label: "T",
         },
@@ -128,7 +134,10 @@ fn character_stats(c: &Character) -> Stats {
         name: c.name,
         max_hp: c.max_hp,
         size: c.size,
-        role: Role::Explorer(c.loadout),
+        role: Role::Explorer {
+            loadout: c.loadout,
+            action_dice: c.action_dice,
+        },
         color: c.color,
         label: c.label,
     }
@@ -164,7 +173,6 @@ const EXPLORERS: usize = 4;
 const GROUP_SIZE: usize = 4;
 const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
-const DICE_PER_ACTIVATION: usize = 4;
 pub const DRONE_MAX_MOVE_DISTANCE: u32 = 2;
 pub const DRONE_MIN_HIT_ROLL: u8 = 4;
 const ENEMY_DELAY: f32 = 0.7;
@@ -405,8 +413,8 @@ impl Game {
     fn begin_activation(&mut self, id: UnitId, rng: &mut impl Rng) {
         let kind = self.unit(id).expect("activating a living unit").kind;
         self.phase = match stats(kind).role {
-            Role::Explorer(_) => {
-                let dice: Vec<Die> = (0..DICE_PER_ACTIVATION)
+            Role::Explorer { action_dice, .. } => {
+                let dice: Vec<Die> = (0..action_dice)
                     .map(|_| Die {
                         value: rng.d6(),
                         spent: false,
@@ -534,15 +542,33 @@ impl Game {
                 .into_iter()
                 .map(Target::Unit)
                 .collect(),
-            Effect::Heal { .. } => {
-                let healer = self.unit(user).expect("a living user");
-                if healer.hp < stats(healer.kind).max_hp {
-                    vec![Target::Unit(user)]
-                } else {
+            Effect::Heal { reach, .. } => {
+                if self.wounded_healed_by(user, reach).is_empty() {
                     vec![]
+                } else {
+                    vec![Target::Unit(user)]
                 }
             }
         }
+    }
+
+    fn wounded_healed_by(&self, user: UnitId, reach: HealReach) -> Vec<UnitId> {
+        let healer = self.unit(user).expect("a living user");
+        let friends = self.units.iter().filter(|u| {
+            u.id != user
+                && stats(u.kind).side() == Side::Explorers
+                && match reach {
+                    HealReach::SelfOnly => false,
+                    HealReach::Friends { max_distance } => {
+                        u.pos.distance(healer.pos) <= max_distance
+                    }
+                }
+        });
+        std::iter::once(healer)
+            .chain(friends)
+            .filter(|u| u.hp < stats(u.kind).max_hp)
+            .map(|u| u.id)
+            .collect()
     }
 
     fn attack_targets(&self, user: UnitId, attack: Attack) -> Vec<UnitId> {
@@ -619,8 +645,16 @@ impl Game {
                     .table
                     .dice_at(attacker.pos.distance(target_hex))
                     .expect("an offered target is in reach");
+                let torrent: Vec<UnitId> = self
+                    .units
+                    .iter()
+                    .filter(|u| attack.torrent && u.id != first && u.pos == target_hex)
+                    .filter(|u| stats(u.kind).side() != side)
+                    .map(|u| u.id)
+                    .collect();
+                let volley = attack.volley(die);
                 let mut victim = first;
-                for _ in 0..attack.attacks(die) {
+                for _ in 0..volley.attacks {
                     let Some(next) = self
                         .unit(victim)
                         .or_else(|| self.enemy_on(target_hex, side))
@@ -629,24 +663,52 @@ impl Game {
                         break;
                     };
                     victim = next;
-                    let AttackRoll { roll, outcome } = dice.roll(rng);
-                    let victim_label = self.unit(victim).unwrap().label();
-                    self.say(format!(
-                        "{label} {} {victim_label} (rolled {roll})",
-                        outcome.verb()
-                    ));
-                    self.change_hp(victim, -attack.damage(outcome));
+                    self.strike(&label, victim, attack, dice, volley.reroll_misses, rng);
+                }
+                for victim in torrent {
+                    if self.unit(victim).is_some() {
+                        self.strike(&label, victim, attack, dice, volley.reroll_misses, rng);
+                    }
                 }
                 self.outcome_reached();
             }
-            Effect::Heal { hp } => {
-                let healer = self.unit(user).unwrap();
-                let restored = hp.min(stats(healer.kind).max_hp - healer.hp);
-                let label = healer.label();
-                self.say(format!("{label} heals {label} for {restored}"));
-                self.change_hp(user, hp);
+            Effect::Heal { hp, reach } => {
+                let label = self.unit(user).unwrap().label();
+                for id in self.wounded_healed_by(user, reach) {
+                    let patient = self.unit(id).unwrap();
+                    let restored = hp.min(stats(patient.kind).max_hp - patient.hp);
+                    self.say(format!("{label} heals {} for {restored}", patient.label()));
+                    self.change_hp(id, hp);
+                }
             }
         }
+    }
+
+    fn strike(
+        &mut self,
+        attacker: &str,
+        victim: UnitId,
+        attack: Attack,
+        dice: Dice,
+        reroll_misses: bool,
+        rng: &mut impl Rng,
+    ) {
+        let AttackRoll { roll, mut outcome } = dice.roll(rng);
+        let victim_label = self.unit(victim).unwrap().label();
+        self.say(format!(
+            "{attacker} {} {victim_label} (rolled {roll})",
+            outcome.verb()
+        ));
+        if reroll_misses && outcome == Outcome::Miss {
+            let reroll = dice.roll(rng);
+            outcome = reroll.outcome;
+            self.say(format!(
+                "{attacker} {} {victim_label} (re-rolled {})",
+                outcome.verb(),
+                reroll.roll
+            ));
+        }
+        self.change_hp(victim, -attack.damage(outcome));
     }
 
     /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.
@@ -849,14 +911,31 @@ mod tests {
         assert_eq!(seen, HashSet::from([2, 3, 4]));
     }
 
-    #[test]
-    fn activation_rolls_four_dice() {
-        let game = explorer_turn(vec![Unit::new(1, Kind::Explorer, h(0))], [1, 3, 5, 6]);
+    fn activation_roll(kind: Kind) -> Vec<u8> {
+        let game = explorer_turn(vec![Unit::new(1, kind, h(0))], [1, 3, 5, 6]);
         let Phase::ExplorerActivation { dice, .. } = &game.phase else {
             panic!()
         };
-        let values: Vec<u8> = dice.iter().map(|d| d.value).collect();
-        assert_eq!(values, vec![1, 3, 5, 6]);
+        dice.iter().map(|d| d.value).collect()
+    }
+
+    #[test]
+    fn ur_025_rolls_three_activation_dice_and_the_others_roll_four() {
+        use crate::roster::{ESPERN_LOCARNO, JANUS_DRAIK, PIOUS_VORNE, TADDEUS_THE_PURIFIER};
+        assert_eq!(activation_roll(UR_025), [1, 3, 5]);
+        for c in [
+            &JANUS_DRAIK,
+            &TADDEUS_THE_PURIFIER,
+            &ESPERN_LOCARNO,
+            &PIOUS_VORNE,
+        ] {
+            assert_eq!(
+                activation_roll(Kind::Character(c)),
+                [1, 3, 5, 6],
+                "{}",
+                c.name
+            );
+        }
     }
 
     #[test]
@@ -1235,6 +1314,59 @@ mod tests {
         let mut rng = Script(vec![5, 5]);
         heal(&mut game, 1, &mut rng).unwrap();
         assert_eq!(rng.0, [5, 5]);
+    }
+
+    const HEAL_FRIENDS_SLOT: usize = 4;
+
+    fn wounded(id: UnitId, kind: Kind, pos: Hex) -> Unit {
+        Unit {
+            hp: 1,
+            ..Unit::new(id, kind, pos)
+        }
+    }
+
+    #[test]
+    fn heal_friends_heals_the_user_and_explorers_within_reach_only() {
+        let mut game = explorer_turn(
+            vec![
+                wounded(1, Kind::TestExplorer, h(1)),
+                wounded(2, Kind::Explorer, h(2)),
+                wounded(3, Kind::Explorer, h(3)),
+                wounded(4, Kind::Drone, h(0)),
+            ],
+            [6, 1, 1, 1],
+        );
+        game.select_die(0);
+        heal_with(&mut game, HEAL_FRIENDS_SLOT, 1, &mut Script(vec![])).unwrap();
+        let hp = |id| game.unit(id).unwrap().hp;
+        assert_eq!([hp(1), hp(2), hp(3), hp(4)], [2, 2, 1, 1]);
+        assert_eq!(
+            game.log[game.log.len() - 2..],
+            [
+                "Test Explorer 1 heals Test Explorer 1 for 1",
+                "Test Explorer 1 heals Explorer 2 for 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn heal_friends_is_offered_on_yourself_only_while_someone_in_reach_is_wounded() {
+        let offered = |units: Vec<Unit>| {
+            let mut game = explorer_turn(units, [6, 1, 1, 1]);
+            game.select_die(0);
+            targets(&game, HEAL_FRIENDS_SLOT)
+        };
+        let user = || Unit::new(1, Kind::TestExplorer, h(1));
+        assert_eq!(
+            offered(vec![user(), wounded(2, Kind::Explorer, h(0))]),
+            [Target::Unit(1)],
+            "an adjacent friend is wounded"
+        );
+        assert!(
+            offered(vec![user(), wounded(2, Kind::Explorer, h(3))]).is_empty(),
+            "the only wounded friend is 2 hexes away"
+        );
+        assert!(offered(vec![user(), Unit::new(2, Kind::Explorer, h(1))]).is_empty());
     }
 
     #[test]
@@ -1637,5 +1769,234 @@ mod tests {
             ]
         );
         assert_eq!(game.unit(4).unwrap().hp, 3, "a lost attack hits nobody");
+    }
+
+    const SCOPED: Kind = Kind::Character(&Character {
+        loadout: Loadout::new(&[crate::ability::Ability {
+            name: "Scoped Shot",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                volleys: &[
+                    crate::attack::Volley {
+                        min_die: 1,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    crate::attack::Volley {
+                        min_die: 4,
+                        attacks: 1,
+                        reroll_misses: true,
+                    },
+                ],
+                ..EXPLORER_ATTACK
+            }),
+        }]),
+        ..crate::roster::GENERIC
+    });
+
+    fn scoped_shot(face: u8, rng: &mut Script) -> Game {
+        let mut game = explorer_turn(
+            vec![Unit::new(1, SCOPED, h(0)), Unit::new(2, Kind::Drone, h(2))],
+            [face, 1, 1, 1],
+        );
+        game.select_die(0);
+        let shot = AbilityUse {
+            ability: 0,
+            target: Target::Unit(2),
+        };
+        game.use_ability(shot, rng).unwrap();
+        game
+    }
+
+    fn roll_lines(game: &Game) -> Vec<&str> {
+        game.log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains("rolled "))
+            .collect()
+    }
+
+    #[test]
+    fn a_re_roll_tier_rolls_a_miss_again_and_the_second_roll_stands() {
+        let (miss, hit) = (0, 3);
+        let game = scoped_shot(4, &mut Script(vec![miss, hit]));
+        assert_eq!(
+            roll_lines(&game),
+            [
+                "Explorer 1 misses Spindle Drone 2 (rolled 1)",
+                "Explorer 1 hits Spindle Drone 2 (re-rolled 4)",
+            ]
+        );
+        assert_eq!(game.unit(2).unwrap().hp, 2);
+    }
+
+    #[test]
+    fn a_tier_without_re_roll_keeps_its_miss_and_draws_one_roll() {
+        let (miss, hit) = (0, 3);
+        let mut rng = Script(vec![miss, hit]);
+        let game = scoped_shot(3, &mut rng);
+        assert_eq!(
+            roll_lines(&game),
+            ["Explorer 1 misses Spindle Drone 2 (rolled 1)"]
+        );
+        assert_eq!(game.unit(2).unwrap().hp, 3);
+        assert_eq!(rng.0, [hit], "one attack roll drawn");
+    }
+
+    const VORNE: Kind = Kind::Character(&crate::roster::PIOUS_VORNE);
+    const UR_025: Kind = Kind::Character(&crate::roster::UR_025);
+
+    fn first_use_on(game: &Game, target: UnitId) -> Option<&'static str> {
+        let abilities = game.active_loadout().unwrap().abilities();
+        game.uses()
+            .into_iter()
+            .find(|u| u.target == Target::Unit(target))
+            .map(|u| abilities[u.ability].name)
+    }
+
+    #[test]
+    fn a_flamer_rolls_against_every_enemy_in_the_target_hex_and_no_other() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, VORNE, h(0)),
+                Unit::new(2, Kind::Drone, h(2)),
+                Unit::new(3, Kind::Drone, h(2)),
+                Unit::new(4, Kind::Drone, h(2)),
+                Unit::new(5, Kind::Drone, h(3)),
+            ],
+            [1, 1, 1, 1],
+        );
+        game.select_die(0);
+        assert_eq!(first_use_on(&game, 3), Some("Vindictor Flamer"));
+        let flamer = game
+            .uses()
+            .into_iter()
+            .find(|u| u.target == Target::Unit(3))
+            .unwrap();
+        game.use_ability(flamer, &mut Script(vec![11, 4, 0]))
+            .unwrap();
+        let rolls: Vec<&str> = game
+            .log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains(" (rolled "))
+            .collect();
+        assert_eq!(
+            rolls,
+            [
+                "Pious Vorne 1 crits Spindle Drone 3 (rolled 12)",
+                "Pious Vorne 1 hits Spindle Drone 2 (rolled 5)",
+                "Pious Vorne 1 misses Spindle Drone 4 (rolled 1)",
+            ]
+        );
+        assert_eq!(
+            game.unit(5).unwrap().hp,
+            3,
+            "an enemy in another hex is untouched"
+        );
+    }
+
+    #[test]
+    fn vorne_plainly_uses_cleansing_flames_on_a_6_and_the_chainblade_next_to_an_enemy_on_a_4() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, VORNE, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+            ],
+            [6, 4, 3, 1],
+        );
+        let plain_clicks = |game: &mut Game, die: usize| {
+            game.select_die(die);
+            [first_use_on(game, 2), first_use_on(game, 3)]
+        };
+        assert_eq!(
+            plain_clicks(&mut game, 0),
+            [Some("Vindictor Chainblade"), Some("Cleansing Flames")]
+        );
+        assert_eq!(
+            plain_clicks(&mut game, 1),
+            [Some("Vindictor Chainblade"), Some("Vindictor Flamer")]
+        );
+        assert_eq!(
+            plain_clicks(&mut game, 2),
+            [Some("Vindictor Flamer"), Some("Vindictor Flamer")]
+        );
+    }
+
+    #[test]
+    fn espern_plainly_uses_the_cane_next_to_an_enemy_on_a_4_and_the_third_eye_beyond() {
+        const ESPERN: Kind = Kind::Character(&crate::roster::ESPERN_LOCARNO);
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, ESPERN, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+            ],
+            [4, 3, 1, 1],
+        );
+        game.select_die(0);
+        assert_eq!(first_use_on(&game, 2), Some("Force-Orb Cane"));
+        assert_eq!(first_use_on(&game, 3), Some("The Third Eye"));
+        game.select_die(1);
+        assert_eq!(first_use_on(&game, 2), Some("The Third Eye"));
+    }
+
+    #[test]
+    fn ur_025_plainly_moves_1_hex_on_a_4_and_only_rush_reaches_2_hexes() {
+        let mut game = explorer_turn(
+            vec![Unit::new(1, UR_025, h(0)), Unit::new(2, Kind::Drone, h(10))],
+            [4, 3, 1, 1],
+        );
+        let first_use_on_hex = |game: &mut Game, die: usize, hex: Hex| {
+            game.select_die(die);
+            let abilities = game.active_loadout().unwrap().abilities();
+            game.uses()
+                .into_iter()
+                .find(|u| u.target == Target::Hex(hex))
+                .map(|u| abilities[u.ability].name)
+        };
+        assert_eq!(first_use_on_hex(&mut game, 0, h(1)), Some("Move"));
+        assert_eq!(first_use_on_hex(&mut game, 0, h(2)), Some("Rush"));
+        assert_eq!(first_use_on_hex(&mut game, 0, h(3)), None);
+        assert_eq!(first_use_on_hex(&mut game, 1, h(2)), None);
+    }
+
+    #[test]
+    fn grekh_plainly_uses_the_blade_next_to_an_enemy_on_a_4_and_the_rifle_beyond() {
+        const GREKH: Kind = Kind::Character(&crate::roster::DAHYAK_GREKH);
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, GREKH, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+            ],
+            [4, 3, 1, 1],
+        );
+        game.select_die(0);
+        assert_eq!(first_use_on(&game, 2), Some("Pistol and Rifle Blade"));
+        assert_eq!(first_use_on(&game, 3), Some("Kroot Rifle"));
+        game.select_die(1);
+        assert_eq!(first_use_on(&game, 2), Some("Kroot Rifle"));
+    }
+
+    #[test]
+    fn amallyn_plainly_uses_the_blade_next_to_an_enemy_and_the_rifle_beyond() {
+        const AMALLYN: Kind = Kind::Character(&crate::roster::AMALLYN_SHADOWGUIDE);
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, AMALLYN, h(0)),
+                Unit::new(2, Kind::Drone, h(1)),
+                Unit::new(3, Kind::Drone, h(2)),
+                Unit::new(4, Kind::Drone, h(4)),
+            ],
+            [4, 1, 1, 1],
+        );
+        for die in [0, 1] {
+            game.select_die(die);
+            assert_eq!(first_use_on(&game, 2), Some("Power Blade"));
+            assert_eq!(first_use_on(&game, 3), Some("Long Rifle"));
+            assert_eq!(first_use_on(&game, 4), Some("Long Rifle"));
+        }
     }
 }

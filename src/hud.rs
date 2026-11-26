@@ -4,8 +4,9 @@ use macroquad::input::KeyCode;
 use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::ability::{MAX_ABILITIES, Target};
-use crate::game::{AbilityUse, Game};
+use crate::game::{AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Stats};
 use crate::rng::Rng;
+use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size. Drawing and hit-testing
@@ -18,7 +19,7 @@ pub struct HudLayout {
     pub side_panel: Rect,
     /// Bottom strip holding the dice, End button and help lines.
     pub tray: Rect,
-    pub dice: [Rect; 4],
+    pub dice: [Rect; MAX_ACTION_DICE],
     pub end_button: Rect,
     /// Baselines of the two help lines (game controls, camera controls), under the dice.
     pub help: [Vec2; 2],
@@ -42,7 +43,7 @@ impl HudLayout {
         let dice = std::array::from_fn(|i| {
             Rect::new(30.0 * s + i as f32 * (die + 12.0 * s), dice_y, die, die)
         });
-        let end_x = dice[3].right() + 24.0 * s;
+        let end_x = dice[MAX_ACTION_DICE - 1].right() + 24.0 * s;
         let panel_w = (400.0 * s).min(0.4 * screen.x);
         let panel_top = top_bar.h + m;
         let tray = Rect::new(0.0, dice_y - m, screen.x, screen.y - dice_y + m);
@@ -88,6 +89,60 @@ impl HudLayout {
             .any(|r| r.contains(mouse))
             .then_some(HudHit::Chrome)
     }
+
+    pub fn panel_text(&self) -> PanelText {
+        let (s, p) = (self.scale, self.side_panel);
+        PanelText {
+            x: p.x + 14.0 * s,
+            width: p.w - 28.0 * s,
+            size: 18.0 * s,
+            rule_step: 20.0 * s,
+            log_step: 22.0 * s,
+            log_top: p.y + 60.0 * s,
+            bottom: p.bottom(),
+            scale: s,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PanelText {
+    pub x: f32,
+    pub width: f32,
+    pub size: f32,
+    pub rule_step: f32,
+    pub log_step: f32,
+    pub log_top: f32,
+    bottom: f32,
+    scale: f32,
+}
+
+impl PanelText {
+    pub fn rules_top(&self, rule_rows: usize) -> f32 {
+        self.bottom - 12.0 * self.scale - (rule_rows as f32 - 1.0) * self.rule_step
+    }
+
+    pub fn status_y(&self, rule_rows: usize) -> f32 {
+        self.rules_top(rule_rows) - 34.0 * self.scale
+    }
+
+    pub fn log_rows(&self, rule_rows: usize) -> usize {
+        let room = self.status_y(rule_rows) - 30.0 * self.scale - self.log_top;
+        (room / self.log_step + 1.0) as usize
+    }
+}
+
+pub fn panel_rules(explorer: Option<Stats>) -> Vec<String> {
+    explorer
+        .into_iter()
+        .flat_map(|s| {
+            std::iter::once(format!("{}:", s.name))
+                .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
+        })
+        .chain([format!(
+            "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
+        )])
+        .collect()
 }
 
 /// The key to hold while clicking to use that loadout slot's ability instead of the default one,
@@ -97,6 +152,7 @@ pub const ABILITY_KEYS: [(KeyCode, &str); MAX_ABILITIES] = [
     (KeyCode::X, "X"),
     (KeyCode::C, "C"),
     (KeyCode::V, "V"),
+    (KeyCode::B, "B"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +295,27 @@ impl Aim {
     }
 }
 
+pub fn wrap(line: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let continued = format!("{indent}    ");
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in line.split_whitespace() {
+        if row.is_empty() {
+            row = format!("{indent}{word}");
+            continue;
+        }
+        let longer = format!("{row} {word}");
+        if width(&longer) <= max_width {
+            row = longer;
+        } else {
+            rows.push(std::mem::replace(&mut row, format!("{continued}{word}")));
+        }
+    }
+    rows.push(row);
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +402,21 @@ mod tests {
 
     fn use_on(ability: usize, target: Target) -> Option<Command> {
         Some(Command::Use(AbilityUse { ability, target }))
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_to_fit_and_indents_the_rows_after_the_first() {
+        let chars = |t: &str| t.len() as f32;
+        assert_eq!(wrap("  1 hex: d12", 20.0, chars), ["  1 hex: d12"]);
+        assert_eq!(
+            wrap("  hit 1 damage, crit 3", 12.0, chars),
+            ["  hit 1", "      damage,", "      crit 3"]
+        );
+        assert_eq!(
+            wrap("Taddeus misses", 4.0, chars),
+            ["Taddeus", "    misses"],
+            "a word wider than a row still shows whole"
+        );
     }
 
     #[test]

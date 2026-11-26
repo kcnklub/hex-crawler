@@ -1,11 +1,11 @@
+use crate::attack::Attack;
 #[cfg(test)]
-use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice};
-use crate::attack::{Attack, Reach};
+use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 
 /// The most abilities one explorer can have; the HUD has one ability key for each.
-pub const MAX_ABILITIES: usize = 4;
+pub const MAX_ABILITIES: usize = 5;
 
 /// Something an explorer can do by spending one action die of at least `min_die`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +22,15 @@ pub enum Effect {
     Move { max_distance: u32 },
     /// Roll the dice for the target's distance against an enemy in sight.
     Attack(Attack),
-    /// Restore up to `hp` to the user. Only the user can be healed, never a friend.
-    Heal { hp: i32 },
+    /// Restore up to `hp` to the user, or to every explorer `reach` covers.
+    Heal { hp: i32, reach: HealReach },
+}
+
+/// Who a heal restores: only the user, or every explorer within `max_distance` of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealReach {
+    SelfOnly,
+    Friends { max_distance: u32 },
 }
 
 /// What an ability is used on.
@@ -46,28 +53,36 @@ impl Ability {
         die >= self.min_die
     }
 
-    /// The side-panel lines for this ability, such as "Move: any die, up to 3 hexes".
+    /// The side-panel lines for this ability, without an attack's damage; `Loadout::rules_lines`
+    /// places that.
     pub fn rules_lines(self) -> Vec<String> {
-        let cost = if self.min_die == 1 {
-            "any die".to_string()
-        } else {
-            format!("die {}+", self.min_die)
+        let cost = match self.min_die {
+            1 => "any die".to_string(),
+            6 => "die 6".to_string(),
+            min_die => format!("die {min_die}+"),
         };
         let header = |reach: String| format!("{}: {cost}, {reach}", self.name);
         match self.effect {
             Effect::Move { max_distance } => vec![header(format!("up to {}", hexes(max_distance)))],
-            Effect::Attack(attack) => {
-                let reach = match attack.table.max_distance() {
-                    Reach::Hexes(max) => format!("up to {} in sight", hexes(max)),
-                    Reach::AnyInSight => "any distance in sight".to_string(),
-                };
-                std::iter::once(header(reach))
-                    .chain(attack.rules_lines())
-                    .collect()
-            }
-            Effect::Heal { hp } => vec![
-                format!("{}: {cost}, yourself only", self.name),
+            Effect::Attack(attack) => std::iter::once(header(attack.table.reach_line()))
+                .chain(attack.rules_lines())
+                .collect(),
+            Effect::Heal {
+                hp,
+                reach: HealReach::SelfOnly,
+            } => vec![
+                header("yourself only".into()),
                 format!("  restores {hp} hp"),
+            ],
+            Effect::Heal {
+                hp,
+                reach: HealReach::Friends { max_distance },
+            } => vec![
+                header(format!(
+                    "you and explorers up to {} away",
+                    hexes(max_distance)
+                )),
+                format!("  restores {hp} hp to each"),
             ],
         }
     }
@@ -97,9 +112,13 @@ impl Loadout {
                 Effect::Move { max_distance } => {
                     assert!(max_distance >= 1, "a move must reach at least one hex")
                 }
-                Effect::Heal { hp } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
+                Effect::Heal { hp, .. } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
                 Effect::Attack(attack) => {
                     let volleys = attack.volleys;
+                    assert!(
+                        !attack.torrent || volleys.is_empty(),
+                        "a torrent attack has no volleys, so no enemy is rolled against twice"
+                    );
                     assert!(
                         volleys.is_empty() || volleys[0].min_die == ability.min_die,
                         "an ability's min_die is its first volley's min_die"
@@ -119,6 +138,28 @@ impl Loadout {
             i += 1;
         }
         Loadout { abilities }
+    }
+
+    pub fn rules_lines(self) -> Vec<String> {
+        let attacks = || {
+            self.abilities.iter().filter_map(|a| match a.effect {
+                Effect::Attack(attack) => Some(attack.damage_line()),
+                _ => None,
+            })
+        };
+        let first = attacks().next();
+        let shared = attacks().all(|line| Some(line) == first);
+        let mut lines = Vec::new();
+        for ability in self.abilities {
+            lines.extend(ability.rules_lines());
+            if let (false, Effect::Attack(attack)) = (shared, ability.effect) {
+                lines.push(format!("  {}", attack.damage_line()));
+            }
+        }
+        if shared && let Some(damage) = first {
+            lines.push(format!("Every attack: {damage}"));
+        }
+        lines
     }
 
     pub fn abilities(self) -> &'static [Ability] {
@@ -171,6 +212,7 @@ pub const EXPLORER_ATTACK: Attack = Attack {
     ]),
     hit_damage: 1,
     crit_damage: 3,
+    torrent: false,
     volleys: &[],
 };
 
@@ -193,7 +235,10 @@ pub const ATTACK: Ability = Ability {
 pub const HEAL: Ability = Ability {
     name: "Heal",
     min_die: 1,
-    effect: Effect::Heal { hp: 1 },
+    effect: Effect::Heal {
+        hp: 1,
+        reach: HealReach::SelfOnly,
+    },
 };
 #[cfg(test)]
 pub const EXPLORER_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAL]);
@@ -213,12 +258,23 @@ pub const HEAVY_ATTACK: Ability = Ability {
         }]),
         hit_damage: 2,
         crit_damage: 4,
+        torrent: false,
         volleys: &[],
     }),
 };
 
 #[cfg(test)]
-pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, HEAL]);
+pub const HEAL_FRIENDS: Ability = Ability {
+    name: "Heal friends",
+    min_die: 6,
+    effect: Effect::Heal {
+        hp: 1,
+        reach: HealReach::Friends { max_distance: 1 },
+    },
+};
+
+#[cfg(test)]
+pub const TEST_ABILITIES: Loadout = Loadout::new(&[MOVE, ATTACK, HEAVY_ATTACK, HEAL, HEAL_FRIENDS]);
 
 #[cfg(test)]
 mod tests {
@@ -226,24 +282,32 @@ mod tests {
 
     #[test]
     fn explorer_rules_list_move_attack_and_heal() {
-        let lines: Vec<String> = EXPLORER_ABILITIES
-            .abilities()
-            .iter()
-            .flat_map(|a| a.rules_lines())
-            .collect();
         assert_eq!(
-            lines,
+            EXPLORER_ABILITIES.rules_lines(),
             [
                 "Move: any die, up to 3 hexes",
                 "Attack: die 3+, up to 6 hexes in sight",
                 "  1 hex: always hits, crit on 6",
                 "  2-3 hexes: hit on 3+, crit on 6",
                 "  4-6 hexes: hit on 5+, crit on 6",
-                "  hit 1 damage, crit 3",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
             ]
         );
+    }
+
+    #[test]
+    fn attacks_with_different_damage_each_name_their_own() {
+        let lines = Loadout::new(&[ATTACK, HEAVY_ATTACK]).rules_lines();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("damage"))
+                .collect::<Vec<_>>(),
+            ["  hit 1 damage, crit 3", "  hit 2 damage, crit 4"]
+        );
+        assert_eq!(lines.last().unwrap(), "  hit 2 damage, crit 4");
     }
 
     #[test]
@@ -264,7 +328,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "1 to MAX_ABILITIES")]
     fn a_loadout_past_max_abilities_is_rejected() {
-        Loadout::new(&[MOVE, MOVE, MOVE, MOVE, MOVE]);
+        Loadout::new(&[MOVE, MOVE, MOVE, MOVE, MOVE, MOVE]);
     }
 
     #[test]
@@ -276,6 +340,7 @@ mod tests {
                 volleys: &[crate::attack::Volley {
                     min_die: 3,
                     attacks: 2,
+                    reroll_misses: false,
                 }],
                 ..EXPLORER_ATTACK
             }),

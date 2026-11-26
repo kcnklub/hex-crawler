@@ -18,10 +18,6 @@ pub const D8: ActionDie = ActionDie {
     miss_faces: 4,
     hit_faces: 2,
 };
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
-)]
 pub const D12: ActionDie = ActionDie {
     faces: 12,
     miss_faces: 4,
@@ -76,10 +72,6 @@ impl ActionDie {
 pub enum Dice {
     One(ActionDie),
     /// Roll the die twice and keep the better outcome, the first roll on a tie.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no explorer rolls it yet; tests cover it")
-    )]
     BestOfTwo(ActionDie),
 }
 
@@ -117,6 +109,15 @@ impl Dice {
 pub enum Reach {
     Hexes(u32),
     AnyInSight,
+}
+
+fn distance_label(from: u32, to: Reach) -> String {
+    match (from, to) {
+        (from, Reach::AnyInSight) => format!("{from}+ hexes"),
+        (1, Reach::Hexes(1)) => "1 hex".to_string(),
+        (from, Reach::Hexes(to)) if from == to => format!("{to} hexes"),
+        (from, Reach::Hexes(to)) => format!("{from}-{to} hexes"),
+    }
 }
 
 impl Reach {
@@ -191,21 +192,40 @@ impl AttackTable {
             .and_then(|band| band.dice)
     }
 
+    fn bands_with_min_distance(self) -> impl Iterator<Item = (u32, AttackBand)> {
+        self.bands.iter().scan(1, |min_distance, &band| {
+            let from = *min_distance;
+            if let Reach::Hexes(max) = band.max_distance {
+                *min_distance = max + 1;
+            }
+            Some((from, band))
+        })
+    }
+
+    fn min_distance(self) -> u32 {
+        self.bands_with_min_distance()
+            .find(|(_, band)| band.dice.is_some())
+            .map(|(from, _)| from)
+            .expect("a table has a band that rolls")
+    }
+
+    /// The header's reach, which names where the attack starts so `rules_lines` can leave out
+    /// the nearest bands that cannot attack.
+    pub fn reach_line(self) -> String {
+        match (self.min_distance(), self.max_distance()) {
+            (1, Reach::Hexes(1)) => "up to 1 hex in sight".to_string(),
+            (1, Reach::Hexes(max)) => format!("up to {max} hexes in sight"),
+            (1, Reach::AnyInSight) => "any distance in sight".to_string(),
+            (min, max) => format!("{} in sight", distance_label(min, max)),
+        }
+    }
+
     pub fn rules_lines(self) -> Vec<String> {
-        self.bands
-            .iter()
-            .scan(1, |min_distance, band| {
-                let distance = match (*min_distance, band.max_distance) {
-                    (lo, Reach::AnyInSight) => format!("{lo}+ hexes"),
-                    (1, Reach::Hexes(1)) => "1 hex".to_string(),
-                    (lo, Reach::Hexes(hi)) if lo == hi => format!("{hi} hexes"),
-                    (lo, Reach::Hexes(hi)) => format!("{lo}-{hi} hexes"),
-                };
-                if let Reach::Hexes(max) = band.max_distance {
-                    *min_distance = max + 1;
-                }
+        self.bands_with_min_distance()
+            .skip_while(|(_, band)| band.dice.is_none())
+            .map(|(from, band)| {
                 let rules = band.dice.map_or("no attack".to_string(), Dice::rules);
-                Some(format!("  {distance}: {rules}"))
+                format!("  {}: {rules}", distance_label(from, band.max_distance))
             })
             .collect()
     }
@@ -215,6 +235,8 @@ impl AttackTable {
 pub struct Volley {
     pub min_die: u8,
     pub attacks: u32,
+    /// Each attack roll that misses is rolled once more, and the second roll stands.
+    pub reroll_misses: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,15 +245,22 @@ pub struct Attack {
     pub hit_damage: i32,
     pub crit_damage: i32,
     pub volleys: &'static [Volley],
+    /// The attack also rolls once against every other enemy in the target's hex.
+    pub torrent: bool,
 }
 
 impl Attack {
-    pub fn attacks(self, die: u8) -> u32 {
+    pub fn volley(self, die: u8) -> Volley {
         self.volleys
             .iter()
             .filter(|v| die >= v.min_die)
             .max_by_key(|v| v.min_die)
-            .map_or(1, |v| v.attacks)
+            .copied()
+            .unwrap_or(Volley {
+                min_die: 1,
+                attacks: 1,
+                reroll_misses: false,
+            })
     }
 
     fn volley_line(self) -> Option<String> {
@@ -255,7 +284,12 @@ impl Attack {
                     format!("{}-{max_die}", v.min_die)
                 };
                 let noun = if v.attacks == 1 { "attack" } else { "attacks" };
-                format!("{dies}: {} {noun}", v.attacks)
+                let reroll = if v.reroll_misses {
+                    ", re-roll a miss"
+                } else {
+                    ""
+                };
+                format!("{dies}: {} {noun}{reroll}", v.attacks)
             })
             .collect();
         Some(format!("  {}", parts.join(", ")))
@@ -269,15 +303,18 @@ impl Attack {
         }
     }
 
+    pub fn damage_line(self) -> String {
+        format!("hit {} damage, crit {}", self.hit_damage, self.crit_damage)
+    }
+
     pub fn rules_lines(self) -> Vec<String> {
-        let damage = format!(
-            "  hit {} damage, crit {}",
-            self.hit_damage, self.crit_damage
-        );
+        let torrent = self
+            .torrent
+            .then(|| "  also attacks others in the target's hex".to_string());
         self.volley_line()
             .into_iter()
             .chain(self.table.rules_lines())
-            .chain([damage])
+            .chain(torrent)
             .collect()
     }
 }
@@ -445,24 +482,23 @@ mod tests {
     }
 
     #[test]
-    fn rules_lines_list_every_row_of_the_table_then_the_damage() {
+    fn rules_lines_list_every_row_of_the_table() {
         assert_eq!(
             EXPLORER_ATTACK.rules_lines(),
             [
                 "  1 hex: always hits, crit on 6",
                 "  2-3 hexes: hit on 3+, crit on 6",
                 "  4-6 hexes: hit on 5+, crit on 6",
-                "  hit 1 damage, crit 3",
             ]
         );
     }
 
     #[test]
-    fn rules_lines_name_other_dice_and_bands_with_no_attack() {
+    fn rules_lines_name_other_dice_and_skip_the_nearest_bands_with_no_attack() {
+        assert_eq!(NO_ADJACENT_ATTACK.reach_line(), "2+ hexes in sight");
         assert_eq!(
             NO_ADJACENT_ATTACK.rules_lines(),
             [
-                "  1 hex: no attack",
                 "  2-3 hexes: best of 2 d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
             ]
@@ -486,19 +522,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rules_lines_end_with_torrent() {
+        let flamer = Attack {
+            torrent: true,
+            ..EXPLORER_ATTACK
+        };
+        assert_eq!(
+            flamer.rules_lines().last().unwrap(),
+            "  also attacks others in the target's hex"
+        );
+    }
+
     const VOLLEYS: Attack = Attack {
         volleys: &[
             Volley {
                 min_die: 1,
                 attacks: 1,
+                reroll_misses: false,
             },
             Volley {
                 min_die: 4,
                 attacks: 2,
+                reroll_misses: false,
             },
             Volley {
                 min_die: 6,
                 attacks: 3,
+                reroll_misses: false,
             },
         ],
         ..EXPLORER_ATTACK
@@ -507,10 +558,12 @@ mod tests {
     #[test]
     fn a_higher_die_buys_the_volley_of_its_tier() {
         assert_eq!(
-            (1..=6).map(|d| VOLLEYS.attacks(d)).collect::<Vec<_>>(),
+            (1..=6)
+                .map(|d| VOLLEYS.volley(d).attacks)
+                .collect::<Vec<_>>(),
             [1, 1, 1, 2, 2, 3]
         );
-        assert_eq!(EXPLORER_ATTACK.attacks(6), 1);
+        assert_eq!(EXPLORER_ATTACK.volley(6).attacks, 1);
     }
 
     #[test]
@@ -518,6 +571,29 @@ mod tests {
         assert_eq!(
             VOLLEYS.rules_lines()[0],
             "  1-3: 1 attack, 4-5: 2 attacks, 6: 3 attacks"
+        );
+    }
+
+    #[test]
+    fn rules_lines_name_a_tier_that_re_rolls_a_miss() {
+        let scoped = Attack {
+            volleys: &[
+                Volley {
+                    min_die: 1,
+                    attacks: 1,
+                    reroll_misses: false,
+                },
+                Volley {
+                    min_die: 4,
+                    attacks: 1,
+                    reroll_misses: true,
+                },
+            ],
+            ..EXPLORER_ATTACK
+        };
+        assert_eq!(
+            scoped.rules_lines()[0],
+            "  1-3: 1 attack, 4-6: 1 attack, re-roll a miss"
         );
     }
 }

@@ -1,5 +1,5 @@
-use crate::ability::{self, Ability, Effect, Loadout};
-use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, Dice, Reach, Volley};
+use crate::ability::{self, Ability, Effect, HealReach, Loadout};
+use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
 use crate::game::Size;
 use crate::rng::Rng;
 
@@ -7,6 +7,7 @@ use crate::rng::Rng;
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub const MAX_LABEL_LEN: usize = 2;
+pub const MAX_ACTION_DICE: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Character {
@@ -14,6 +15,7 @@ pub struct Character {
     pub max_hp: i32,
     pub size: Size,
     pub loadout: Loadout,
+    pub action_dice: usize,
     pub color: Rgb,
     /// Drawn before the unit id on its nameplate and initiative chip, such as "E" in "E1".
     pub label: &'static str,
@@ -53,6 +55,10 @@ impl Roster {
         while i < characters.len() {
             let c = characters[i];
             assert!(c.max_hp >= 1, "a character has at least 1 max hp");
+            assert!(
+                c.action_dice >= 1 && c.action_dice <= MAX_ACTION_DICE,
+                "a character rolls 1 to MAX_ACTION_DICE action dice"
+            );
             assert!(!c.name.is_empty(), "a character has a name");
             assert!(
                 !c.label.is_empty() && c.label.len() <= MAX_LABEL_LEN,
@@ -79,7 +85,15 @@ impl Roster {
     }
 }
 
-pub const ROSTER: Roster = Roster::new(&[JANUS_DRAIK]);
+pub const ROSTER: Roster = Roster::new(&[
+    JANUS_DRAIK,
+    TADDEUS_THE_PURIFIER,
+    ESPERN_LOCARNO,
+    PIOUS_VORNE,
+    UR_025,
+    DAHYAK_GREKH,
+    AMALLYN_SHADOWGUIDE,
+]);
 
 pub const JANUS_DRAIK: Character = Character {
     name: "Janus Draik",
@@ -97,14 +111,17 @@ pub const JANUS_DRAIK: Character = Character {
                 }]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[
                     Volley {
                         min_die: 4,
                         attacks: 2,
+                        reroll_misses: false,
                     },
                     Volley {
                         min_die: 6,
                         attacks: 3,
+                        reroll_misses: false,
                     },
                 ],
             }),
@@ -129,13 +146,402 @@ pub const JANUS_DRAIK: Character = Character {
                 ]),
                 hit_damage: 1,
                 crit_damage: 3,
+                torrent: false,
                 volleys: &[],
             }),
         },
         ability::HEAL,
     ]),
+    action_dice: 4,
     color: Rgb(232, 184, 60),
     label: "JD",
+};
+
+pub const TADDEUS_THE_PURIFIER: Character = Character {
+    name: "Taddeus the Purifier",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(2),
+        Ability {
+            name: "Servo-stubber",
+            min_die: 3,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::BestOfTwo(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[
+                    Volley {
+                        min_die: 3,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    Volley {
+                        min_die: 5,
+                        attacks: 2,
+                        reroll_misses: false,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Power Maul & Laspistol",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D6)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Rallying Cry",
+            min_die: 6,
+            effect: Effect::Heal {
+                hp: 1,
+                reach: HealReach::Friends { max_distance: 1 },
+            },
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(226, 218, 196),
+    label: "TP",
+};
+
+pub const ESPERN_LOCARNO: Character = Character {
+    name: "Espern Locarno",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(2),
+        Ability {
+            name: "Force-Orb Cane",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::One(D12)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "The Third Eye",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(156, 112, 224),
+    label: "EL",
+};
+
+pub const PIOUS_VORNE: Character = Character {
+    name: "Pious Vorne",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(3),
+        Ability {
+            name: "Cleansing Flames",
+            min_die: 6,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::BestOfTwo(D12)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: true,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Vindictor Chainblade",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::One(D12)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Vindictor Flamer",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D6)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D6)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: true,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(66, 118, 224),
+    label: "PV",
+};
+
+pub const UR_025: Character = Character {
+    name: "UR-025",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(1),
+        Ability {
+            name: "Rush",
+            min_die: 4,
+            effect: Effect::Move { max_distance: 2 },
+        },
+        Ability {
+            name: "Mk I Assault Cannon",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[
+                    Volley {
+                        min_die: 1,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    Volley {
+                        min_die: 4,
+                        attacks: 2,
+                        reroll_misses: false,
+                    },
+                    Volley {
+                        min_die: 6,
+                        attacks: 3,
+                        reroll_misses: false,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Power Claw",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::BestOfTwo(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 3,
+    color: Rgb(64, 196, 160),
+    label: "UR",
+};
+
+pub const DAHYAK_GREKH: Character = Character {
+    name: "Dahyak Grekh",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(3),
+        Ability {
+            name: "Pistol and Rifle Blade",
+            min_die: 4,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::BestOfTwo(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        Ability {
+            name: "Kroot Rifle",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D12)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D8)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(150, 196, 64),
+    label: "DG",
+};
+
+pub const AMALLYN_SHADOWGUIDE: Character = Character {
+    name: "Amallyn Shadowguide",
+    max_hp: 4,
+    size: Size::Medium,
+    loadout: Loadout::new(&[
+        ability::move_up_to(3),
+        Ability {
+            name: "Long Rifle",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[
+                    AttackBand {
+                        max_distance: Reach::Hexes(1),
+                        dice: None,
+                    },
+                    AttackBand {
+                        max_distance: Reach::Hexes(3),
+                        dice: Some(Dice::One(D8)),
+                    },
+                    AttackBand {
+                        max_distance: Reach::AnyInSight,
+                        dice: Some(Dice::One(D12)),
+                    },
+                ]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[
+                    Volley {
+                        min_die: 1,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    Volley {
+                        min_die: 4,
+                        attacks: 1,
+                        reroll_misses: true,
+                    },
+                ],
+            }),
+        },
+        Ability {
+            name: "Power Blade",
+            min_die: 1,
+            effect: Effect::Attack(Attack {
+                table: AttackTable::new(&[AttackBand {
+                    max_distance: Reach::Hexes(1),
+                    dice: Some(Dice::BestOfTwo(D8)),
+                }]),
+                hit_damage: 1,
+                crit_damage: 3,
+                torrent: false,
+                volleys: &[],
+            }),
+        },
+        ability::HEAL,
+    ]),
+    action_dice: 4,
+    color: Rgb(226, 92, 196),
+    label: "AS",
 };
 
 #[cfg(test)]
@@ -144,6 +550,7 @@ pub const GENERIC: Character = Character {
     max_hp: 4,
     size: Size::Medium,
     loadout: ability::EXPLORER_ABILITIES,
+    action_dice: 4,
     color: Rgb(64, 153, 242),
     label: "E",
 };
@@ -152,7 +559,11 @@ pub const GENERIC: Character = Character {
 mod tests {
     use std::collections::HashSet;
 
+    use macroquad::math::vec2;
+
     use super::*;
+    use crate::game::{Kind, stats};
+    use crate::hud::{HudLayout, panel_rules, wrap};
     use crate::rng::doubles::Lcg;
 
     struct NoDraws;
@@ -174,29 +585,161 @@ mod tests {
 
     #[test]
     fn janus_draik_rules_match_his_card() {
-        let lines: Vec<String> = JANUS_DRAIK
-            .loadout
-            .abilities()
-            .iter()
-            .flat_map(|a| a.rules_lines())
-            .collect();
         assert_eq!(
-            lines,
+            JANUS_DRAIK.loadout.rules_lines(),
             [
                 "Move: any die, up to 2 hexes",
                 "Flurry of Attacks: die 4+, up to 1 hex in sight",
                 "  4-5: 2 attacks, 6: 3 attacks",
                 "  1 hex: d8, hit on 5+, crit on 7+",
-                "  hit 1 damage, crit 3",
                 "Pistol & Rapier: any die, any distance in sight",
                 "  1 hex: d8, hit on 5+, crit on 7+",
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
-                "  hit 1 damage, crit 3",
                 "Heal: any die, yourself only",
                 "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
             ]
         );
+    }
+
+    #[test]
+    fn taddeus_the_purifier_rules_match_his_card() {
+        assert_eq!(
+            TADDEUS_THE_PURIFIER.loadout.rules_lines(),
+            [
+                "Move: any die, up to 2 hexes",
+                "Servo-stubber: die 3+, 2+ hexes in sight",
+                "  3-4: 1 attack, 5-6: 2 attacks",
+                "  2-3 hexes: best of 2 d8, hit on 5+, crit on 7+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Power Maul & Laspistol: any die, any distance in sight",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
+                "  4+ hexes: hit on 5+, crit on 6",
+                "Rallying Cry: die 6, you and explorers up to 1 hex away",
+                "  restores 1 hp to each",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn espern_locarno_rules_match_his_card() {
+        assert_eq!(
+            ESPERN_LOCARNO.loadout.rules_lines(),
+            [
+                "Move: any die, up to 2 hexes",
+                "Force-Orb Cane: die 4+, up to 1 hex in sight",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "The Third Eye: any die, any distance in sight",
+                "  1 hex: d8, hit on 5+, crit on 7+",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn pious_vorne_rules_match_her_card() {
+        assert_eq!(
+            PIOUS_VORNE.loadout.rules_lines(),
+            [
+                "Move: any die, up to 3 hexes",
+                "Cleansing Flames: die 6, 2-3 hexes in sight",
+                "  2-3 hexes: best of 2 d12, hit on 5+, crit on 9+",
+                "  also attacks others in the target's hex",
+                "Vindictor Chainblade: die 4+, up to 1 hex in sight",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "Vindictor Flamer: any die, any distance in sight",
+                "  1 hex: hit on 5+, crit on 6",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: hit on 5+, crit on 6",
+                "  also attacks others in the target's hex",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn ur_025_rules_match_its_card() {
+        assert_eq!(
+            UR_025.loadout.rules_lines(),
+            [
+                "Move: any die, up to 1 hex",
+                "Rush: die 4+, up to 2 hexes",
+                "Mk I Assault Cannon: any die, 2+ hexes in sight",
+                "  1-3: 1 attack, 4-5: 2 attacks, 6: 3 attacks",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Power Claw: any die, up to 1 hex in sight",
+                "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn dahyak_grekh_rules_match_his_card() {
+        assert_eq!(
+            DAHYAK_GREKH.loadout.rules_lines(),
+            [
+                "Move: any die, up to 3 hexes",
+                "Pistol and Rifle Blade: die 4+, up to 1 hex in sight",
+                "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
+                "Kroot Rifle: any die, any distance in sight",
+                "  1 hex: d8, hit on 5+, crit on 7+",
+                "  2-3 hexes: d12, hit on 5+, crit on 9+",
+                "  4+ hexes: d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn amallyn_shadowguide_rules_match_her_card() {
+        assert_eq!(
+            AMALLYN_SHADOWGUIDE.loadout.rules_lines(),
+            [
+                "Move: any die, up to 3 hexes",
+                "Long Rifle: any die, 2+ hexes in sight",
+                "  1-3: 1 attack, 4-6: 1 attack, re-roll a miss",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
+                "  4+ hexes: d12, hit on 5+, crit on 9+",
+                "Power Blade: any die, up to 1 hex in sight",
+                "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
+                "Heal: any die, yourself only",
+                "  restores 1 hp",
+                "Every attack: hit 1 damage, crit 3",
+            ]
+        );
+    }
+
+    /// macroquad's default font, ProggyClean, is monospace: every glyph advances 896/2048 em.
+    const GLYPH_WIDTH_EM: f32 = 896.0 / 2048.0;
+
+    #[test]
+    fn every_roster_panel_leaves_the_log_a_row_at_1280x800() {
+        let text = HudLayout::new(vec2(1280.0, 800.0)).panel_text();
+        let width = |t: &str| t.chars().count() as f32 * GLYPH_WIDTH_EM * text.size;
+        for c in ROSTER.characters {
+            let rows: usize = panel_rules(Some(stats(Kind::Character(c))))
+                .iter()
+                .map(|line| wrap(line, text.width, width).len())
+                .sum();
+            assert!(text.log_rows(rows) >= 1, "{} takes {rows} rows", c.name);
+        }
     }
 
     #[test]
@@ -261,6 +804,15 @@ mod tests {
     fn a_roster_rejects_a_character_without_hp() {
         Roster::new(Vec::leak(vec![Character {
             max_hp: 0,
+            ..GENERIC
+        }]));
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to MAX_ACTION_DICE")]
+    fn a_roster_rejects_more_action_dice_than_the_tray_holds() {
+        Roster::new(Vec::leak(vec![Character {
+            action_dice: MAX_ACTION_DICE + 1,
             ..GENERIC
         }]));
     }
