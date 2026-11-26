@@ -1,4 +1,5 @@
 mod ability;
+mod assets;
 mod attack;
 mod baked;
 mod board;
@@ -122,8 +123,8 @@ async fn main() {
     macroquad::rand::srand(seed);
     let mut rng = MacroRng;
     let mut game = Game::new(&mut rng);
-    let scenery = Scenery::load().await;
-    let art = Art::load().await;
+    let scenery = Scenery::load();
+    let art = Art::load();
     if let Ok(l) = std::env::var("HEX_CRAWLER_LOOK") {
         Look::set(Look::parse(&l).expect("HEX_CRAWLER_LOOK=orbs|standees|tokens"));
     }

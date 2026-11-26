@@ -1,6 +1,7 @@
 //! Merges many placed copies of glTF meshes into a few large meshes, so a board full of
 //! floor tiles draws in a few calls.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
@@ -17,31 +18,73 @@ pub struct Source {
     indices: Vec<u32>,
 }
 
-/// Every mesh in the `.glb` at `path`, by mesh name.
-pub fn load_glb(path: &str) -> HashMap<String, Source> {
-    let (doc, buffers, _) = gltf::import(path).expect("load glb");
-    doc.meshes()
-        .map(|mesh| {
-            let prim = mesh.primitives().next().unwrap();
-            let reader = prim.reader(|b| Some(&buffers[b.index()]));
-            let pos = reader.read_positions().unwrap();
-            let nrm = reader.read_normals().unwrap();
-            let uv = reader.read_tex_coords(0).unwrap().into_f32();
-            let verts = pos
-                .zip(uv)
-                .zip(nrm)
-                .map(|((p, t), n)| (Vec3::from(p), Vec2::from(t), Vec3::from(n)))
-                .collect();
-            let indices = reader.read_indices().unwrap().into_u32().collect();
-            let name = mesh.name().unwrap_or_default().to_string();
-            (name, Source { verts, indices })
-        })
-        .collect()
+/// One `.glb` compiled into the exe: its meshes, and the PNG bytes of its one material's
+/// colour and glow textures.
+pub struct Glb {
+    doc: gltf::Document,
+    bin: &'static [u8],
 }
 
-/// Loads a colour texture and builds its mipmaps.
-pub async fn load_albedo(path: &str) -> Texture2D {
-    let texture = load_texture(path).await.expect("load albedo");
+impl Glb {
+    /// Panics on a malformed file. Every embedded `.glb` is parsed by a test.
+    pub fn parse(bytes: &'static [u8]) -> Glb {
+        let glb = gltf::Glb::from_slice(bytes).expect("glb container");
+        let root = gltf::json::Root::from_slice(&glb.json).expect("glb json");
+        let doc = gltf::Document::from_json(root).expect("glb document");
+        let Some(Cow::Borrowed(bin)) = glb.bin else {
+            panic!("glb has no binary chunk")
+        };
+        Glb { doc, bin }
+    }
+
+    /// Every mesh, by mesh name.
+    pub fn meshes(&self) -> HashMap<String, Source> {
+        self.doc
+            .meshes()
+            .map(|mesh| {
+                let prim = mesh.primitives().next().unwrap();
+                let reader = prim.reader(|_| Some(self.bin));
+                let pos = reader.read_positions().unwrap();
+                let nrm = reader.read_normals().unwrap();
+                let uv = reader.read_tex_coords(0).unwrap().into_f32();
+                let verts = pos
+                    .zip(uv)
+                    .zip(nrm)
+                    .map(|((p, t), n)| (Vec3::from(p), Vec2::from(t), Vec3::from(n)))
+                    .collect();
+                let indices = reader.read_indices().unwrap().into_u32().collect();
+                let name = mesh.name().unwrap_or_default().to_string();
+                (name, Source { verts, indices })
+            })
+            .collect()
+    }
+
+    pub fn albedo(&self) -> &'static [u8] {
+        let material = self.material();
+        let info = material.pbr_metallic_roughness().base_color_texture();
+        self.png(info.expect("albedo texture").texture())
+    }
+
+    pub fn emission(&self) -> &'static [u8] {
+        let info = self.material().emissive_texture();
+        self.png(info.expect("emission texture").texture())
+    }
+
+    fn material(&self) -> gltf::Material<'_> {
+        self.doc.materials().next().expect("glb material")
+    }
+
+    fn png(&self, texture: gltf::Texture) -> &'static [u8] {
+        let gltf::image::Source::View { view, .. } = texture.source().source() else {
+            panic!("texture image is not inside the glb")
+        };
+        &self.bin[view.offset()..view.offset() + view.length()]
+    }
+}
+
+/// Decodes a PNG into a texture and builds its mipmaps.
+pub fn mipmapped_texture(png: &[u8]) -> Texture2D {
+    let texture = Texture2D::from_file_with_format(png, Some(ImageFormat::Png));
     texture.set_filter(FilterMode::Linear);
     crate::lighting::build_mipmaps(&texture);
     texture

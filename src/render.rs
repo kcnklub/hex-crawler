@@ -1,6 +1,7 @@
 //! Immediate-mode drawing. No decisions live here: positions come from `view`, rects from `hud`,
 //! rules from `game`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 
@@ -8,6 +9,7 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
+use crate::assets::EXPLORERS;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
@@ -19,10 +21,9 @@ use crate::view::{
 };
 use crate::walls::WallModels;
 
-const LABELS: [&str; 7] = ["JD", "TP", "EL", "PV", "UR", "DG", "AS"];
-
-/// Explorer art by roster label. A missing file leaves no entry, and drawing falls back to a
-/// card in the roster colour.
+/// Explorer art by roster label. Drawn from the art compiled into the exe, or from the PNGs in
+/// `HEX_CRAWLER_ART_DIR` when it is set. A missing or unreadable file there leaves no entry,
+/// and drawing falls back to a card in the roster colour.
 #[derive(Default)]
 pub struct Art {
     portraits: std::collections::HashMap<&'static str, Texture2D>,
@@ -30,22 +31,37 @@ pub struct Art {
 }
 
 impl Art {
-    pub async fn load() -> Art {
-        let dir = std::env::var("HEX_CRAWLER_ART_DIR")
-            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/explorers").into());
+    pub fn load() -> Art {
+        let dir = std::env::var("HEX_CRAWLER_ART_DIR").ok();
         let mut art = Art::default();
-        for label in LABELS {
-            for (suffix, map) in [
-                ("portrait", &mut art.portraits),
-                ("figure", &mut art.figures),
+        for e in &EXPLORERS {
+            for (suffix, embedded, map) in [
+                ("portrait", e.portrait, &mut art.portraits),
+                ("figure", e.figure, &mut art.figures),
             ] {
-                let path = format!("{dir}/{label}_{suffix}.png");
-                match load_texture(&path).await {
-                    Ok(t) => {
-                        t.set_filter(FilterMode::Linear);
-                        map.insert(label, t);
+                let png: Cow<[u8]> = match &dir {
+                    None => embedded.into(),
+                    Some(dir) => {
+                        let path = format!("{dir}/{}_{suffix}.png", e.label);
+                        match std::fs::read(&path) {
+                            Ok(png) => png.into(),
+                            Err(err) => {
+                                eprintln!("no art at {path} ({err}), using the roster colour");
+                                continue;
+                            }
+                        }
                     }
-                    Err(_) => eprintln!("no art at {path}, using the roster colour"),
+                };
+                match Image::from_file_with_format(&png, Some(ImageFormat::Png)) {
+                    Ok(image) => {
+                        let t = Texture2D::from_image(&image);
+                        t.set_filter(FilterMode::Linear);
+                        map.insert(e.label, t);
+                    }
+                    Err(err) => eprintln!(
+                        "bad {} {suffix} art ({err}), using the roster colour",
+                        e.label
+                    ),
                 }
             }
         }
@@ -223,12 +239,12 @@ pub struct Scenery {
 }
 
 impl Scenery {
-    pub async fn load() -> Scenery {
+    pub fn load() -> Scenery {
         Scenery {
             spheres: SphereMesh::new(12, 20),
-            floor: FloorModels::load().await,
-            walls: WallModels::load().await,
-            lighting: Lighting::load().await,
+            floor: FloorModels::load(),
+            walls: WallModels::load(),
+            lighting: Lighting::load(),
         }
     }
 }
