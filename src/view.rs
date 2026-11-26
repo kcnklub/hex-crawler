@@ -14,8 +14,7 @@ pub const HEX_R: f32 = 1.0;
 const INLAY_FRACTION: f32 = 0.9;
 const SQRT_3: f32 = 1.732_050_8;
 const TILE_SPAN: f32 = INLAY_FRACTION * SQRT_3 * HEX_R;
-/// Height of the drone model, `assets/enemies/drone.glb`. It stands in a small unit's slot but is
-/// taller than that slot's sphere.
+/// Height of the drone model, `assets/enemies/drone.glb`.
 pub const DRONE_HEIGHT: f32 = 0.613;
 
 const FOVY: f32 = 40.0 * std::f32::consts::PI / 180.0;
@@ -419,9 +418,9 @@ impl View {
 }
 
 /// Nearest non-negative hit distance along the ray on the upright ellipsoid that wraps a unit's
-/// body: `radius` across and `height` tall. A sphere unit's ellipsoid is its sphere.
+/// body: `radius` across and `height` tall. Scaling y turns the ellipsoid into a sphere of
+/// `radius` and keeps the hit distance the same.
 fn ray_body(ray: &Ray, p: &Placement) -> Option<f32> {
-    // Squashing y turns the ellipsoid into a sphere of `radius` without changing t.
     let squash = vec3(1.0, 2.0 * p.radius / p.height, 1.0);
     let o = (ray.origin - p.centre) * squash;
     let d = ray.dir * squash;

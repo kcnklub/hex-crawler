@@ -1,4 +1,4 @@
-//! POC: the drone model standing where each drone is, baked into world-space chunks.
+//! The drone model standing where each drone is, baked into world-space chunks.
 
 use std::cell::RefCell;
 
@@ -7,13 +7,13 @@ use macroquad::prelude::*;
 use crate::baked::{Chunks, Source, load_albedo, load_glb};
 use crate::lighting::{Emitter, Lighting};
 
-/// White, so the red baked into the emission map shows as it is.
-const EYE_COLOR: Color = WHITE;
+const NO_TINT: Color = WHITE;
 const GLOW: f32 = 1.0;
 
 pub struct DroneModels {
     source: Source,
     chunks: RefCell<Chunks>,
+    /// The drone bases the chunks were last baked for.
     built_for: RefCell<Vec<Vec3>>,
 }
 
@@ -38,7 +38,7 @@ impl DroneModels {
             let mut chunks = self.chunks.borrow_mut();
             chunks.clear();
             for &at in &bases {
-                chunks.add(&self.source, at, Quat::IDENTITY, EYE_COLOR, GLOW);
+                chunks.add(&self.source, at, Quat::IDENTITY, NO_TINT, GLOW);
             }
             *self.built_for.borrow_mut() = bases;
         }
