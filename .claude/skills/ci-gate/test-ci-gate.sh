@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests ci-gate.sh against live GitHub and throwaway git repos; needs network, gh auth, git and jq.
-# Assumes PR 40 (feat/enemy-art) is open and green, and feat/multiplayer still exists with its PR merged.
+# Assumes merged PR 43 and main are green on origin, and feat/multiplayer still exists with its PR merged.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,29 +32,33 @@ git init -q -b feat/w "$tmp/wt"
 git -C "$tmp/wt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 
 echo "== check on live refs"
-out=$("$gate" check 40); code=$?
+out=$("$gate" check 43); code=$?
 echo "$out"
-ok "PR 40 is green with exit 0" [ "$code" = 0 ]
-ok "PR 40 line says green" grep -q '^40  green' <<<"$out"
+ok "PR 43 is green with exit 0" [ "$code" = 0 ]
+ok "PR 43 line says green" grep -q '^43  green' <<<"$out"
 out=$("$gate" check feat/no-such-branch-ci-gate); code=$?
 echo "$out"
 ok "a missing branch is red with exit 1" [ "$code" = 1 ]
-out=$("$gate" check 40 feat/no-such-branch-ci-gate); code=$?
+out=$("$gate" check 43 feat/no-such-branch-ci-gate); code=$?
 ok "one red ref among green makes exit 1" [ "$code" = 1 ]
-out=$(CI_GATE_FAKE_VERDICT=pending "$gate" check 40); code=$?
+out=$(CI_GATE_FAKE_VERDICT=pending "$gate" check 43); code=$?
 ok "a pending ref makes exit 2" [ "$code" = 2 ]
-out=$("$gate" check 41 42 refactor/cards-only); code=$?
+fake() { jq -nc --args '[$ARGS.positional[] | {name: ., bucket: ., link: ""}]' "$@"; }
+out=$(CI_GATE_FAKE_CHECKS=$(fake pass cancel pending) "$gate" check 43); code=$?
+ok "a cancelled check beside a pending one is pending, since a newer run is replacing it" [ "$code" = 2 ]
+out=$(CI_GATE_FAKE_CHECKS=$(fake pass cancel) "$gate" check 43); code=$?
+ok "a cancelled check with nothing pending is red" [ "$code" = 1 ]
+out=$(CI_GATE_FAKE_CHECKS=$(fake fail pending) "$gate" check 43); code=$?
+ok "a failed check is red even while others are pending" [ "$code" = 1 ]
 echo "$out"
-echo "(recorded only: PR 41, PR 42, refactor/cards-only exit $code)"
 
 git init -q -b main "$tmp/clone"
 git -C "$tmp/clone" remote add origin "$(git -C "$repo" remote get-url origin)"
 git -C "$tmp/clone" -c user.name=t -c user.email=t@t commit -q --allow-empty -m local-only
-git -C "$tmp/clone" branch feat/enemy-art
-out=$(cd "$tmp/clone" && "$gate" check feat/enemy-art); code=$?
+out=$(cd "$tmp/clone" && "$gate" check main); code=$?
 echo "$out"
 ok "a local branch ahead of origin is unpushed with exit 1" [ "$code" = 1 ]
-ok "the line says unpushed" grep -q '^feat/enemy-art  unpushed' <<<"$out"
+ok "the line says unpushed" grep -q '^main  unpushed' <<<"$out"
 
 echo "== hook-record"
 record "git push -u origin feat/x" /
@@ -83,31 +87,31 @@ rm -rf "$CI_GATE_STATE_DIR"
 run_gate
 ok "no list allows" allows
 mkdir -p "$CI_GATE_STATE_DIR"
-printf 'feat/enemy-art\n' >"$CI_GATE_STATE_DIR/main.list"
+printf 'main\n' >"$CI_GATE_STATE_DIR/main.list"
 run_gate
 ok "a tracked green branch allows" allows
-ok "and is dropped" lacks main feat/enemy-art
+ok "and is dropped" lacks main main
 printf 'feat/no-such-branch-ci-gate\nfeat/multiplayer\n' >"$CI_GATE_STATE_DIR/main.list"
 run_gate
 ok "missing branches and merged PRs allow" allows
 ok "and are dropped" [ -z "$(listed main)" ]
-printf 'feat/enemy-art\n' >"$CI_GATE_STATE_DIR/main.list"
+printf 'main\n' >"$CI_GATE_STATE_DIR/main.list"
 CI_GATE_FAKE_VERDICT=red run_gate
 echo "$out"
-ok "a tracked red branch blocks" blocks_with "CI is red on feat/enemy-art"
-ok "and stays tracked" has main feat/enemy-art
+ok "a tracked red branch blocks" blocks_with "CI is red on main"
+ok "and stays tracked" has main main
 CI_GATE_FAKE_VERDICT=pending CI_GATE_WAIT=0 run_gate
 echo "$out"
-ok "a tracked pending branch blocks" blocks_with "CI still running on feat/enemy-art"
+ok "a tracked pending branch blocks" blocks_with "CI still running on main"
 CI_GATE_FAKE_VERDICT=unpushed run_gate
-ok "a tracked unpushed branch blocks" blocks_with "feat/enemy-art has commits that are not on origin"
-printf 'feat/enemy-art\n' >"$CI_GATE_STATE_DIR/sub1.list"
+ok "a tracked unpushed branch blocks" blocks_with "main has commits that are not on origin"
+printf 'main\n' >"$CI_GATE_STATE_DIR/sub1.list"
 rm "$CI_GATE_STATE_DIR/main.list"
 CI_GATE_FAKE_VERDICT=red run_gate
 ok "the main session ignores a subagent's list" allows
 CI_GATE_FAKE_VERDICT=red run_gate sub1
-ok "the subagent's stop is blocked on its list" blocks_with "CI is red on feat/enemy-art"
-ok "every gate decision is logged" grep -q ' sub1 feat/enemy-art red$' "$CI_GATE_STATE_DIR/log"
+ok "the subagent's stop is blocked on its list" blocks_with "CI is red on main"
+ok "every gate decision is logged" grep -q ' sub1 main red$' "$CI_GATE_STATE_DIR/log"
 
 echo "== $fails failed"
 [ "$fails" = 0 ]

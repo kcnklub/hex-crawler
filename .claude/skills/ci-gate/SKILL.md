@@ -15,6 +15,8 @@ Work is done when CI is green on the PR's head commit. A pushed branch is not do
 
 It prints one line per ref, `green`, `red`, `pending` or `unpushed`, with the failing or pending checks and their run URLs. It exits 0 when everything is green, 1 when anything is red or unpushed, and 2 when something is still pending.
 
+A cancelled check counts as pending while other checks still run. Force-pushing a stacked branch can start a second run on the same commit, which cancels the first. Once nothing is pending, a cancelled check is red.
+
 ## Fix red
 
 1. `gh run view <run-id> --log-failed` to read the failure.
@@ -23,6 +25,8 @@ It prints one line per ref, `green`, `red`, `pending` or `unpushed`, with the fa
 ## Stacked PRs
 
 Every PR in a stack must be green. After a rebase, check the base again too.
+
+To merge a stack, merge the bottom PR, point the next PR at main with `gh pr edit <n> --base main`, then delete the merged branch. Deleting a branch that an open PR uses as its base closes that PR.
 
 ## Enforcement
 

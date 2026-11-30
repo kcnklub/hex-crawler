@@ -5,6 +5,7 @@
 #   CI_GATE_STATE_DIR     where the tracked-branch lists and the log live (default <git-common-dir>/ci-gate)
 #   CI_GATE_WAIT          seconds hook-gate waits for pending CI before blocking (default 480)
 #   CI_GATE_FAKE_VERDICT  tests only: report this verdict for every ref that exists on origin
+#   CI_GATE_FAKE_CHECKS   tests only: use this JSON list of {name, bucket, link} instead of the checks on GitHub
 set -uo pipefail
 
 SETTLE_SECONDS=20
@@ -107,13 +108,15 @@ evaluate() {
   fi
 
   local checks summary
-  if [ -n "$pr" ]; then checks=$(pr_checks "$pr"); else checks=$(commit_checks "$sha"); fi
+  if [ -n "${CI_GATE_FAKE_CHECKS:-}" ]; then checks=$CI_GATE_FAKE_CHECKS
+  elif [ -n "$pr" ]; then checks=$(pr_checks "$pr"); else checks=$(commit_checks "$sha"); fi
   summary=$(jq -r '
     def line: "\(.name) [\(.bucket)] \(.link // "")";
-    def bad: .bucket == "fail" or .bucket == "cancel";
-    if any(.[]; bad) then "red\t" + ([.[] | select(bad) | line] | join("; "))
+    def waiting: .bucket == "pending" or .bucket == "cancel";
+    if any(.[]; .bucket == "fail") then "red\t" + ([.[] | select(.bucket == "fail") | line] | join("; "))
     elif length == 0 then "pending\tno checks registered yet"
-    elif any(.[]; .bucket == "pending") then "pending\t" + ([.[] | select(.bucket == "pending") | line] | join("; "))
+    elif any(.[]; .bucket == "pending") then "pending\t" + ([.[] | select(waiting) | line] | join("; "))
+    elif any(.[]; .bucket == "cancel") then "red\t" + ([.[] | select(.bucket == "cancel") | line] | join("; "))
     else "green\t\(length) checks passed" end' <<<"$checks")
 
   if [ "${summary%%$'\t'*}" = green ]; then
