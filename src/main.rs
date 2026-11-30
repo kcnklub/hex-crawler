@@ -235,7 +235,7 @@ fn probe_camera(probe: Option<OrbitCamera>, game: &Game) -> Option<OrbitCamera> 
     Some(cam)
 }
 
-/// Smoke test for release builds: print what each unit picks as under every look, then quit.
+/// Smoke test for release builds: print what a click on each unit hits in every look, then quit.
 fn pick_check(game: &Game, view: &view::View) -> ! {
     for look in [Look::Orbs, Look::Standees, Look::Tokens] {
         Look::set(look);

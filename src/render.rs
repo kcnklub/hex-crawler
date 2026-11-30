@@ -631,9 +631,7 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
 
 const CARD_BORDER: f32 = 3.0;
 
-/// An initiative card without its bottom row: portrait on top (a box in the roster colour when
-/// there is no art), roster-colour frame, and `caption` under the portrait. `fade` is the alpha
-/// of a turn that is done.
+/// Draws an initiative card's portrait, frame, and caption, leaving the bottom row to the caller.
 fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
     let label = stats(kind).label;
     let color = kind_color(kind);
