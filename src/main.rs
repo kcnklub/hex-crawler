@@ -232,10 +232,10 @@ fn probe_camera(probe: Option<OrbitCamera>, game: &Game) -> Option<OrbitCamera> 
     Some(cam)
 }
 
-/// Smoke test for release builds: print what a click on each unit's standee hits, then quit.
+/// Smoke test for release builds: print what a click on each unit's card hits, then quit.
 fn pick_check(game: &Game, view: &view::View) -> ! {
     for p in view::placements(game) {
-        let at = p.base + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0);
+        let at = p.base + vec3(0.0, 0.6 * view::card_height(p.radius), 0.0);
         let hit = view.project(at).and_then(|px| view.pick(px, game));
         eprintln!("pickcheck unit {} -> {:?}", p.id, hit);
     }

@@ -25,7 +25,7 @@ models! {
     WALL_SENTINEL = "walls/blackstone_wall_sentinel",
 }
 
-/// The portrait and standee figure of one unit, keyed by its label.
+/// One unit's portrait and the figure printed on its card, keyed by its label.
 pub struct UnitArt {
     pub label: &'static str,
     pub portrait: &'static [u8],

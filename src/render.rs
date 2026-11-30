@@ -19,7 +19,7 @@ use crate::roster::Rgb;
 use crate::session::{Lobby, Play};
 use crate::table::Control;
 use crate::view::{
-    HEX_R, Pick, Placement, View, facing, placements, screen_right, standee_height, wall_span,
+    HEX_R, Pick, Placement, View, card_height, facing, placements, screen_right, wall_span,
     world_of,
 };
 use crate::walls::WallModels;
@@ -299,7 +299,7 @@ pub fn draw_world(
         let kind = game.unit(p.id).unwrap().kind;
         let label = stats(kind).label;
         let color = kind_color(kind);
-        draw_standee(p, art.figures.get(label), color, eye);
+        draw_card(p, art.figures.get(label), color, eye);
     }
 }
 
@@ -316,7 +316,7 @@ fn quad(corners: [Vec3; 4], uvs: [Vec2; 4], color: Color, texture: Option<Textur
     });
 }
 
-fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3) {
+fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3) {
     let base = p.base + vec3(0.0, HINT_Y + 0.01, 0.0);
     flat_ring(
         p.base,
@@ -327,7 +327,7 @@ fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Ve
         color,
     );
     let f = facing(base, eye);
-    let height = standee_height(p.radius);
+    let height = card_height(p.radius);
     let half_width = match figure {
         Some(t) => 0.5 * height * t.width() / t.height(),
         None => p.radius,
@@ -364,7 +364,7 @@ fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Ve
     }
 }
 
-/// Pass 2, after `set_default_camera()`: nameplates pinned above each standee by projection,
+/// Pass 2, after `set_default_camera()`: nameplates pinned above each card by projection,
 /// far to near so closer units paint over farther ones.
 pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
     let game = &play.deal.game;
@@ -475,9 +475,9 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
         match turn {
             Turn::Unit(id) => {
                 let label = short_label(first.kind, id);
-                draw_card_face(rect, first.kind, &label, fade, art, s);
+                draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
                 let max = stats(first.kind).max_hp.max(1);
-                for (k, pip) in (0..max).zip(card_pips(rect, max as usize, s)) {
+                for (k, pip) in (0..max).zip(initiative_card_pips(rect, max as usize, s)) {
                     let c = if k < first.hp {
                         Color::new(0.2, 0.85, 0.3, fade)
                     } else {
@@ -488,11 +488,11 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
             }
             Turn::Group(_) => {
                 let label = format!("{} x{}", stats(first.kind).label, members.len());
-                draw_card_face(rect, first.kind, &label, fade, art, s);
+                draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
                 // A strip in the kind colour, so the black markers of waiting members show.
                 let mut strip = kind_color(first.kind);
                 strip.a = fade;
-                let b = CARD_BORDER * s;
+                let b = INITIATIVE_CARD_BORDER * s;
                 draw_rectangle(
                     rect.x + b,
                     rect.bottom() - b - 8.0 * s,
@@ -500,7 +500,10 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
                     8.0 * s,
                     strip,
                 );
-                for (u, pip) in members.iter().zip(card_pips(rect, members.len(), s)) {
+                for (u, pip) in members
+                    .iter()
+                    .zip(initiative_card_pips(rect, members.len(), s))
+                {
                     let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
                     let c = if Some(u.id) == active {
                         WHITE
@@ -517,10 +520,10 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
     }
 }
 
-const CARD_BORDER: f32 = 3.0;
+const INITIATIVE_CARD_BORDER: f32 = 3.0;
 
 /// Draws an initiative card's portrait, frame, and caption, leaving the bottom row to the caller.
-fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
+fn draw_initiative_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
     let label = stats(kind).label;
     let color = kind_color(kind);
     let frame = Color::new(color.r, color.g, color.b, fade);
@@ -531,7 +534,7 @@ fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s
         rect.h,
         Color::new(0.05, 0.05, 0.06, 1.0),
     );
-    let b = CARD_BORDER * s;
+    let b = INITIATIVE_CARD_BORDER * s;
     let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
     match art.portraits.get(label) {
         Some(t) => draw_texture_ex(
@@ -561,9 +564,9 @@ fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s
     );
 }
 
-/// `n` equal slots along a card's bottom edge, one per hp point or group member.
-fn card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
-    let b = CARD_BORDER * s;
+/// `n` equal slots along an initiative card's bottom edge, one per hp point or group member.
+fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
+    let b = INITIATIVE_CARD_BORDER * s;
     let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
     let (x, y) = (rect.x + b + 2.0 * s, rect.bottom() - b - 7.0 * s);
     (0..n).map(move |k| Rect::new(x + k as f32 * w, y, w - 1.5 * s, 5.0 * s))
