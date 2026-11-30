@@ -235,15 +235,11 @@ fn probe_camera(probe: Option<OrbitCamera>, game: &Game) -> Option<OrbitCamera> 
     Some(cam)
 }
 
-/// Smoke test for release builds: print what each explorer picks as under every look, then
-/// quit.
+/// Smoke test for release builds: print what a click on each unit hits in every look, then quit.
 fn pick_check(game: &Game, view: &view::View) -> ! {
     for look in [Look::Orbs, Look::Standees, Look::Tokens] {
         Look::set(look);
         for p in view::placements(game) {
-            if !view::is_explorer(game, p.id) {
-                continue;
-            }
             let at = match look {
                 Look::Orbs => p.centre,
                 Look::Standees => p.base() + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0),

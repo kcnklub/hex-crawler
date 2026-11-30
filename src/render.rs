@@ -9,7 +9,7 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
-use crate::assets::EXPLORERS;
+use crate::assets::{ENEMIES, EXPLORERS};
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
@@ -19,12 +19,12 @@ use crate::roster::Rgb;
 use crate::session::{Lobby, Play};
 use crate::table::Control;
 use crate::view::{
-    HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, is_explorer, placements, screen_right,
-    standee_height, wall_span, world_of,
+    HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, placements, screen_right, standee_height,
+    wall_span, world_of,
 };
 use crate::walls::WallModels;
 
-/// Explorer art by roster label. Drawn from the art compiled into the exe, or from the PNGs in
+/// Unit art by label. Drawn from the art compiled into the exe, or from the PNGs in
 /// `HEX_CRAWLER_ART_DIR` when it is set. A missing or unreadable file there leaves no entry,
 /// and drawing falls back to a card in the roster colour.
 #[derive(Default)]
@@ -37,7 +37,7 @@ impl Art {
     pub fn load() -> Art {
         let dir = std::env::var("HEX_CRAWLER_ART_DIR").ok();
         let mut art = Art::default();
-        for e in &EXPLORERS {
+        for e in EXPLORERS.iter().chain(&ENEMIES) {
             for (suffix, embedded, map) in [
                 ("portrait", e.portrait, &mut art.portraits),
                 ("figure", e.figure, &mut art.figures),
@@ -266,7 +266,6 @@ pub fn draw_world(
     eye: Vec3,
 ) {
     let look = Look::current();
-    let as_orb = |p: &Placement| look == Look::Orbs || !is_explorer(game, p.id);
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
@@ -285,12 +284,14 @@ pub fn draw_world(
     }
     walls.draw(game, lighting);
     let placed = placements(game);
-    for p in placed.iter().filter(|p| as_orb(p)) {
-        spheres.draw(
-            p.centre,
-            p.radius,
-            kind_color(game.unit(p.id).unwrap().kind),
-        );
+    if look == Look::Orbs {
+        for p in &placed {
+            spheres.draw(
+                p.centre,
+                p.radius,
+                kind_color(game.unit(p.id).unwrap().kind),
+            );
+        }
     }
     lighting.end();
 
@@ -318,7 +319,7 @@ pub fn draw_world(
     let active = game.active_unit();
     for p in &placed {
         let (g, r) = (p.base(), p.radius);
-        if look != Look::Tokens || as_orb(p) {
+        if look != Look::Tokens {
             flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
         }
         if let Some(&(_, color)) = marks.iter().find(|(t, _)| *t == Target::Unit(p.id)) {
@@ -355,7 +356,7 @@ pub fn draw_world(
 
     // Cards drawn last, far to near: their see-through corners still write depth, so anything
     // drawn after them behind would vanish.
-    let mut cards: Vec<&Placement> = placed.iter().filter(|p| !as_orb(p)).collect();
+    let mut cards: Vec<&Placement> = placed.iter().collect();
     cards.sort_by(|a, b| b.base().distance(eye).total_cmp(&a.base().distance(eye)));
     for p in cards {
         let kind = game.unit(p.id).unwrap().kind;
@@ -474,7 +475,7 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
     let mut plates: Vec<_> = placements(game)
         .into_iter()
         .filter_map(|p| {
-            let top = view.project(p.plate_anchor(game, view.eye))?;
+            let top = view.project(p.plate_anchor(view.eye))?;
             Some((view.eye.distance(p.centre), top, p.slot, game.unit(p.id)?))
         })
         .collect();
@@ -571,10 +572,7 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
             continue;
         };
         let done = i < game.round.index;
-        let rect = match turn {
-            Turn::Unit(_) => Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s),
-            Turn::Group(_) => Rect::new(x, 26.0 * s, 52.0 * s, 44.0 * s),
-        };
+        let rect = Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s);
         if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(
                 rect.x - 4.0 * s,
@@ -585,33 +583,45 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
                 WHITE,
             );
         }
+        let fade = if done { 0.4 } else { 1.0 };
         match turn {
-            Turn::Unit(id) => draw_portrait_card(rect, first, id, done, art, s),
-            Turn::Group(_) => {
-                let mut color = kind_color(first.kind);
-                if done {
-                    color.a = 0.35;
+            Turn::Unit(id) => {
+                let label = short_label(first.kind, id);
+                draw_card_face(rect, first.kind, &label, fade, art, s);
+                let max = stats(first.kind).max_hp.max(1);
+                for (k, pip) in (0..max).zip(card_pips(rect, max as usize, s)) {
+                    let c = if k < first.hp {
+                        Color::new(0.2, 0.85, 0.3, fade)
+                    } else {
+                        Color::new(0.3, 0.1, 0.1, fade)
+                    };
+                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
                 }
-                draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
-                let label = format!("Dx{}", members.len());
-                draw_text(label, rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
-                let pip_w = (rect.w - 8.0 * s) / members.len() as f32;
-                for (k, u) in members.iter().enumerate() {
+            }
+            Turn::Group(_) => {
+                let label = format!("{} x{}", stats(first.kind).label, members.len());
+                draw_card_face(rect, first.kind, &label, fade, art, s);
+                // A strip in the kind colour, so the black markers of waiting members show.
+                let mut strip = kind_color(first.kind);
+                strip.a = fade;
+                let b = CARD_BORDER * s;
+                draw_rectangle(
+                    rect.x + b,
+                    rect.bottom() - b - 8.0 * s,
+                    rect.w - 2.0 * b,
+                    8.0 * s,
+                    strip,
+                );
+                for (u, pip) in members.iter().zip(card_pips(rect, members.len(), s)) {
                     let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
-                    let pip = if Some(u.id) == active {
+                    let c = if Some(u.id) == active {
                         WHITE
                     } else if acted {
                         Color::new(0.0, 0.0, 0.0, 0.25)
                     } else {
                         BLACK
                     };
-                    draw_rectangle(
-                        rect.x + 4.0 * s + k as f32 * pip_w,
-                        rect.y + rect.h - 9.0 * s,
-                        pip_w - 2.0 * s,
-                        5.0 * s,
-                        pip,
-                    );
+                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
                 }
             }
         }
@@ -619,18 +629,12 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
     }
 }
 
-/// Portrait on top, roster-colour frame, label and id, hp pips along the bottom.
-fn draw_portrait_card(
-    rect: Rect,
-    u: &crate::game::Unit,
-    id: UnitId,
-    done: bool,
-    art: &Art,
-    s: f32,
-) {
-    let st = stats(u.kind);
-    let color = kind_color(u.kind);
-    let fade = if done { 0.4 } else { 1.0 };
+const CARD_BORDER: f32 = 3.0;
+
+/// Draws an initiative card's portrait, frame, and caption, leaving the bottom row to the caller.
+fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
+    let label = stats(kind).label;
+    let color = kind_color(kind);
     let frame = Color::new(color.r, color.g, color.b, fade);
     draw_rectangle(
         rect.x,
@@ -639,9 +643,9 @@ fn draw_portrait_card(
         rect.h,
         Color::new(0.05, 0.05, 0.06, 1.0),
     );
-    let b = 3.0 * s;
+    let b = CARD_BORDER * s;
     let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
-    match art.portraits.get(st.label) {
+    match art.portraits.get(label) {
         Some(t) => draw_texture_ex(
             t,
             pic.x,
@@ -654,42 +658,27 @@ fn draw_portrait_card(
         ),
         None => {
             draw_rectangle(pic.x, pic.y, pic.w, pic.h, frame);
-            draw_text(
-                st.label,
-                pic.x + 10.0 * s,
-                pic.y + 34.0 * s,
-                28.0 * s,
-                BLACK,
-            );
+            draw_text(label, pic.x + 10.0 * s, pic.y + 34.0 * s, 28.0 * s, BLACK);
         }
     }
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, b * 2.0, frame);
-    let label = short_label(u.kind, id);
     let size = 16.0 * s;
-    let d = measure_text(&label, None, size as u16, 1.0);
+    let d = measure_text(caption, None, size as u16, 1.0);
     draw_text(
-        &label,
+        caption,
         rect.x + (rect.w - d.width) / 2.0,
         pic.bottom() + 12.0 * s,
         size,
         Color::new(1.0, 1.0, 1.0, fade),
     );
-    let max = st.max_hp.max(1);
-    let pip_w = (rect.w - 2.0 * b - 4.0 * s) / max as f32;
-    for k in 0..max {
-        let c = if k < u.hp {
-            Color::new(0.2, 0.85, 0.3, fade)
-        } else {
-            Color::new(0.3, 0.1, 0.1, fade)
-        };
-        draw_rectangle(
-            rect.x + b + 2.0 * s + k as f32 * pip_w,
-            rect.bottom() - b - 7.0 * s,
-            pip_w - 1.5 * s,
-            5.0 * s,
-            c,
-        );
-    }
+}
+
+/// `n` equal slots along a card's bottom edge, one per hp point or group member.
+fn card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
+    let b = CARD_BORDER * s;
+    let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
+    let (x, y) = (rect.x + b + 2.0 * s, rect.bottom() - b - 7.0 * s);
+    (0..n).map(move |k| Rect::new(x + k as f32 * w, y, w - 1.5 * s, 5.0 * s))
 }
 
 fn draw_side_panel(play: &Play, hud: &HudLayout) {

@@ -25,32 +25,34 @@ models! {
     WALL_SENTINEL = "walls/blackstone_wall_sentinel",
 }
 
-/// The portrait and standee figure of one explorer, keyed by roster label.
-pub struct ExplorerArt {
+/// The portrait and standee figure of one unit, keyed by its label.
+pub struct UnitArt {
     pub label: &'static str,
     pub portrait: &'static [u8],
     pub figure: &'static [u8],
 }
 
-macro_rules! explorer {
-    ($label:literal) => {
-        ExplorerArt {
+macro_rules! unit_art {
+    ($folder:literal, $label:literal) => {
+        UnitArt {
             label: $label,
-            portrait: asset!("explorers/", $label, "_portrait.png"),
-            figure: asset!("explorers/", $label, "_figure.png"),
+            portrait: asset!($folder, "/", $label, "_portrait.png"),
+            figure: asset!($folder, "/", $label, "_figure.png"),
         }
     };
 }
 
-pub const EXPLORERS: [ExplorerArt; 7] = [
-    explorer!("JD"),
-    explorer!("TP"),
-    explorer!("EL"),
-    explorer!("PV"),
-    explorer!("UR"),
-    explorer!("DG"),
-    explorer!("AS"),
+pub const EXPLORERS: [UnitArt; 7] = [
+    unit_art!("explorers", "JD"),
+    unit_art!("explorers", "TP"),
+    unit_art!("explorers", "EL"),
+    unit_art!("explorers", "PV"),
+    unit_art!("explorers", "UR"),
+    unit_art!("explorers", "DG"),
+    unit_art!("explorers", "AS"),
 ];
+
+pub const ENEMIES: [UnitArt; 1] = [unit_art!("enemies", "D")];
 
 #[cfg(test)]
 mod tests {
@@ -58,6 +60,7 @@ mod tests {
 
     use super::*;
     use crate::baked::Glb;
+    use crate::game::{Kind, stats};
 
     #[test]
     fn each_model_carries_the_same_textures_as_the_loose_pngs() {
@@ -77,11 +80,17 @@ mod tests {
     }
 
     #[test]
-    fn explorer_art_decodes() {
-        for e in &EXPLORERS {
-            for png in [e.portrait, e.figure] {
+    fn unit_art_decodes() {
+        for art in EXPLORERS.iter().chain(&ENEMIES) {
+            for png in [art.portrait, art.figure] {
                 Image::from_file_with_format(png, Some(ImageFormat::Png)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn the_drone_label_has_art() {
+        let label = stats(Kind::Drone).label;
+        assert!(ENEMIES.iter().any(|art| art.label == label));
     }
 }
