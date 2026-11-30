@@ -220,7 +220,7 @@ fn use_under(
 }
 
 impl Aim {
-    /// HUD first (it is drawn on top), then spheres, then ground. Only meaningful on the
+    /// HUD first (it is drawn on top), then standees, then ground. Only meaningful on the
     /// explorer's activation; in any other phase every click is ignored. `uses` is
     /// `game.uses()`, and `held` is the loadout slot whose key is down.
     pub fn resolve(
@@ -324,7 +324,9 @@ mod tests {
     use crate::game::{Die, Kind, Phase, Unit, UnitId, stats};
     use crate::hex::Hex;
     use crate::rng::doubles::Zero;
-    use crate::view::{CameraInput, Framing, OrbitCamera, hex_corner, placements, world_of};
+    use crate::view::{
+        CameraInput, Framing, OrbitCamera, hex_corner, placements, standee_height, world_of,
+    };
     use macroquad::math::vec3;
 
     const SIZES: [(f32, f32); 6] = [
@@ -380,12 +382,14 @@ mod tests {
         )
     }
 
-    fn sphere_px(game: &Game, view: &View, id: UnitId) -> Vec2 {
+    /// The pixel a player clicks to pick unit `id`: partway up its standee.
+    fn standee_px(game: &Game, view: &View, id: UnitId) -> Vec2 {
         let p = placements(game).into_iter().find(|p| p.id == id).unwrap();
-        view.project(p.centre).unwrap()
+        view.project(p.base + vec3(0.0, 0.6 * standee_height(p.radius), 0.0))
+            .unwrap()
     }
 
-    /// A pixel on the ground of `h` that no sphere covers.
+    /// A pixel on the ground of `h` that no standee covers.
     fn ground_px(game: &Game, view: &View, h: Hex) -> Vec2 {
         (0..6)
             .map(|k| {
@@ -433,7 +437,7 @@ mod tests {
         let (_, view) = default_view(&game);
         let move_there = use_on(MOVE_SLOT, Target::Hex(dest));
         assert_eq!(
-            aim_at(&game, sphere_px(&game, &view, 3), None).click(),
+            aim_at(&game, standee_px(&game, &view, 3), None).click(),
             move_there
         );
         let cmd = aim_at(&game, ground_px(&game, &view, dest), None).click();
@@ -473,8 +477,8 @@ mod tests {
         let (_, view) = default_view(&game);
         let ground = aim_at(&game, ground_px(&game, &view, target), None).click();
         assert_eq!(ground, use_on(ATTACK_SLOT, Target::Unit(1)));
-        let sphere = aim_at(&game, sphere_px(&game, &view, 4), None).click();
-        assert_eq!(sphere, use_on(ATTACK_SLOT, Target::Unit(4)));
+        let standee = aim_at(&game, standee_px(&game, &view, 4), None).click();
+        assert_eq!(standee, use_on(ATTACK_SLOT, Target::Unit(4)));
     }
 
     /// Test explorer 2 holds a 3 beside drone 1, so Attack and Heavy attack both fit the drone.
@@ -485,7 +489,7 @@ mod tests {
         ];
         let game = explorer_2_holds(units, 3);
         let (_, view) = default_view(&game);
-        let drone = sphere_px(&game, &view, 1);
+        let drone = standee_px(&game, &view, 1);
         (game, drone)
     }
 
@@ -554,12 +558,12 @@ mod tests {
         ];
         let game = explorer_2_holds(units, 6);
         let (_, view) = default_view(&game);
-        let click = aim_at(&game, sphere_px(&game, &view, 3), None).click();
+        let click = aim_at(&game, standee_px(&game, &view, 3), None).click();
         assert_eq!(click, None, "no heal and no move onto your own hex");
     }
 
     #[test]
-    fn a_wounded_explorer_clicking_its_own_sphere_or_tile_heals_itself() {
+    fn a_wounded_explorer_clicking_its_own_standee_or_tile_heals_itself() {
         let home = Hex::from_offset(1, 1);
         let units = vec![
             Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
@@ -575,7 +579,7 @@ mod tests {
             aim_at(&game, ground_px(&game, &view, home), None).click(),
             heal_self
         );
-        let cmd = aim_at(&game, sphere_px(&game, &view, 2), None).click();
+        let cmd = aim_at(&game, standee_px(&game, &view, 2), None).click();
         assert_eq!(cmd, heal_self);
         cmd.unwrap().apply(&mut game, &mut Zero);
         assert_eq!(game.unit(2).unwrap().hp, 3);
@@ -599,7 +603,7 @@ mod tests {
         let game = explorer_2_holds(units, 6);
         let (_, view) = default_view(&game);
         assert_eq!(
-            aim_at(&game, sphere_px(&game, &view, 3), None).click(),
+            aim_at(&game, standee_px(&game, &view, 3), None).click(),
             use_on(MOVE_SLOT, Target::Hex(friend_hex))
         );
     }
@@ -774,12 +778,7 @@ mod tests {
         );
         let view = cam.view(&f, c);
 
-        let drone = placements(&game).into_iter().find(|p| p.id == 1).unwrap();
-        for p in [
-            hud.dice[0].center(),
-            view.project(drone.centre + vec3(0.0, 0.5 * drone.radius, 0.0))
-                .unwrap(),
-        ] {
+        for p in [hud.dice[0].center(), standee_px(&game, &view, 1)] {
             if let Some(cmd) = Aim::resolve(p, &hud, &view, &game, &game.uses(), None).click() {
                 cmd.apply(&mut game, &mut Zero);
             }

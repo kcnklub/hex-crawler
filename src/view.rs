@@ -60,74 +60,17 @@ pub struct Placement {
     pub id: UnitId,
     pub hex: Hex,
     pub slot: usize,
-    pub centre: Vec3,
+    /// Where the unit's standee stands, on the floor.
+    pub base: Vec3,
     pub radius: f32,
 }
 
 impl Placement {
-    pub fn top(&self) -> Vec3 {
-        self.centre + vec3(0.0, self.radius, 0.0)
-    }
-
-    /// Where the nameplate pins for this unit in the current look.
-    pub fn plate_anchor(&self, eye: Vec3) -> Vec3 {
-        match Look::current() {
-            Look::Orbs => self.top(),
-            Look::Standees => self.base() + vec3(0.0, standee_height(self.radius), 0.0),
-            Look::Tokens => {
-                self.base() - facing(self.base(), eye) * self.radius + vec3(0.0, TOKEN_Y, 0.0)
-            }
-        }
-    }
-
-    pub fn base(&self) -> Vec3 {
-        vec3(self.centre.x, 0.0, self.centre.z)
+    /// Where the nameplate pins for this unit: the top of its standee.
+    pub fn plate_anchor(&self) -> Vec3 {
+        self.base + vec3(0.0, standee_height(self.radius), 0.0)
     }
 }
-
-/// Prototype: how units are drawn on the board. Global so picking deep in `hud` can read it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Look {
-    Orbs,
-    Standees,
-    Tokens,
-}
-
-static LOOK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-impl Look {
-    pub fn current() -> Look {
-        match LOOK.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Look::Standees,
-            2 => Look::Tokens,
-            _ => Look::Orbs,
-        }
-    }
-    pub fn set(l: Look) {
-        LOOK.store(l as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-    pub fn next(self) -> Look {
-        match self {
-            Look::Orbs => Look::Standees,
-            Look::Standees => Look::Tokens,
-            Look::Tokens => Look::Orbs,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Look::Orbs => "orbs",
-            Look::Standees => "standees",
-            Look::Tokens => "tokens",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Look> {
-        [Look::Orbs, Look::Standees, Look::Tokens]
-            .into_iter()
-            .find(|l| l.name() == s.trim())
-    }
-}
-
-pub const TOKEN_Y: f32 = 0.05;
 
 const STANDEE_HEIGHT_PER_RADIUS: f32 = 3.75;
 
@@ -155,33 +98,18 @@ pub fn is_explorer(game: &Game, id: UnitId) -> bool {
         .is_some_and(|u| stats(u.kind).side() == crate::game::Side::Explorers)
 }
 
-/// Hit distance for one unit's shape in the current look.
+/// Hit distance for one unit's standee.
 fn ray_unit(ray: &Ray, p: &Placement, eye: Vec3) -> Option<f32> {
-    match Look::current() {
-        Look::Orbs => ray_sphere(ray, p.centre, p.radius),
-        Look::Standees => {
-            let base = p.base();
-            let n = facing(base, eye);
-            let denom = ray.dir.dot(n);
-            if denom.abs() < 1e-6 {
-                return None;
-            }
-            let t = (base - ray.origin).dot(n) / denom;
-            let q = ray.origin + ray.dir * t;
-            let side = (q - base).dot(screen_right(n)).abs();
-            (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
-                .then_some(t)
-        }
-        Look::Tokens => {
-            if ray.dir.y.abs() < 1e-6 {
-                return None;
-            }
-            let t = (TOKEN_Y - ray.origin.y) / ray.dir.y;
-            let q = ray.origin + ray.dir * t;
-            let d = vec3(q.x - p.centre.x, 0.0, q.z - p.centre.z).length();
-            (t >= 0.0 && d <= p.radius).then_some(t)
-        }
+    let n = facing(p.base, eye);
+    let denom = ray.dir.dot(n);
+    if denom.abs() < 1e-6 {
+        return None;
     }
+    let t = (p.base - ray.origin).dot(n) / denom;
+    let q = ray.origin + ray.dir * t;
+    let side = (q - p.base).dot(screen_right(n)).abs();
+    (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
+        .then_some(t)
 }
 
 pub fn placements(game: &Game) -> Vec<Placement> {
@@ -189,12 +117,11 @@ pub fn placements(game: &Game) -> Vec<Placement> {
     for (hex, stack) in game.stacks() {
         let sizes: Vec<Size> = stack.iter().map(|u| stats(u.kind).size).collect();
         for (slot, (u, (x, radius))) in stack.iter().zip(row(&sizes)).enumerate() {
-            let centre = world_of(hex) + vec3(x, radius, 0.0);
             out.push(Placement {
                 id: u.id,
                 hex,
                 slot,
-                centre,
+                base: world_of(hex) + vec3(x, 0.0, 0.0),
                 radius,
             });
         }
@@ -524,18 +451,6 @@ impl View {
     }
 }
 
-/// Nearest non-negative hit distance along the ray, if any.
-fn ray_sphere(ray: &Ray, c: Vec3, r: f32) -> Option<f32> {
-    let oc = ray.origin - c;
-    let b = oc.dot(ray.dir);
-    let disc = b * b - (oc.dot(oc) - r * r);
-    if disc < 0.0 {
-        return None;
-    }
-    let t = -b - disc.sqrt();
-    (t >= 0.0).then_some(t)
-}
-
 /// Distance to the y = 0 plane, if the ray points at it.
 fn ray_ground(ray: &Ray) -> Option<f32> {
     if ray.dir.y.abs() < 1e-6 {
@@ -736,10 +651,16 @@ mod tests {
         }
     }
 
+    /// The pixel a player clicks to pick a unit: partway up its standee.
+    fn standee_px(view: &View, p: &Placement) -> Vec2 {
+        view.project(p.base + vec3(0.0, 0.6 * standee_height(p.radius), 0.0))
+            .unwrap()
+    }
+
     #[test]
     fn spheres_win_over_the_ground_behind_them() {
         // Explorer at the south edge of the west room; hex behind it (further from the camera,
-        // lower z) is a floor hex the sphere hides at a low pitch.
+        // lower z) is a floor hex the standee hides at a low pitch.
         let front = Hex::from_offset(2, 3);
         let game = game_with(vec![Unit::new(1, Kind::Explorer, front)]);
         let f = Framing::of(&game.board);
@@ -748,10 +669,7 @@ mod tests {
             ..OrbitCamera::default()
         };
         let view = cam.view(&f, canvas(1280.0, 800.0));
-        let p = placements(&game)[0];
-        let aim = view
-            .project(p.centre + vec3(0.0, 0.7 * p.radius, 0.0))
-            .unwrap();
+        let aim = standee_px(&view, &placements(&game)[0]);
         let ground = hex_at(view.floor_point(aim).unwrap());
         assert_ne!(
             ground, front,
@@ -833,7 +751,7 @@ mod tests {
             let view = cam.view(&f, canvas(1280.0, 800.0));
             for p in &on_h {
                 assert_eq!(
-                    view.pick(view.project(p.centre).unwrap(), &game),
+                    view.pick(standee_px(&view, p), &game),
                     Some(Pick::Unit(p.id)),
                     "{cam:?}"
                 );

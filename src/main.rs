@@ -36,7 +36,7 @@ use render::{
 use roster::MAX_ACTION_DICE;
 use session::{Ended, Screen, Session};
 use table::Control;
-use view::{CameraInput, Framing, Look, OrbitCamera};
+use view::{CameraInput, Framing, OrbitCamera};
 
 fn window_conf() -> Conf {
     Conf {
@@ -139,9 +139,6 @@ fn main() {
 async fn play() {
     let scenery = Scenery::load();
     let art = Art::load();
-    if let Ok(l) = std::env::var("HEX_CRAWLER_LOOK") {
-        Look::set(Look::parse(&l).expect("HEX_CRAWLER_LOOK=orbs|standees|tokens"));
-    }
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -228,26 +225,19 @@ fn probe_camera(probe: Option<OrbitCamera>, game: &Game) -> Option<OrbitCamera> 
         let at = view::placements(game)
             .iter()
             .filter(|p| view::is_explorer(game, p.id))
-            .map(|p| p.base())
+            .map(|p| p.base)
             .fold((Vec3::ZERO, 0.0), |(sum, n), b| (sum + b, n + 1.0));
         cam.focus(&Framing::of(&game.board), at.0 / at.1);
     }
     Some(cam)
 }
 
-/// Smoke test for release builds: print what a click on each unit hits in every look, then quit.
+/// Smoke test for release builds: print what a click on each unit's standee hits, then quit.
 fn pick_check(game: &Game, view: &view::View) -> ! {
-    for look in [Look::Orbs, Look::Standees, Look::Tokens] {
-        Look::set(look);
-        for p in view::placements(game) {
-            let at = match look {
-                Look::Orbs => p.centre,
-                Look::Standees => p.base() + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0),
-                Look::Tokens => vec3(p.centre.x, view::TOKEN_Y, p.centre.z),
-            };
-            let hit = view.project(at).and_then(|px| view.pick(px, game));
-            eprintln!("pickcheck {} unit {} -> {:?}", look.name(), p.id, hit);
-        }
+    for p in view::placements(game) {
+        let at = p.base + vec3(0.0, 0.6 * view::standee_height(p.radius), 0.0);
+        let hit = view.project(at).and_then(|px| view.pick(px, game));
+        eprintln!("pickcheck unit {} -> {:?}", p.id, hit);
     }
     std::process::exit(0);
 }
@@ -349,9 +339,6 @@ async fn run_table(
                         &framing,
                         hud.canvas(),
                     );
-                }
-                if is_key_pressed(KeyCode::P) {
-                    Look::set(Look::current().next());
                 }
                 let view = cam.view(&framing, hud.canvas());
                 let focus = cam.target(&framing);

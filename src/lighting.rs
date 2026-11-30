@@ -1,7 +1,7 @@
 //! Per-pixel lighting for the 3D pass: one dim light from above, a flat ambient light, and up
 //! to `MAX_LIGHTS` warm torches. Each vertex normal holds the surface direction in xyz and a
 //! glow strength in w. Where the glow is above 0, the glow texture shines in the vertex colour
-//! and the vertex colour only lightly tints the surface texture. Cover and spheres never glow.
+//! and the vertex colour only lightly tints the surface texture. Cover never glows.
 
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation};
 use macroquad::prelude::*;
