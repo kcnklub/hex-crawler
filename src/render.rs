@@ -572,10 +572,7 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
             continue;
         };
         let done = i < game.round.index;
-        let rect = match turn {
-            Turn::Unit(_) => Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s),
-            Turn::Group(_) => Rect::new(x, 26.0 * s, 52.0 * s, 44.0 * s),
-        };
+        let rect = Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s);
         if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(
                 rect.x - 4.0 * s,
@@ -586,33 +583,45 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
                 WHITE,
             );
         }
+        let fade = if done { 0.4 } else { 1.0 };
         match turn {
-            Turn::Unit(id) => draw_portrait_card(rect, first, id, done, art, s),
-            Turn::Group(_) => {
-                let mut color = kind_color(first.kind);
-                if done {
-                    color.a = 0.35;
+            Turn::Unit(id) => {
+                let label = short_label(first.kind, id);
+                draw_card_face(rect, first.kind, &label, fade, art, s);
+                let max = stats(first.kind).max_hp.max(1);
+                for (k, pip) in (0..max).zip(card_pips(rect, max as usize, s)) {
+                    let c = if k < first.hp {
+                        Color::new(0.2, 0.85, 0.3, fade)
+                    } else {
+                        Color::new(0.3, 0.1, 0.1, fade)
+                    };
+                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
                 }
-                draw_rectangle(rect.x, rect.y, rect.w, rect.h, color);
-                let label = format!("Dx{}", members.len());
-                draw_text(label, rect.x + 10.0 * s, rect.y + 29.0 * s, 24.0 * s, BLACK);
-                let pip_w = (rect.w - 8.0 * s) / members.len() as f32;
-                for (k, u) in members.iter().enumerate() {
+            }
+            Turn::Group(_) => {
+                let label = format!("{} x{}", stats(first.kind).label, members.len());
+                draw_card_face(rect, first.kind, &label, fade, art, s);
+                // A strip in the kind colour, so the black markers of waiting members show.
+                let mut strip = kind_color(first.kind);
+                strip.a = fade;
+                let b = CARD_BORDER * s;
+                draw_rectangle(
+                    rect.x + b,
+                    rect.bottom() - b - 8.0 * s,
+                    rect.w - 2.0 * b,
+                    8.0 * s,
+                    strip,
+                );
+                for (u, pip) in members.iter().zip(card_pips(rect, members.len(), s)) {
                     let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
-                    let pip = if Some(u.id) == active {
+                    let c = if Some(u.id) == active {
                         WHITE
                     } else if acted {
                         Color::new(0.0, 0.0, 0.0, 0.25)
                     } else {
                         BLACK
                     };
-                    draw_rectangle(
-                        rect.x + 4.0 * s + k as f32 * pip_w,
-                        rect.y + rect.h - 9.0 * s,
-                        pip_w - 2.0 * s,
-                        5.0 * s,
-                        pip,
-                    );
+                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
                 }
             }
         }
@@ -620,18 +629,14 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
     }
 }
 
-/// Portrait on top, roster-colour frame, label and id, hp pips along the bottom.
-fn draw_portrait_card(
-    rect: Rect,
-    u: &crate::game::Unit,
-    id: UnitId,
-    done: bool,
-    art: &Art,
-    s: f32,
-) {
-    let st = stats(u.kind);
-    let color = kind_color(u.kind);
-    let fade = if done { 0.4 } else { 1.0 };
+const CARD_BORDER: f32 = 3.0;
+
+/// An initiative card without its bottom row: portrait on top (a box in the roster colour when
+/// there is no art), roster-colour frame, and `caption` under the portrait. `fade` is the alpha
+/// of a turn that is done.
+fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
+    let label = stats(kind).label;
+    let color = kind_color(kind);
     let frame = Color::new(color.r, color.g, color.b, fade);
     draw_rectangle(
         rect.x,
@@ -640,9 +645,9 @@ fn draw_portrait_card(
         rect.h,
         Color::new(0.05, 0.05, 0.06, 1.0),
     );
-    let b = 3.0 * s;
+    let b = CARD_BORDER * s;
     let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
-    match art.portraits.get(st.label) {
+    match art.portraits.get(label) {
         Some(t) => draw_texture_ex(
             t,
             pic.x,
@@ -655,42 +660,27 @@ fn draw_portrait_card(
         ),
         None => {
             draw_rectangle(pic.x, pic.y, pic.w, pic.h, frame);
-            draw_text(
-                st.label,
-                pic.x + 10.0 * s,
-                pic.y + 34.0 * s,
-                28.0 * s,
-                BLACK,
-            );
+            draw_text(label, pic.x + 10.0 * s, pic.y + 34.0 * s, 28.0 * s, BLACK);
         }
     }
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, b * 2.0, frame);
-    let label = short_label(u.kind, id);
     let size = 16.0 * s;
-    let d = measure_text(&label, None, size as u16, 1.0);
+    let d = measure_text(caption, None, size as u16, 1.0);
     draw_text(
-        &label,
+        caption,
         rect.x + (rect.w - d.width) / 2.0,
         pic.bottom() + 12.0 * s,
         size,
         Color::new(1.0, 1.0, 1.0, fade),
     );
-    let max = st.max_hp.max(1);
-    let pip_w = (rect.w - 2.0 * b - 4.0 * s) / max as f32;
-    for k in 0..max {
-        let c = if k < u.hp {
-            Color::new(0.2, 0.85, 0.3, fade)
-        } else {
-            Color::new(0.3, 0.1, 0.1, fade)
-        };
-        draw_rectangle(
-            rect.x + b + 2.0 * s + k as f32 * pip_w,
-            rect.bottom() - b - 7.0 * s,
-            pip_w - 1.5 * s,
-            5.0 * s,
-            c,
-        );
-    }
+}
+
+/// `n` equal slots along a card's bottom edge, one per hp point or group member.
+fn card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
+    let b = CARD_BORDER * s;
+    let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
+    let (x, y) = (rect.x + b + 2.0 * s, rect.bottom() - b - 7.0 * s);
+    (0..n).map(move |k| Rect::new(x + k as f32 * w, y, w - 1.5 * s, 5.0 * s))
 }
 
 fn draw_side_panel(play: &Play, hud: &HudLayout) {
