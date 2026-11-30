@@ -108,8 +108,7 @@ fn ray_unit(ray: &Ray, p: &Placement, eye: Vec3) -> Option<f32> {
     let t = (p.base - ray.origin).dot(n) / denom;
     let q = ray.origin + ray.dir * t;
     let side = (q - p.base).dot(screen_right(n)).abs();
-    (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
-        .then_some(t)
+    (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius)).then_some(t)
 }
 
 pub fn placements(game: &Game) -> Vec<Placement> {
