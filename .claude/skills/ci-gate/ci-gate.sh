@@ -35,30 +35,30 @@ state_dir() {
   fi
 }
 
-log() { # dir key branch verdict
+log() {
   printf '%s %s %s %s\n' "$(date -u +%FT%TZ)" "$2" "$3" "$4" >>"$1/log"
 }
 
-track() { # list branch
+track() {
   local tmp="$1.tmp.$$"
   { cat "$1" 2>/dev/null; echo "$2"; } | awk 'NF && !seen[$0]++' >"$tmp" && mv "$tmp" "$1"
 }
 
-untrack() { # list branch
+untrack() {
   local tmp="$1.tmp.$$"
   awk -v b="$2" 'NF && $0 != b' "$1" >"$tmp" && mv "$tmp" "$1"
 }
 
 emit() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 
-# Prints the checks on a PR's head commit as [{name, bucket, link}]. Empty when GitHub has none or can't be reached.
+# Prints a PR's checks as a JSON list of {name, bucket, link}, or [] when GitHub can't be reached.
 pr_checks() {
   local out
   out=$(gh pr checks "$1" --json name,bucket,link 2>/dev/null | jq -c 'arrays' 2>/dev/null)
   echo "${out:-[]}"
 }
 
-# Same shape as pr_checks, for a commit with no open PR, from check runs plus commit statuses.
+# Prints a commit's check runs and statuses in the same JSON shape as pr_checks.
 commit_checks() {
   local runs statuses
   runs=$(gh api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" --jq '[.check_runs[] | {
@@ -74,7 +74,7 @@ commit_checks() {
   jq -nc --argjson a "$runs" --argjson b "$statuses" '$a + $b'
 }
 
-# Prints one verdict row for REF: ref, green|red|pending|unpushed, details.
+# Prints REF, its verdict (green, red, pending or unpushed) and details, tab separated.
 evaluate() {
   local ref=$1 branch sha pr="" created="" err rc
   if [[ $ref =~ ^[0-9]+$ ]]; then
@@ -126,7 +126,7 @@ evaluate() {
   printf '%s\t%s\n' "$ref" "$summary"
 }
 
-# Prints a verdict row per REF, re-polling while any is pending, nothing is red or unpushed, and WAIT seconds remain.
+# Prints a verdict row per REF, re-checking pending ones for up to WAIT seconds.
 poll() {
   local wait=$1 deadline results left
   shift
@@ -157,14 +157,14 @@ cmd_check() {
   return 0
 }
 
-resolve_dir() { # base target
+resolve_dir() {
   local target=${2/#\~/$HOME}
   (cd "$1" 2>/dev/null && cd "$target" 2>/dev/null && pwd)
 }
 
 current_branch() { git -C "$1" branch --show-current 2>/dev/null; }
 
-# Prints the branches a `git push` with these arguments sends, run from DIR. Deletes and tag pushes send none.
+# Prints the branches a `git push` with these arguments, run from DIR, would send.
 push_branches() {
   local dir=$1 remote="" skip=0 whole=0 a spec dst
   local specs=()
@@ -207,7 +207,7 @@ pr_create_branch() {
   if [ -n "$head" ]; then echo "${head#*:}"; else current_branch "$dir"; fi
 }
 
-# Prints every branch a shell command pushes or opens a PR from. CWD is where the command starts.
+# Prints every branch the shell command in $1, started in directory $2, pushes or opens a PR from.
 pushed_branches() {
   local dir=$2 seg i
   local toks=()
@@ -252,7 +252,7 @@ cmd_hook_record() {
   exit 0
 }
 
-# Succeeds, printing why, when BRANCH no longer needs watching: deleted from origin, or its PR merged or closed.
+# Prints why and succeeds when BRANCH was deleted from origin or its PR was merged or closed.
 gone() {
   local states
   git ls-remote --exit-code origin "refs/heads/$1" >/dev/null 2>&1

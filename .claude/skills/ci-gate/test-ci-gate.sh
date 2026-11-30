@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs ci-gate.sh against live GitHub and throwaway git repos. Needs network, gh auth, git and jq.
+# Tests ci-gate.sh against live GitHub and throwaway git repos; needs network, gh auth, git and jq.
 # Assumes PR 40 (feat/enemy-art) is open and green, and feat/multiplayer still exists with its PR merged.
 set -uo pipefail
 
@@ -17,11 +17,11 @@ ok() {
 listed() { cat "$CI_GATE_STATE_DIR/${1:-main}.list" 2>/dev/null; }
 has() { listed "$1" | grep -qxF "$2"; }
 lacks() { ! has "$1" "$2"; }
-record() { # command cwd [agent_id]
+record() {
   jq -nc --arg c "$1" --arg d "$2" --arg a "${3:-}" \
     '{tool_input: {command: $c}, cwd: $d} + (if $a == "" then {} else {agent_id: $a} end)' | "$gate" hook-record
 }
-run_gate() { # [agent_id]; sets out and code
+run_gate() {
   out=$(jq -nc --arg d "$repo" --arg a "${1:-}" '{cwd: $d} + (if $a == "" then {} else {agent_id: $a} end)' | "$gate" hook-gate)
   code=$?
 }
