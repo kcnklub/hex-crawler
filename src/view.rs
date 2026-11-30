@@ -70,10 +70,7 @@ impl Placement {
     }
 
     /// Where the nameplate pins for this unit in the current look.
-    pub fn plate_anchor(&self, game: &Game, eye: Vec3) -> Vec3 {
-        if !is_explorer(game, self.id) {
-            return self.top();
-        }
+    pub fn plate_anchor(&self, eye: Vec3) -> Vec3 {
         match Look::current() {
             Look::Orbs => self.top(),
             Look::Standees => self.base() + vec3(0.0, standee_height(self.radius), 0.0),
@@ -88,7 +85,7 @@ impl Placement {
     }
 }
 
-/// Prototype: how explorers are drawn on the board. Global so picking deep in `hud` can read it.
+/// Prototype: how units are drawn on the board. Global so picking deep in `hud` can read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     Orbs,
@@ -157,13 +154,8 @@ pub fn is_explorer(game: &Game, id: UnitId) -> bool {
 }
 
 /// Hit distance for one unit's shape in the current look.
-fn ray_unit(ray: &Ray, p: &Placement, game: &Game, eye: Vec3) -> Option<f32> {
-    let look = if is_explorer(game, p.id) {
-        Look::current()
-    } else {
-        Look::Orbs
-    };
-    match look {
+fn ray_unit(ray: &Ray, p: &Placement, eye: Vec3) -> Option<f32> {
+    match Look::current() {
         Look::Orbs => ray_sphere(ray, p.centre, p.radius),
         Look::Standees => {
             let base = p.base();
@@ -519,7 +511,7 @@ impl View {
         let ray = self.ray_at(px);
         let sphere_hit = placements(game)
             .into_iter()
-            .filter_map(|p| ray_unit(&ray, &p, game, self.eye).map(|t| (t, p.id)))
+            .filter_map(|p| ray_unit(&ray, &p, self.eye).map(|t| (t, p.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
         match (sphere_hit, ground_hit) {

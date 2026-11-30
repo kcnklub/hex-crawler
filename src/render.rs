@@ -19,8 +19,8 @@ use crate::roster::Rgb;
 use crate::session::{Lobby, Play};
 use crate::table::Control;
 use crate::view::{
-    HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, is_explorer, placements, screen_right,
-    standee_height, wall_span, world_of,
+    HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, placements, screen_right, standee_height,
+    wall_span, world_of,
 };
 use crate::walls::WallModels;
 
@@ -266,7 +266,6 @@ pub fn draw_world(
     eye: Vec3,
 ) {
     let look = Look::current();
-    let as_orb = |p: &Placement| look == Look::Orbs || !is_explorer(game, p.id);
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
@@ -285,12 +284,14 @@ pub fn draw_world(
     }
     walls.draw(game, lighting);
     let placed = placements(game);
-    for p in placed.iter().filter(|p| as_orb(p)) {
-        spheres.draw(
-            p.centre,
-            p.radius,
-            kind_color(game.unit(p.id).unwrap().kind),
-        );
+    if look == Look::Orbs {
+        for p in &placed {
+            spheres.draw(
+                p.centre,
+                p.radius,
+                kind_color(game.unit(p.id).unwrap().kind),
+            );
+        }
     }
     lighting.end();
 
@@ -318,7 +319,7 @@ pub fn draw_world(
     let active = game.active_unit();
     for p in &placed {
         let (g, r) = (p.base(), p.radius);
-        if look != Look::Tokens || as_orb(p) {
+        if look != Look::Tokens {
             flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
         }
         if let Some(&(_, color)) = marks.iter().find(|(t, _)| *t == Target::Unit(p.id)) {
@@ -355,7 +356,7 @@ pub fn draw_world(
 
     // Cards drawn last, far to near: their see-through corners still write depth, so anything
     // drawn after them behind would vanish.
-    let mut cards: Vec<&Placement> = placed.iter().filter(|p| !as_orb(p)).collect();
+    let mut cards: Vec<&Placement> = placed.iter().collect();
     cards.sort_by(|a, b| b.base().distance(eye).total_cmp(&a.base().distance(eye)));
     for p in cards {
         let kind = game.unit(p.id).unwrap().kind;
@@ -474,7 +475,7 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
     let mut plates: Vec<_> = placements(game)
         .into_iter()
         .filter_map(|p| {
-            let top = view.project(p.plate_anchor(game, view.eye))?;
+            let top = view.project(p.plate_anchor(view.eye))?;
             Some((view.eye.distance(p.centre), top, p.slot, game.unit(p.id)?))
         })
         .collect();
