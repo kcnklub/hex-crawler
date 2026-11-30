@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/skills/ci-gate/ci-gate.sh\"; [ -x \"$f\" ] && \"$f\" hook-record || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/skills/ci-gate/ci-gate.sh\"; [ -x \"$f\" ] && \"$f\" hook-gate || true",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/skills/ci-gate/ci-gate.sh\"; [ -x \"$f\" ] && \"$f\" hook-gate || true",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}
