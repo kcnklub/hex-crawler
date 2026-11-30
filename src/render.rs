@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
@@ -19,8 +19,8 @@ use crate::roster::Rgb;
 use crate::session::{Lobby, Play};
 use crate::table::Control;
 use crate::view::{
-    HEX_R, Look, Pick, Placement, TOKEN_Y, View, facing, placements, screen_right, standee_height,
-    wall_span, world_of,
+    HEX_R, Pick, Placement, View, card_height, facing, placements, screen_right, wall_span,
+    world_of,
 };
 use crate::walls::WallModels;
 
@@ -106,54 +106,6 @@ fn hint_color(effect: Effect) -> Color {
     }
 }
 
-/// A sphere of radius 1 with a normal per vertex for the lit material. Built once and drawn
-/// for every unit shown as an orb.
-struct SphereMesh {
-    /// Points on the sphere. Each is also its vertex's normal.
-    verts: Vec<Vec3>,
-    indices: Vec<u16>,
-}
-
-impl SphereMesh {
-    fn new(rings: u16, slices: u16) -> SphereMesh {
-        let mut verts = Vec::new();
-        for i in 0..=rings {
-            let lat = PI * i as f32 / rings as f32 - PI / 2.0;
-            for j in 0..slices {
-                let lon = TAU * j as f32 / slices as f32;
-                verts.push(vec3(
-                    lat.cos() * lon.cos(),
-                    lat.sin(),
-                    lat.cos() * lon.sin(),
-                ));
-            }
-        }
-        let mut indices = Vec::new();
-        for i in 0..rings {
-            for j in 0..slices {
-                let a = i * slices + j;
-                let b = i * slices + (j + 1) % slices;
-                let (c, d) = (a + slices, b + slices);
-                indices.extend([a, b, d, a, d, c]);
-            }
-        }
-        SphereMesh { verts, indices }
-    }
-
-    pub fn draw(&self, centre: Vec3, radius: f32, tint: Color) {
-        let vertices = self
-            .verts
-            .iter()
-            .map(|&n| lit_vertex(centre + n * radius, n, tint))
-            .collect();
-        draw_mesh(&Mesh {
-            vertices,
-            indices: self.indices.clone(),
-            texture: None,
-        });
-    }
-}
-
 /// Flat annulus on the y = `y` plane: a hex ring (`sides == 6`, corners as `hex_corner`) or a
 /// round one. Triangles, so it has real thickness (GL lines are 1px).
 fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: Color) {
@@ -235,7 +187,6 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
 
 /// The meshes and lit materials the 3D pass draws with, loaded once.
 pub struct Scenery {
-    spheres: SphereMesh,
     floor: FloorModels,
     walls: WallModels,
     lighting: Lighting,
@@ -244,7 +195,6 @@ pub struct Scenery {
 impl Scenery {
     pub fn load() -> Scenery {
         Scenery {
-            spheres: SphereMesh::new(12, 20),
             floor: FloorModels::load(),
             walls: WallModels::load(),
             lighting: Lighting::load(),
@@ -252,7 +202,7 @@ impl Scenery {
     }
 }
 
-/// Pass 1, under `set_camera(view)`. Draws solid things first (floor, cover, walls, spheres)
+/// Pass 1, under `set_camera(view)`. Draws solid things first (floor, cover, walls)
 /// and see-through things last (hints, shadows, rings), because everything writes the depth
 /// buffer and a see-through mark drawn early would hide what is behind it. The solid things
 /// use the lit material, the rest do not.
@@ -265,13 +215,11 @@ pub fn draw_world(
     art: &Art,
     eye: Vec3,
 ) {
-    let look = Look::current();
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
     };
     let Scenery {
-        spheres,
         floor,
         walls,
         lighting,
@@ -283,16 +231,6 @@ pub fn draw_world(
         draw_wall(from, to);
     }
     walls.draw(game, lighting);
-    let placed = placements(game);
-    if look == Look::Orbs {
-        for p in &placed {
-            spheres.draw(
-                p.centre,
-                p.radius,
-                kind_color(game.unit(p.id).unwrap().kind),
-            );
-        }
-    }
     lighting.end();
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
@@ -316,12 +254,11 @@ pub fn draw_world(
             );
         }
     }
+    let placed = placements(game);
     let active = game.active_unit();
     for p in &placed {
-        let (g, r) = (p.base(), p.radius);
-        if look != Look::Tokens {
-            flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
-        }
+        let (g, r) = (p.base, p.radius);
+        flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
         if let Some(&(_, color)) = marks.iter().find(|(t, _)| *t == Target::Unit(p.id)) {
             flat_ring(g, r + 0.06, r + 0.14, 24, HINT_Y + 0.005, color);
         }
@@ -342,7 +279,7 @@ pub fn draw_world(
         Some(Pick::Unit(id)) => {
             if let Some(p) = placed.iter().find(|p| p.id == id) {
                 flat_ring(
-                    p.base(),
+                    p.base,
                     p.radius + 0.01,
                     p.radius + 0.05,
                     24,
@@ -357,16 +294,12 @@ pub fn draw_world(
     // Cards drawn last, far to near: their see-through corners still write depth, so anything
     // drawn after them behind would vanish.
     let mut cards: Vec<&Placement> = placed.iter().collect();
-    cards.sort_by(|a, b| b.base().distance(eye).total_cmp(&a.base().distance(eye)));
+    cards.sort_by(|a, b| b.base.distance(eye).total_cmp(&a.base.distance(eye)));
     for p in cards {
         let kind = game.unit(p.id).unwrap().kind;
         let label = stats(kind).label;
         let color = kind_color(kind);
-        match look {
-            Look::Standees => draw_standee(p, art.figures.get(label), color, eye),
-            Look::Tokens => draw_token(p, art.portraits.get(label), color, eye),
-            Look::Orbs => {}
-        }
+        draw_card(p, art.figures.get(label), color, eye);
     }
 }
 
@@ -383,10 +316,10 @@ fn quad(corners: [Vec3; 4], uvs: [Vec2; 4], color: Color, texture: Option<Textur
     });
 }
 
-fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3) {
-    let base = p.base() + vec3(0.0, HINT_Y + 0.01, 0.0);
+fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3) {
+    let base = p.base + vec3(0.0, HINT_Y + 0.01, 0.0);
     flat_ring(
-        p.base(),
+        p.base,
         0.7 * p.radius,
         0.9 * p.radius,
         24,
@@ -394,7 +327,7 @@ fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Ve
         color,
     );
     let f = facing(base, eye);
-    let height = standee_height(p.radius);
+    let height = card_height(p.radius);
     let half_width = match figure {
         Some(t) => 0.5 * height * t.width() / t.height(),
         None => p.radius,
@@ -431,42 +364,7 @@ fn draw_standee(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Ve
     }
 }
 
-fn draw_token(p: &Placement, portrait: Option<&Texture2D>, color: Color, eye: Vec3) {
-    let c = vec3(p.centre.x, TOKEN_Y, p.centre.z);
-    let r = p.radius;
-    flat_ring(
-        c,
-        0.0,
-        r + 0.02,
-        32,
-        TOKEN_Y - 0.01,
-        Color::new(0.0, 0.0, 0.0, 1.0),
-    );
-    let away = -facing(c, eye);
-    let right = screen_right(-away);
-    let n = 32;
-    let mut vertices = vec![Vertex::new2(c, vec2(0.5, 0.5), WHITE)];
-    let tint = if portrait.is_some() { WHITE } else { color };
-    vertices[0].color = tint.into();
-    for k in 0..=n {
-        let a = TAU * k as f32 / n as f32;
-        let pos = c + (right * a.cos() + away * a.sin()) * (0.88 * r);
-        vertices.push(Vertex::new2(
-            pos,
-            vec2(0.5 + 0.5 * a.cos(), 0.5 - 0.5 * a.sin()),
-            tint,
-        ));
-    }
-    let indices = (1..=n as u16).flat_map(|k| [0, k, k + 1]).collect();
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: portrait.cloned(),
-    });
-    flat_ring(c, 0.86 * r, r, 32, TOKEN_Y + 0.003, color);
-}
-
-/// Pass 2, after `set_default_camera()`: nameplates pinned above each sphere by projection,
+/// Pass 2, after `set_default_camera()`: nameplates pinned above each card by projection,
 /// far to near so closer units paint over farther ones.
 pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
     let game = &play.deal.game;
@@ -475,8 +373,8 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
     let mut plates: Vec<_> = placements(game)
         .into_iter()
         .filter_map(|p| {
-            let top = view.project(p.plate_anchor(view.eye))?;
-            Some((view.eye.distance(p.centre), top, p.slot, game.unit(p.id)?))
+            let top = view.project(p.plate_anchor())?;
+            Some((view.eye.distance(p.base), top, p.slot, game.unit(p.id)?))
         })
         .collect();
     plates.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -527,16 +425,6 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 pub fn draw_hud(play: &Play, hud: &HudLayout, aim: Aim, art: &Art) {
     let game = &play.deal.game;
     draw_initiative(game, hud, art);
-    let s = hud.scale;
-    let look = format!("Look: {} (P to switch)", Look::current().name());
-    let d = measure_text(&look, None, (18.0 * s) as u16, 1.0);
-    draw_text(
-        &look,
-        hud.side_panel.x - d.width - 12.0 * s,
-        hud.top_bar.bottom() + 24.0 * s,
-        18.0 * s,
-        YELLOW,
-    );
     draw_side_panel(play, hud);
     draw_controls(play, hud, aim);
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
@@ -587,9 +475,9 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
         match turn {
             Turn::Unit(id) => {
                 let label = short_label(first.kind, id);
-                draw_card_face(rect, first.kind, &label, fade, art, s);
+                draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
                 let max = stats(first.kind).max_hp.max(1);
-                for (k, pip) in (0..max).zip(card_pips(rect, max as usize, s)) {
+                for (k, pip) in (0..max).zip(initiative_card_pips(rect, max as usize, s)) {
                     let c = if k < first.hp {
                         Color::new(0.2, 0.85, 0.3, fade)
                     } else {
@@ -600,11 +488,11 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
             }
             Turn::Group(_) => {
                 let label = format!("{} x{}", stats(first.kind).label, members.len());
-                draw_card_face(rect, first.kind, &label, fade, art, s);
+                draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
                 // A strip in the kind colour, so the black markers of waiting members show.
                 let mut strip = kind_color(first.kind);
                 strip.a = fade;
-                let b = CARD_BORDER * s;
+                let b = INITIATIVE_CARD_BORDER * s;
                 draw_rectangle(
                     rect.x + b,
                     rect.bottom() - b - 8.0 * s,
@@ -612,7 +500,10 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
                     8.0 * s,
                     strip,
                 );
-                for (u, pip) in members.iter().zip(card_pips(rect, members.len(), s)) {
+                for (u, pip) in members
+                    .iter()
+                    .zip(initiative_card_pips(rect, members.len(), s))
+                {
                     let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
                     let c = if Some(u.id) == active {
                         WHITE
@@ -629,10 +520,10 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
     }
 }
 
-const CARD_BORDER: f32 = 3.0;
+const INITIATIVE_CARD_BORDER: f32 = 3.0;
 
 /// Draws an initiative card's portrait, frame, and caption, leaving the bottom row to the caller.
-fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
+fn draw_initiative_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
     let label = stats(kind).label;
     let color = kind_color(kind);
     let frame = Color::new(color.r, color.g, color.b, fade);
@@ -643,7 +534,7 @@ fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s
         rect.h,
         Color::new(0.05, 0.05, 0.06, 1.0),
     );
-    let b = CARD_BORDER * s;
+    let b = INITIATIVE_CARD_BORDER * s;
     let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
     match art.portraits.get(label) {
         Some(t) => draw_texture_ex(
@@ -673,9 +564,9 @@ fn draw_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s
     );
 }
 
-/// `n` equal slots along a card's bottom edge, one per hp point or group member.
-fn card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
-    let b = CARD_BORDER * s;
+/// `n` equal slots along an initiative card's bottom edge, one per hp point or group member.
+fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
+    let b = INITIATIVE_CARD_BORDER * s;
     let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
     let (x, y) = (rect.x + b + 2.0 * s, rect.bottom() - b - 7.0 * s);
     (0..n).map(move |k| Rect::new(x + k as f32 * w, y, w - 1.5 * s, 5.0 * s))

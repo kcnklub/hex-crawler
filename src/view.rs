@@ -46,7 +46,8 @@ pub fn hex_at(p: Vec3) -> Hex {
     Hex::from_pixel(p.x, p.z, HEX_R)
 }
 
-pub fn sphere_radius(size: Size) -> f32 {
+/// Radius of the unit's footprint on its hex.
+pub fn unit_radius(size: Size) -> f32 {
     HEX_R
         * match size {
             Size::Small => 0.25,
@@ -60,79 +61,22 @@ pub struct Placement {
     pub id: UnitId,
     pub hex: Hex,
     pub slot: usize,
-    pub centre: Vec3,
+    /// Where the unit's card stands, on the floor.
+    pub base: Vec3,
     pub radius: f32,
 }
 
 impl Placement {
-    pub fn top(&self) -> Vec3 {
-        self.centre + vec3(0.0, self.radius, 0.0)
-    }
-
-    /// Where the nameplate pins for this unit in the current look.
-    pub fn plate_anchor(&self, eye: Vec3) -> Vec3 {
-        match Look::current() {
-            Look::Orbs => self.top(),
-            Look::Standees => self.base() + vec3(0.0, standee_height(self.radius), 0.0),
-            Look::Tokens => {
-                self.base() - facing(self.base(), eye) * self.radius + vec3(0.0, TOKEN_Y, 0.0)
-            }
-        }
-    }
-
-    pub fn base(&self) -> Vec3 {
-        vec3(self.centre.x, 0.0, self.centre.z)
+    /// Where the nameplate pins for this unit: the top of its card.
+    pub fn plate_anchor(&self) -> Vec3 {
+        self.base + vec3(0.0, card_height(self.radius), 0.0)
     }
 }
 
-/// Prototype: how units are drawn on the board. Global so picking deep in `hud` can read it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Look {
-    Orbs,
-    Standees,
-    Tokens,
-}
+const CARD_HEIGHT_PER_RADIUS: f32 = 3.75;
 
-static LOOK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-impl Look {
-    pub fn current() -> Look {
-        match LOOK.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Look::Standees,
-            2 => Look::Tokens,
-            _ => Look::Orbs,
-        }
-    }
-    pub fn set(l: Look) {
-        LOOK.store(l as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-    pub fn next(self) -> Look {
-        match self {
-            Look::Orbs => Look::Standees,
-            Look::Standees => Look::Tokens,
-            Look::Tokens => Look::Orbs,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Look::Orbs => "orbs",
-            Look::Standees => "standees",
-            Look::Tokens => "tokens",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Look> {
-        [Look::Orbs, Look::Standees, Look::Tokens]
-            .into_iter()
-            .find(|l| l.name() == s.trim())
-    }
-}
-
-pub const TOKEN_Y: f32 = 0.05;
-
-const STANDEE_HEIGHT_PER_RADIUS: f32 = 3.75;
-
-pub fn standee_height(radius: f32) -> f32 {
-    STANDEE_HEIGHT_PER_RADIUS * radius
+pub fn card_height(radius: f32) -> f32 {
+    CARD_HEIGHT_PER_RADIUS * radius
 }
 
 /// Unit vector on the floor pointing from `at` toward the camera.
@@ -155,33 +99,17 @@ pub fn is_explorer(game: &Game, id: UnitId) -> bool {
         .is_some_and(|u| stats(u.kind).side() == crate::game::Side::Explorers)
 }
 
-/// Hit distance for one unit's shape in the current look.
+/// Hit distance for one unit's card.
 fn ray_unit(ray: &Ray, p: &Placement, eye: Vec3) -> Option<f32> {
-    match Look::current() {
-        Look::Orbs => ray_sphere(ray, p.centre, p.radius),
-        Look::Standees => {
-            let base = p.base();
-            let n = facing(base, eye);
-            let denom = ray.dir.dot(n);
-            if denom.abs() < 1e-6 {
-                return None;
-            }
-            let t = (base - ray.origin).dot(n) / denom;
-            let q = ray.origin + ray.dir * t;
-            let side = (q - base).dot(screen_right(n)).abs();
-            (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
-                .then_some(t)
-        }
-        Look::Tokens => {
-            if ray.dir.y.abs() < 1e-6 {
-                return None;
-            }
-            let t = (TOKEN_Y - ray.origin.y) / ray.dir.y;
-            let q = ray.origin + ray.dir * t;
-            let d = vec3(q.x - p.centre.x, 0.0, q.z - p.centre.z).length();
-            (t >= 0.0 && d <= p.radius).then_some(t)
-        }
+    let n = facing(p.base, eye);
+    let denom = ray.dir.dot(n);
+    if denom.abs() < 1e-6 {
+        return None;
     }
+    let t = (p.base - ray.origin).dot(n) / denom;
+    let q = ray.origin + ray.dir * t;
+    let side = (q - p.base).dot(screen_right(n)).abs();
+    (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= card_height(p.radius)).then_some(t)
 }
 
 pub fn placements(game: &Game) -> Vec<Placement> {
@@ -189,12 +117,11 @@ pub fn placements(game: &Game) -> Vec<Placement> {
     for (hex, stack) in game.stacks() {
         let sizes: Vec<Size> = stack.iter().map(|u| stats(u.kind).size).collect();
         for (slot, (u, (x, radius))) in stack.iter().zip(row(&sizes)).enumerate() {
-            let centre = world_of(hex) + vec3(x, radius, 0.0);
             out.push(Placement {
                 id: u.id,
                 hex,
                 slot,
-                centre,
+                base: world_of(hex) + vec3(x, 0.0, 0.0),
                 radius,
             });
         }
@@ -210,7 +137,7 @@ fn row(sizes: &[Size]) -> Vec<(f32, f32)> {
         .map(|&s| {
             let centre = x + part(s) / 2.0;
             x += part(s);
-            (centre, sphere_radius(s))
+            (centre, unit_radius(s))
         })
         .collect()
 }
@@ -511,29 +438,17 @@ impl View {
 
     pub fn pick(&self, px: Vec2, game: &Game) -> Option<Pick> {
         let ray = self.ray_at(px);
-        let sphere_hit = placements(game)
+        let card_hit = placements(game)
             .into_iter()
             .filter_map(|p| ray_unit(&ray, &p, self.eye).map(|t| (t, p.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
-        match (sphere_hit, ground_hit) {
+        match (card_hit, ground_hit) {
             (Some((_, id)), _) => Some(Pick::Unit(id)),
             (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(Pick::Hex(h)),
             _ => None,
         }
     }
-}
-
-/// Nearest non-negative hit distance along the ray, if any.
-fn ray_sphere(ray: &Ray, c: Vec3, r: f32) -> Option<f32> {
-    let oc = ray.origin - c;
-    let b = oc.dot(ray.dir);
-    let disc = b * b - (oc.dot(oc) - r * r);
-    if disc < 0.0 {
-        return None;
-    }
-    let t = -b - disc.sqrt();
-    (t >= 0.0).then_some(t)
 }
 
 /// Distance to the y = 0 plane, if the ray points at it.
@@ -736,10 +651,16 @@ mod tests {
         }
     }
 
+    /// The pixel a player clicks to pick a unit: partway up its card.
+    fn card_px(view: &View, p: &Placement) -> Vec2 {
+        view.project(p.base + vec3(0.0, 0.6 * card_height(p.radius), 0.0))
+            .unwrap()
+    }
+
     #[test]
-    fn spheres_win_over_the_ground_behind_them() {
+    fn cards_win_over_the_ground_behind_them() {
         // Explorer at the south edge of the west room; hex behind it (further from the camera,
-        // lower z) is a floor hex the sphere hides at a low pitch.
+        // lower z) is a floor hex the card hides at a low pitch.
         let front = Hex::from_offset(2, 3);
         let game = game_with(vec![Unit::new(1, Kind::Explorer, front)]);
         let f = Framing::of(&game.board);
@@ -748,10 +669,7 @@ mod tests {
             ..OrbitCamera::default()
         };
         let view = cam.view(&f, canvas(1280.0, 800.0));
-        let p = placements(&game)[0];
-        let aim = view
-            .project(p.centre + vec3(0.0, 0.7 * p.radius, 0.0))
-            .unwrap();
+        let aim = card_px(&view, &placements(&game)[0]);
         let ground = hex_at(view.floor_point(aim).unwrap());
         assert_ne!(
             ground, front,
@@ -762,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn ground_beside_the_spheres_on_an_occupied_tile_picks_the_hex() {
+    fn ground_beside_the_cards_on_an_occupied_tile_picks_the_hex() {
         let h = Hex::from_offset(2, 2);
         let game = game_with(vec![
             Unit::new(7, Kind::Drone, h),
@@ -777,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn every_stack_that_fits_lays_out_disjoint_spheres_inside_the_tile() {
+    fn every_stack_that_fits_lays_out_disjoint_footprints_inside_the_tile() {
         let mut rows: Vec<Vec<Size>> = Vec::new();
         let mut layer: Vec<Vec<Size>> = vec![vec![]];
         while !layer.is_empty() {
@@ -795,21 +713,21 @@ mod tests {
         );
         let inscribed = TILE_SPAN / 2.0;
         for sizes in &rows {
-            let spheres = row(sizes);
-            for (i, &(x, r)) in spheres.iter().enumerate() {
+            let footprints = row(sizes);
+            for (i, &(x, r)) in footprints.iter().enumerate() {
                 assert!(
                     x.abs() + r <= inscribed,
-                    "{sizes:?}: sphere {i} leaves the tile"
+                    "{sizes:?}: footprint {i} leaves the tile"
                 );
-                for &(x2, r2) in &spheres[i + 1..] {
-                    assert!((x2 - x).abs() >= r + r2, "{sizes:?}: spheres overlap");
+                for &(x2, r2) in &footprints[i + 1..] {
+                    assert!((x2 - x).abs() >= r + r2, "{sizes:?}: footprints overlap");
                 }
             }
         }
     }
 
     #[test]
-    fn each_sphere_on_a_full_tile_is_pickable() {
+    fn each_card_on_a_full_tile_is_pickable() {
         let h = Hex::from_offset(2, 2);
         let game = game_with(
             (5..8)
@@ -833,7 +751,7 @@ mod tests {
             let view = cam.view(&f, canvas(1280.0, 800.0));
             for p in &on_h {
                 assert_eq!(
-                    view.pick(view.project(p.centre).unwrap(), &game),
+                    view.pick(card_px(&view, p), &game),
                     Some(Pick::Unit(p.id)),
                     "{cam:?}"
                 );
