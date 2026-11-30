@@ -9,7 +9,7 @@ use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
-use crate::assets::EXPLORERS;
+use crate::assets::{ENEMIES, EXPLORERS};
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
@@ -24,7 +24,7 @@ use crate::view::{
 };
 use crate::walls::WallModels;
 
-/// Explorer art by roster label. Drawn from the art compiled into the exe, or from the PNGs in
+/// Unit art by label. Drawn from the art compiled into the exe, or from the PNGs in
 /// `HEX_CRAWLER_ART_DIR` when it is set. A missing or unreadable file there leaves no entry,
 /// and drawing falls back to a card in the roster colour.
 #[derive(Default)]
@@ -37,7 +37,7 @@ impl Art {
     pub fn load() -> Art {
         let dir = std::env::var("HEX_CRAWLER_ART_DIR").ok();
         let mut art = Art::default();
-        for e in &EXPLORERS {
+        for e in EXPLORERS.iter().chain(&ENEMIES) {
             for (suffix, embedded, map) in [
                 ("portrait", e.portrait, &mut art.portraits),
                 ("figure", e.figure, &mut art.figures),
