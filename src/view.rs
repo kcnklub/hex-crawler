@@ -129,8 +129,10 @@ impl Look {
 
 pub const TOKEN_Y: f32 = 0.05;
 
+const STANDEE_HEIGHT_PER_RADIUS: f32 = 3.75;
+
 pub fn standee_height(radius: f32) -> f32 {
-    3.0 * radius
+    STANDEE_HEIGHT_PER_RADIUS * radius
 }
 
 /// Unit vector on the floor pointing from `at` toward the camera.
@@ -167,7 +169,7 @@ fn ray_unit(ray: &Ray, p: &Placement, eye: Vec3) -> Option<f32> {
             let t = (base - ray.origin).dot(n) / denom;
             let q = ray.origin + ray.dir * t;
             let side = (q - base).dot(screen_right(n)).abs();
-            (t >= 0.0 && side <= 0.8 * p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
+            (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= standee_height(p.radius))
                 .then_some(t)
         }
         Look::Tokens => {
