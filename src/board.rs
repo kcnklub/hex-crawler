@@ -66,6 +66,12 @@ impl FromIterator<(Hex, Footing)> for Traffic {
     }
 }
 
+impl Extend<(Hex, Footing)> for Traffic {
+    fn extend<I: IntoIterator<Item = (Hex, Footing)>>(&mut self, iter: I) {
+        self.0.extend(iter);
+    }
+}
+
 impl Traffic {
     pub fn footing(&self, hex: Hex) -> Footing {
         self.0.get(&hex).copied().unwrap_or(Footing::Free)
@@ -114,7 +120,6 @@ impl Board {
         self.cover.iter().copied()
     }
 
-    #[cfg(test)]
     pub fn cover_between(&self, a: Hex, b: Hex) -> bool {
         self.cover.contains(&Edge::between(a, b))
     }
@@ -207,6 +212,19 @@ impl Board {
         max_distance: u32,
         traffic: &Traffic,
     ) -> Hex {
+        self.step_toward_by(from, targets, max_distance, traffic, traffic)
+    }
+
+    /// `step_toward` where the mover's own path and stop follow `route`, while its distance to
+    /// the targets is still walked through `traffic`.
+    pub fn step_toward_by(
+        &self,
+        from: Hex,
+        targets: &[Hex],
+        max_distance: u32,
+        traffic: &Traffic,
+        route: &Traffic,
+    ) -> Hex {
         let to_target = self.walk_distances(targets, u32::MAX, traffic);
         let score = |h: Hex| {
             (
@@ -220,7 +238,7 @@ impl Board {
         };
         let mut best = from;
         let mut candidates: Vec<Hex> = self
-            .reachable(from, max_distance, traffic)
+            .reachable(from, max_distance, route)
             .into_iter()
             .collect();
         candidates.sort();

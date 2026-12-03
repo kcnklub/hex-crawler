@@ -572,6 +572,7 @@ mod tests {
     use macroquad::math::vec2;
 
     use super::*;
+    use crate::drone::Threat;
     use crate::game::{Kind, stats};
     use crate::hud::{HudLayout, panel_rules, wrap};
     use crate::rng::doubles::Lcg;
@@ -744,7 +745,7 @@ mod tests {
         let text = HudLayout::new(vec2(1280.0, 800.0)).panel_text();
         let width = |t: &str| t.chars().count() as f32 * GLYPH_WIDTH_EM * text.size;
         for c in ROSTER.characters {
-            let rows: usize = panel_rules(Some(stats(Kind::Character(c))))
+            let rows: usize = panel_rules(Some(stats(Kind::Character(c))), Threat::default())
                 .iter()
                 .map(|line| wrap(line, text.width, width).len())
                 .sum();
