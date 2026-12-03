@@ -37,6 +37,43 @@ one:
 - Everyone installs [Tailscale](https://tailscale.com) (free) and signs in to the same
   network. Friends join with the host's Tailscale IP, shown in the Tailscale app as `100.x.y.z`.
 
+## How Spindle Drones fight
+
+Each time a drone acts it rolls a d20 and looks up its situation, checked in this order. The
+first that fits picks the column.
+
+- **Hidden**: no explorer is in its line of sight.
+- **Engaged**: it is next to an explorer.
+- **In cover**: it is in cover from every explorer it can see.
+- **Close**: the closest explorer it can see is 2 or 3 hexes away.
+- **Other**: anything else.
+
+| Roll | Hidden | Engaged | In cover | Close | Other |
+|---|---|---|---|---|---|
+| 1-3 | Hold | Fall back | Aim | Fall back | Fall back |
+| 4-6 | Sneak | Fall back | Aim | Aim | Aim |
+| 7-9 | Sneak | Onslaught | Onslaught | Aim | Aim |
+| 10-12 | Sneak | Onslaught | Onslaught | Onslaught | Onslaught |
+| 13-15 | Advance | Onslaught | Onslaught | Onslaught | Onslaught |
+| 16-19 | Advance | Onslaught | Onslaught | Onslaught | Advance |
+| 20 | Alert | Alert | Alert | Alert | Alert |
+
+- **Hold**: does nothing.
+- **Sneak**: moves up to 2 hexes closer to an explorer, only through hexes no explorer can see.
+- **Advance**: moves up to 2 hexes toward the closest explorer, then shoots the closest one.
+- **Fall back**: moves up to 4 hexes to a hex no explorer can see. If there is none, it shoots
+  the closest explorer instead.
+- **Aim**: shoots the furthest explorer it can.
+- **Onslaught**: shoots the closest explorer, then shoots again.
+- **Alert**: raises the threat level, then makes an Onslaught. At threat 3 the Onslaught
+  re-rolls each miss instead.
+
+A drone shoots an explorer it can see up to 6 hexes away. A hit deals 1 damage and a crit 2.
+
+All drones share one threat level, from 0 to 3. It rises by 1 on each Alert and each time a
+drone is destroyed. Their shots roll a d6 at threat 0, a d8 at threat 1, and a d12 at threats 2
+and 3. The side panel shows the current threat level and die.
+
 ## If the game closes by itself
 
 Look for `hex-crawler-crash.log` next to the game file and send it to whoever made your copy.
