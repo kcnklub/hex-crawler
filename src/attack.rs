@@ -102,7 +102,7 @@ impl Dice {
         }
     }
 
-    const fn die(self) -> ActionDie {
+    pub const fn die(self) -> ActionDie {
         match self {
             Dice::One(die) | Dice::BestOfTwo(die) => die,
         }

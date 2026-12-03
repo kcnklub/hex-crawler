@@ -10,6 +10,10 @@ pub trait Rng {
         self.below(6) as u8 + 1
     }
 
+    fn d20(&mut self) -> u8 {
+        self.below(20) as u8 + 1
+    }
+
     fn shuffle<T>(&mut self, xs: &mut [T]) {
         for i in (1..xs.len()).rev() {
             let j = self.below(i as u32 + 1) as usize;
