@@ -60,7 +60,7 @@ mod tests {
 
     use super::*;
     use crate::baked::Glb;
-    use crate::game::{Kind, stats};
+    use crate::drone;
 
     #[test]
     fn each_model_carries_the_same_textures_as_the_loose_pngs() {
@@ -90,7 +90,6 @@ mod tests {
 
     #[test]
     fn the_drone_label_has_art() {
-        let label = stats(Kind::Drone).label;
-        assert!(ENEMIES.iter().any(|art| art.label == label));
+        assert!(ENEMIES.iter().any(|art| art.label == drone::CARD.label));
     }
 }

@@ -141,12 +141,7 @@ pub fn panel_rules(explorer: Option<Stats>, threat: Threat) -> Vec<String> {
             std::iter::once(format!("{}:", s.name))
                 .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
         })
-        .chain([format!(
-            "Drones: move {}, threat {} (d{}), d20 behaviour",
-            drone::MOVE,
-            threat.level(),
-            threat.pulse_faces()
-        )])
+        .chain([drone::CARD.rules_line(threat)])
         .collect()
 }
 
@@ -345,7 +340,7 @@ mod tests {
     /// Explorer id 2 acts first under the all-zero rng (shuffle swaps it to the front); every die is a 1.
     fn explorer_turn() -> Game {
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
         ];
         let game = Game::with_units(Board::dungeon(), units, &mut Zero);
@@ -445,7 +440,7 @@ mod tests {
         let start = Hex::from_offset(1, 1);
         let dest = Hex::from_offset(3, 1);
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(4, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(4, 1)),
             Unit::new(2, Kind::Explorer, start),
             Unit::new(3, Kind::Explorer, dest),
         ];
@@ -466,7 +461,7 @@ mod tests {
     fn clicking_a_full_friend_tile_changes_nothing() {
         let dest = Hex::from_offset(3, 1);
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit::new(3, Kind::Explorer, dest),
             Unit::new(4, Kind::Explorer, dest),
@@ -485,9 +480,9 @@ mod tests {
     fn clicking_the_ground_of_a_drone_tile_attacks_its_lowest_id_drone() {
         let target = Hex::from_offset(2, 1);
         let units = vec![
-            Unit::new(1, Kind::Drone, target),
+            Unit::new(1, Kind::DRONE, target),
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
-            Unit::new(4, Kind::Drone, target),
+            Unit::new(4, Kind::DRONE, target),
         ];
         let game = explorer_2_holds(units, 6);
         let (_, view) = default_view(&game);
@@ -500,7 +495,7 @@ mod tests {
     /// Test explorer 2 holds a 3 beside drone 1, so Attack and Heavy attack both fit the drone.
     fn two_attacks_fit_drone_1() -> (Game, Vec2) {
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(2, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(2, 1)),
             Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
         ];
         let game = explorer_2_holds(units, 3);
@@ -565,7 +560,7 @@ mod tests {
     fn clicking_a_wounded_friend_on_your_hex_never_heals_it() {
         let home = Hex::from_offset(1, 1);
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, home),
             Unit {
                 hp: 1,
@@ -582,7 +577,7 @@ mod tests {
     fn a_wounded_explorer_clicking_its_own_card_or_tile_heals_itself() {
         let home = Hex::from_offset(1, 1);
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit {
                 hp: 2,
                 ..Unit::new(2, Kind::Explorer, home)
@@ -609,7 +604,7 @@ mod tests {
     fn clicking_a_wounded_friend_moves_onto_its_hex() {
         let friend_hex = Hex::from_offset(2, 1);
         let units = vec![
-            Unit::new(1, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit {
                 hp: 1,
@@ -750,7 +745,7 @@ mod tests {
         let mut game = Game::with_units(
             Board::dungeon(),
             vec![
-                Unit::new(1, Kind::Drone, target),
+                Unit::new(1, Kind::DRONE, target),
                 Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
             ],
             &mut Zero,
@@ -801,7 +796,7 @@ mod tests {
         }
         assert!(
             game.unit(1)
-                .is_none_or(|u| u.hp < stats(Kind::Drone).max_hp),
+                .is_none_or(|u| u.hp < stats(Kind::DRONE).max_hp),
             "drone took the hit"
         );
     }

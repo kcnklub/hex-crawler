@@ -516,7 +516,7 @@ mod tests {
     fn bare_game() -> Game {
         let mut g = game_with(vec![
             Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
-            Unit::new(2, Kind::Drone, Hex::from_offset(12, 1)),
+            Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
         ]);
         g.units.clear();
         g
@@ -683,8 +683,8 @@ mod tests {
     fn ground_beside_the_cards_on_an_occupied_tile_picks_the_hex() {
         let h = Hex::from_offset(2, 2);
         let game = game_with(vec![
-            Unit::new(7, Kind::Drone, h),
-            Unit::new(8, Kind::Drone, h),
+            Unit::new(7, Kind::DRONE, h),
+            Unit::new(8, Kind::DRONE, h),
         ]);
         let f = Framing::of(&game.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
@@ -731,7 +731,7 @@ mod tests {
         let h = Hex::from_offset(2, 2);
         let game = game_with(
             (5..8)
-                .map(|id| Unit::new(id, Kind::Drone, h))
+                .map(|id| Unit::new(id, Kind::DRONE, h))
                 .chain([Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1))])
                 .collect(),
         );

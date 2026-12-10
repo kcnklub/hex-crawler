@@ -12,6 +12,7 @@ mod baked;
 mod board;
 mod deployment;
 mod drone;
+mod enemy;
 mod floor;
 mod game;
 mod hex;

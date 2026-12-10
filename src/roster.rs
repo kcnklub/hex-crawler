@@ -1,6 +1,6 @@
 //! The playable explorers: name, hp, size, colour, label, action dice and abilities, with each
-//! one's attacks written out in full, and how the party is dealt. The enemy is not here; its
-//! stats live in game.rs.
+//! one's attacks written out in full, and how the party is dealt. Enemies are not here; each
+//! one's stats are on its card (enemy.rs).
 
 use crate::ability::{self, Ability, Effect, HealReach, Loadout};
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
@@ -30,7 +30,7 @@ pub struct Roster {
     characters: &'static [Character],
 }
 
-const fn same_str(a: &str, b: &str) -> bool {
+pub const fn same_str(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -45,7 +45,7 @@ const fn same_str(a: &str, b: &str) -> bool {
     true
 }
 
-const fn same_rgb(a: Rgb, b: Rgb) -> bool {
+pub const fn same_rgb(a: Rgb, b: Rgb) -> bool {
     a.0 == b.0 && a.1 == b.1 && a.2 == b.2
 }
 
