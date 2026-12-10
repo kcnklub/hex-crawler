@@ -52,7 +52,7 @@ pub const EXPLORERS: [UnitArt; 7] = [
     unit_art!("explorers", "AS"),
 ];
 
-pub const ENEMIES: [UnitArt; 1] = [unit_art!("enemies", "D")];
+pub const ENEMIES: [UnitArt; 2] = [unit_art!("enemies", "D"), unit_art!("enemies", "UG")];
 
 #[cfg(test)]
 mod tests {
@@ -60,7 +60,7 @@ mod tests {
 
     use super::*;
     use crate::baked::Glb;
-    use crate::drone;
+    use crate::enemy;
 
     #[test]
     fn each_model_carries_the_same_textures_as_the_loose_pngs() {
@@ -89,7 +89,13 @@ mod tests {
     }
 
     #[test]
-    fn the_drone_label_has_art() {
-        assert!(ENEMIES.iter().any(|art| art.label == drone::CARD.label));
+    fn every_enemy_card_has_art() {
+        for card in enemy::CARDS.iter() {
+            assert!(
+                ENEMIES.iter().any(|art| art.label == card.label),
+                "{} has art",
+                card.name
+            );
+        }
     }
 }
