@@ -1035,8 +1035,8 @@ impl Game {
         }
     }
 
-    /// One attack: the card's rolls per attack, each at the explorer `pick` chooses in reach and
-    /// sight, picked again before every roll. The rest are not made once none is left.
+    /// One attack of the card's `rolls_per_attack` rolls, each at a freshly picked explorer in
+    /// reach and sight. It stops early once none is left.
     fn attack(&mut self, id: UnitId, pick: Pick, reroll_misses: bool, rng: &mut impl Rng) {
         for _ in 0..self.card(id).rolls_per_attack {
             if !self.roll_at(id, pick, reroll_misses, rng) {

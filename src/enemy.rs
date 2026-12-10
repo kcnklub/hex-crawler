@@ -18,7 +18,7 @@ pub struct Card {
     pub name: &'static str,
     /// The side panel names the kind by this, as in "Drones".
     pub plural: &'static str,
-    /// Shares one namespace with the roster labels.
+    /// Never the same as an explorer's roster label.
     pub label: &'static str,
     pub color: Rgb,
     pub max_hp: i32,
@@ -28,7 +28,6 @@ pub struct Card {
     /// read. The last is always `Other`.
     pub columns: &'static [(Column, Bands)],
     pub weapon: Weapon,
-    /// How many attack rolls each attack makes.
     pub rolls_per_attack: u32,
     pub raises_threat_when_destroyed: bool,
 }
@@ -79,9 +78,7 @@ impl Card {
     }
 }
 
-/// Every enemy card, checked when the game is built: each column's bands rise and end at 20, a
-/// card's last column is `Other` and no column appears twice, every weapon has a range in hexes,
-/// and no two cards share a name, label or colour.
+/// Every enemy card, checked when the game is built so a broken card stops the build.
 #[derive(Clone, Copy, Debug)]
 pub struct Cards {
     cards: &'static [Card],
@@ -129,7 +126,6 @@ impl Cards {
             .expect("there is at least one enemy card")
     }
 
-    /// The card with this label. Labels are unique, so a label names one card on the wire.
     pub fn by_label(self, label: &str) -> Option<&'static Card> {
         self.cards.iter().find(|c| c.label == label)
     }

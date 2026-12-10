@@ -241,9 +241,8 @@ mod tests {
         }
     }
 
-    /// Places four groups of four on every generated board. Each group keeps `gap`, at least
-    /// `min_percent_fitting_four` of the boards fit all four, and nearly every board starts every
-    /// enemy out of sight.
+    /// Checks that four groups of four deploy apart on every generated board, with all four
+    /// fitting on at least `min_percent_fitting_four` percent of them.
     fn assert_deploys_apart(gap: SpawnGap, min_percent_fitting_four: usize) {
         let (mut unseen, mut by_groups) = (0, [0_usize; 5]);
         for (board, d) in deployments(&[4; 4], gap) {
