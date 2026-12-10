@@ -3,10 +3,11 @@
 use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
 use crate::game::{Role, Size, Stats};
+use crate::rng::Rng;
 use crate::roster::{MAX_LABEL_LEN, Rgb, same_rgb, same_str};
 use crate::ur_ghul;
 
-/// Every enemy card.
+/// Every enemy card. Each group in a new game is all one of these.
 pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD]);
 
 /// One column's `(highest d20 roll, action)` bands, lowest rolls first.
@@ -116,6 +117,15 @@ impl Cards {
             i += 1;
         }
         Cards { cards }
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = &'static Card> {
+        self.cards.iter()
+    }
+
+    /// One card, each equally likely.
+    pub fn pick(self, rng: &mut impl Rng) -> &'static Card {
+        rng.choose(self.cards).expect("there is at least one enemy card")
     }
 
     /// The card with this label. Labels are unique, so a label names one card on the wire.

@@ -12,8 +12,8 @@ use crate::ability::{Effect, HealReach, Loadout, Target};
 use crate::attack::{Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
-use crate::drone::{self, Threat};
-use crate::enemy::{Action, Card, Column};
+use crate::drone::Threat;
+use crate::enemy::{self, Action, Card, Column};
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
@@ -44,7 +44,7 @@ pub enum Kind {
 
 #[cfg(test)]
 impl Kind {
-    pub const DRONE: Kind = Kind::Enemy(&drone::CARD);
+    pub const DRONE: Kind = Kind::Enemy(&crate::drone::CARD);
     pub const UR_GHUL: Kind = Kind::Enemy(&crate::ur_ghul::CARD);
 }
 
@@ -207,19 +207,24 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     }
 }
 
-pub fn spawn_gap(party: &[Kind]) -> SpawnGap {
+/// How far enemy groups start from the explorers. It grows with the fastest explorer move and
+/// with the fastest move and the longest weapon among `enemies`.
+pub fn spawn_gap(party: &[Kind], enemies: &[Kind]) -> SpawnGap {
     let explorer_move = party
         .iter()
         .filter_map(|&k| stats(k).loadout())
         .map(Loadout::max_move_distance)
         .max()
         .unwrap_or(0);
-    let one_move_and_strike = drone::CARD.max_move_distance + 1;
+    let cards = || enemies.iter().filter_map(|&k| stats(k).card());
+    let enemy_move = cards().map(|c| c.max_move_distance).max().unwrap_or(0);
+    let weapon_reach = cards().map(|c| c.weapon.max_reach()).max().unwrap_or(0);
+    let one_move_and_strike = enemy_move + 1;
     let one_exchange = explorer_move + one_move_and_strike;
     SpawnGap {
         min_center_distance: one_exchange + 1,
         min_enemy_distance: one_move_and_strike + 1,
-        min_unseen_distance: drone::CARD.weapon.max_reach() + 1,
+        min_unseen_distance: weapon_reach + 1,
     }
 }
 
@@ -339,21 +344,24 @@ impl Game {
             .into_iter()
             .map(Kind::Character)
             .collect();
+        let enemies: Vec<Kind> = (0..count)
+            .map(|_| Kind::Enemy(enemy::CARDS.pick(rng)))
+            .collect();
         let Deployment { explorers, groups } = Deployment::place(
             &board,
             party.len(),
             &vec![GROUP_SIZE; count],
-            spawn_gap(&party),
+            spawn_gap(&party, &enemies),
             rng,
         );
         let explorers = explorers
             .into_iter()
             .zip(&party)
             .map(|(h, &kind)| Unit::new(0, kind, h));
-        let enemies = groups.into_iter().zip(1..).flat_map(|(hexes, g)| {
+        let enemies = groups.into_iter().zip(enemies).zip(1..).flat_map(|((hexes, kind), g)| {
             hexes
                 .into_iter()
-                .map(move |h| Unit::new(0, Kind::Enemy(&drone::CARD), h).in_group(g))
+                .map(move |h| Unit::new(0, kind, h).in_group(g))
         });
         let units = explorers
             .chain(enemies)
@@ -392,6 +400,19 @@ impl Game {
         };
         game.start_round(rng);
         game
+    }
+
+    /// The cards of the enemy kinds still on the board, in `enemy::CARDS` order.
+    pub fn enemy_cards(&self) -> Vec<&'static Card> {
+        let on_board: Vec<&Card> = self
+            .units
+            .iter()
+            .filter_map(|u| stats(u.kind).card())
+            .collect();
+        enemy::CARDS
+            .iter()
+            .filter(|card| on_board.contains(card))
+            .collect()
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
@@ -509,7 +530,7 @@ impl Game {
             .any(|u| stats(u.kind).side() == Side::Enemies)
         {
             self.phase = Phase::Victory;
-            self.say("All drones destroyed. Victory!".into());
+            self.say("All enemies destroyed. Victory!".into());
         } else if !self
             .units
             .iter()
@@ -1052,6 +1073,7 @@ mod tests {
     use crate::ability::EXPLORER_ATTACK;
     use crate::attack::Reach;
     use crate::board::{Cell, Terrain};
+    use crate::drone;
     use crate::hex::Edge;
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
@@ -1123,25 +1145,32 @@ mod tests {
     }
 
     #[test]
-    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_drones() {
+    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_drones_or_ur_ghuls() {
         let games = (0..50)
             .map(|s| Game::new(&mut Lcg(s)))
             .chain([Game::new(&mut Script(vec![]))]);
-        let mut seen = HashSet::new();
+        let (mut seen, mut kinds) = (HashSet::new(), HashSet::new());
         for game in games {
-            let drones: Vec<&Unit> = game
+            let enemies: Vec<&Unit> = game
                 .units
                 .iter()
-                .filter(|u| u.kind == Kind::DRONE)
+                .filter(|u| stats(u.kind).card().is_some())
                 .collect();
-            let n = drones.len() / 4;
-            assert_eq!((game.units.len() - drones.len(), drones.len() % 4), (4, 0));
-            let groups: HashSet<Option<GroupId>> = drones.iter().map(|u| u.group).collect();
+            let n = enemies.len() / 4;
+            assert_eq!(
+                (game.units.len() - enemies.len(), enemies.len() % 4),
+                (4, 0)
+            );
+            let groups: HashSet<Option<GroupId>> = enemies.iter().map(|u| u.group).collect();
             assert_eq!(groups, (1..=n as GroupId).map(Some).collect());
             for g in 1..=n as GroupId {
-                assert!(connected(
-                    &game.members(Turn::Group(g)).iter().map(|u| u.pos).collect()
-                ));
+                let members = game.members(Turn::Group(g));
+                assert!(
+                    members.iter().all(|u| u.kind == members[0].kind),
+                    "group {g} is all one kind"
+                );
+                kinds.insert(stats(members[0].kind).name);
+                assert!(connected(&members.iter().map(|u| u.pos).collect()));
             }
             let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
             assert_eq!(spots.len(), game.units.len());
@@ -1153,12 +1182,13 @@ mod tests {
             assert!(
                 game.units
                     .iter()
-                    .all(|u| u.kind == Kind::DRONE || u.group.is_none())
+                    .all(|u| stats(u.kind).card().is_some() || u.group.is_none())
             );
             assert_eq!(game.round.order.len(), 4 + n);
             seen.insert(n);
         }
         assert_eq!(seen, HashSet::from([2, 3, 4]));
+        assert_eq!(kinds, HashSet::from(["Spindle Drone", "Ur-Ghul"]));
     }
 
     fn activation_roll(kind: Kind) -> Vec<u8> {

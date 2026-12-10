@@ -608,7 +608,8 @@ fn draw_side_panel(play: &Play, hud: &HudLayout) {
         Phase::Victory => format!("VICTORY! {}", next_game_line(play)),
         Phase::Defeat => format!("DEFEAT. {}", next_game_line(play)),
     };
-    let rules: Vec<String> = panel_rules(game.shown_explorer().map(|u| stats(u.kind)), game.threat)
+    let explorer = game.shown_explorer().map(|u| stats(u.kind));
+    let rules: Vec<String> = panel_rules(explorer, &game.enemy_cards(), game.threat)
         .iter()
         .flat_map(|line| fit(line))
         .collect();

@@ -5,7 +5,8 @@ use macroquad::math::{Rect, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{MAX_ABILITIES, Target};
-use crate::drone::{self, Threat};
+use crate::drone::Threat;
+use crate::enemy::Card;
 use crate::game::{AbilityUse, Game, Stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
@@ -134,14 +135,15 @@ impl PanelText {
     }
 }
 
-pub fn panel_rules(explorer: Option<Stats>, threat: Threat) -> Vec<String> {
+/// The shown explorer's rules, then one line per enemy kind in `enemies`.
+pub fn panel_rules(explorer: Option<Stats>, enemies: &[&Card], threat: Threat) -> Vec<String> {
     explorer
         .into_iter()
         .flat_map(|s| {
             std::iter::once(format!("{}:", s.name))
                 .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
         })
-        .chain([drone::CARD.rules_line(threat)])
+        .chain(enemies.iter().map(|card| card.rules_line(threat)))
         .collect()
 }
 
@@ -320,6 +322,7 @@ pub fn wrap(line: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<Stri
 mod tests {
     use super::*;
     use crate::board::Board;
+    use crate::drone;
     use crate::game::{Die, Kind, Phase, Unit, UnitId, stats};
     use crate::hex::Hex;
     use crate::rng::doubles::Zero;
@@ -411,13 +414,44 @@ mod tests {
     #[test]
     fn the_drone_rules_line_names_the_threat_and_its_die() {
         let line = |level| {
-            panel_rules(None, Threat::try_from(level).unwrap())
+            panel_rules(None, &[&drone::CARD], Threat::try_from(level).unwrap())
                 .pop()
                 .unwrap()
         };
         assert_eq!(line(0), "Drones: move 2, threat 0 (d6), d20 behaviour");
         assert_eq!(line(1), "Drones: move 2, threat 1 (d8), d20 behaviour");
         assert_eq!(line(3), "Drones: move 2, threat 3 (d12), d20 behaviour");
+    }
+
+    #[test]
+    fn the_ur_ghul_rules_line_names_its_three_attacks_and_reach() {
+        assert_eq!(
+            panel_rules(None, &[&crate::ur_ghul::CARD], Threat::default()),
+            ["Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex, d20 behaviour"]
+        );
+    }
+
+    #[test]
+    fn the_panel_shows_a_line_per_enemy_kind_on_the_board() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(2, Kind::UR_GHUL, Hex::from_offset(12, 1)),
+            Unit::new(3, Kind::DRONE, Hex::from_offset(4, 1)),
+        ];
+        let mut game = Game::with_units(Board::dungeon(), units, &mut Zero);
+        let kinds = |game: &Game| -> Vec<String> {
+            panel_rules(None, &game.enemy_cards(), game.threat)
+                .iter()
+                .map(|line| line.split(':').next().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(kinds(&game), ["Drones", "Ur-Ghuls"]);
+        game.units.retain(|u| u.kind != Kind::DRONE);
+        assert_eq!(
+            kinds(&game),
+            ["Ur-Ghuls"],
+            "no line for a kind that is gone"
+        );
     }
 
     #[test]
