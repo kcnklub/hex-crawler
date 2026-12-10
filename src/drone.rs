@@ -16,10 +16,16 @@ pub const CARD: Card = Card {
     size: Size::Small,
     max_move_distance: 2,
     columns: &[
-        (Hidden, &[(3, Hold), (12, Sneak), (19, Advance), (20, Alert)]),
+        (
+            Hidden,
+            &[(3, Hold), (12, Sneak), (19, Advance), (20, Alert)],
+        ),
         (Engaged, &[(6, FallBack), (19, Onslaught), (20, Alert)]),
         (InCover, &[(6, Aim), (19, Onslaught), (20, Alert)]),
-        (Close, &[(3, FallBack), (9, Aim), (19, Onslaught), (20, Alert)]),
+        (
+            Close,
+            &[(3, FallBack), (9, Aim), (19, Onslaught), (20, Alert)],
+        ),
         (
             Other,
             &[

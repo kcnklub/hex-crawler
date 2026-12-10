@@ -999,13 +999,7 @@ impl Game {
 
     /// One roll of the card's weapon at the closest or furthest explorer in reach and sight. Ties
     /// go to the lowest id. False when no explorer is in reach and sight.
-    fn roll_at(
-        &mut self,
-        id: UnitId,
-        pick: Pick,
-        reroll_misses: bool,
-        rng: &mut impl Rng,
-    ) -> bool {
+    fn roll_at(&mut self, id: UnitId, pick: Pick, reroll_misses: bool, rng: &mut impl Rng) -> bool {
         let weapon = self.card(id).weapon.attack(self.threat);
         let pos = self.unit(id).unwrap().pos;
         let in_reach = self
