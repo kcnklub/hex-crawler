@@ -241,9 +241,10 @@ mod tests {
         }
     }
 
-    /// Places four groups of four on every generated board. Each group keeps `gap`, nearly every
-    /// board fits all four, and nearly every board starts every enemy out of sight.
-    fn assert_deploys_apart(gap: SpawnGap) {
+    /// Places four groups of four on every generated board. Each group keeps `gap`, at least
+    /// `min_percent_fitting_four` of the boards fit all four, and nearly every board starts every
+    /// enemy out of sight.
+    fn assert_deploys_apart(gap: SpawnGap, min_percent_fitting_four: usize) {
         let (mut unseen, mut by_groups) = (0, [0_usize; 5]);
         for (board, d) in deployments(&[4; 4], gap) {
             assert_eq!(d.explorers.len(), 4);
@@ -266,17 +267,25 @@ mod tests {
             by_groups[4]
         );
         assert!(unseen >= BOARDS.len() * 90 / 100, "{counts}");
-        assert!(by_groups[4] >= BOARDS.len() * 95 / 100, "{counts}");
+        assert!(
+            by_groups[4] >= BOARDS.len() * min_percent_fitting_four / 100,
+            "{counts}"
+        );
     }
 
     #[test]
     fn generated_maps_deploy_both_sides_apart_on_open_floor() {
-        assert_deploys_apart(gap());
+        assert_deploys_apart(gap(), 95);
     }
 
+    /// Ur-Ghuls move a hex further, so their wider gap leaves some boards room for three groups.
+    /// A game already deals two to four groups, so three still plays as a normal game.
     #[test]
     fn groups_keep_the_wider_ur_ghul_gap() {
-        assert_deploys_apart(spawn_gap(&[Kind::Explorer], &[Kind::DRONE, Kind::UR_GHUL]));
+        assert_deploys_apart(
+            spawn_gap(&[Kind::Explorer], &[Kind::DRONE, Kind::UR_GHUL]),
+            90,
+        );
     }
 
     #[test]
