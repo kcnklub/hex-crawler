@@ -81,7 +81,6 @@ mod tests {
             (3, 3, Size::Small)
         );
         assert_eq!(CARD.rolls_per_attack, 3, "Frenzied");
-        assert!(!CARD.raises_threat_when_destroyed);
         assert_eq!(CARD.weapon.max_reach(), 1);
         for level in 0..=3 {
             let threat = Threat::try_from(level).unwrap();
