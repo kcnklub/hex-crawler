@@ -125,7 +125,8 @@ impl Cards {
 
     /// One card, each equally likely.
     pub fn pick(self, rng: &mut impl Rng) -> &'static Card {
-        rng.choose(self.cards).expect("there is at least one enemy card")
+        rng.choose(self.cards)
+            .expect("there is at least one enemy card")
     }
 
     /// The card with this label. Labels are unique, so a label names one card on the wire.

@@ -358,11 +358,15 @@ impl Game {
             .into_iter()
             .zip(&party)
             .map(|(h, &kind)| Unit::new(0, kind, h));
-        let enemies = groups.into_iter().zip(enemies).zip(1..).flat_map(|((hexes, kind), g)| {
-            hexes
-                .into_iter()
-                .map(move |h| Unit::new(0, kind, h).in_group(g))
-        });
+        let enemies = groups
+            .into_iter()
+            .zip(enemies)
+            .zip(1..)
+            .flat_map(|((hexes, kind), g)| {
+                hexes
+                    .into_iter()
+                    .map(move |h| Unit::new(0, kind, h).in_group(g))
+            });
         let units = explorers
             .chain(enemies)
             .zip(1..)
