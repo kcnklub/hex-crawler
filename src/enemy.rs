@@ -4,9 +4,10 @@ use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
 use crate::game::{Role, Size, Stats};
 use crate::roster::{MAX_LABEL_LEN, Rgb, same_rgb, same_str};
+use crate::ur_ghul;
 
 /// Every enemy card.
-pub const CARDS: Cards = Cards::new(&[drone::CARD]);
+pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD]);
 
 /// One column's `(highest d20 roll, action)` bands, lowest rolls first.
 pub type Bands = &'static [(u8, Action)];
@@ -57,12 +58,18 @@ impl Card {
             .expect("the bands of every column reach 20")
     }
 
-    /// The side panel line, as in "Drones: move 2, threat 0 (d6), d20 behaviour".
+    /// The side panel line, as in "Drones: move 2, threat 0 (d6), d20 behaviour" or
+    /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex, d20 behaviour".
     pub fn rules_line(&self, threat: Threat) -> String {
+        let faces = self.weapon.faces(threat);
         let attack = match self.weapon {
-            Weapon::ByThreat(_) => {
-                format!("threat {} (d{})", threat.level(), self.weapon.faces(threat))
+            Weapon::Fixed(_) => {
+                let reach = self.weapon.max_reach();
+                let hexes = if reach == 1 { "hex" } else { "hexes" };
+                let attacks = self.rolls_per_attack;
+                format!("{attacks} attacks of d{faces} at {reach} {hexes}")
             }
+            Weapon::ByThreat(_) => format!("threat {} (d{faces})", threat.level()),
         };
         format!(
             "{}: move {}, {attack}, d20 behaviour",
@@ -173,13 +180,16 @@ impl Column {
     }
 }
 
-/// Every action on any card. Hold, Sneak, Fall back and Onslaught follow the rulebook. Advance,
-/// Aim and Alert are the drone's.
+/// Every action on any card. Hold, Sneak, Charge, Fall back and Onslaught follow the rulebook.
+/// Advance, Aim and Alert are the drone's. Rush and Pounce are the Ur-Ghul's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Hold,
     Sneak,
     Advance,
+    Charge,
+    Rush,
+    Pounce,
     FallBack,
     Aim,
     Onslaught,
@@ -192,6 +202,9 @@ impl Action {
             Action::Hold => "Hold",
             Action::Sneak => "Sneak",
             Action::Advance => "Advance",
+            Action::Charge => "Charge",
+            Action::Rush => "Rush",
+            Action::Pounce => "Pounce",
             Action::FallBack => "Fall back",
             Action::Aim => "Aim",
             Action::Onslaught => "Onslaught",
@@ -202,6 +215,8 @@ impl Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weapon {
+    /// The same attack at every threat level.
+    Fixed(Attack),
     /// One attack per threat level, 0 to 3.
     ByThreat(&'static [Attack; Threat::LEVELS]),
 }
@@ -209,6 +224,7 @@ pub enum Weapon {
 impl Weapon {
     pub fn attack(self, threat: Threat) -> Attack {
         match self {
+            Weapon::Fixed(attack) => attack,
             Weapon::ByThreat(attacks) => attacks[threat.level() as usize],
         }
     }
@@ -220,6 +236,7 @@ impl Weapon {
             Reach::AnyInSight => unreachable!("an enemy weapon has a range in hexes"),
         };
         match self {
+            Weapon::Fixed(attack) => reach(&attack),
             Weapon::ByThreat(attacks) => attacks.iter().map(reach).max().unwrap(),
         }
     }
@@ -236,6 +253,7 @@ impl Weapon {
 
     const fn has_range(self) -> bool {
         match self {
+            Weapon::Fixed(attack) => matches!(attack.table.max_distance(), Reach::Hexes(_)),
             Weapon::ByThreat(attacks) => {
                 let mut i = 0;
                 while i < attacks.len() {
@@ -253,6 +271,7 @@ impl Weapon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::roster::{GENERIC, ROSTER};
 
     fn with_columns(columns: &'static [(Column, Bands)]) -> Card {
         Card {
@@ -290,6 +309,24 @@ mod tests {
             (Column::Other, &[(20, Action::Aim)]),
         ]);
         Cards::new(Vec::leak(vec![card]));
+    }
+
+    #[test]
+    fn every_weapon_reaches_an_adjacent_explorer() {
+        for card in CARDS.cards {
+            for level in 0..=3 {
+                let attack = card.weapon.attack(Threat::try_from(level).unwrap());
+                assert!(attack.table.dice_at(1).is_some(), "{}", card.name);
+            }
+        }
+    }
+
+    #[test]
+    fn no_enemy_shares_a_label_with_an_explorer() {
+        for card in CARDS.cards {
+            assert!(ROSTER.by_label(card.label).is_none(), "{}", card.label);
+            assert_ne!(card.label, GENERIC.label);
+        }
     }
 
     #[test]

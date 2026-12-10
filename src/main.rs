@@ -26,6 +26,7 @@ mod rng;
 mod roster;
 mod session;
 mod table;
+mod ur_ghul;
 mod view;
 mod walls;
 
