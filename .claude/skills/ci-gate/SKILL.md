@@ -5,7 +5,7 @@ description: Confirm CI is green on a pushed branch or PR before calling work do
 
 # CI gate
 
-Work is done when CI is green on the PR's head commit. A pushed branch is not done. A local check is not done either, and this machine runs no local builds.
+Work is done when CI is green on the PR's head commit. A pushed branch is not done. A local check is not done either.
 
 ## Check
 
