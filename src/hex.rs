@@ -1,3 +1,7 @@
+//! Hex grid maths: axial coordinates, neighbours, distance, rotation, conversion to and from
+//! flat 2D positions, the border between two hexes (`Edge`), and the lines line of sight
+//! follows. Pure; knows nothing about boards or units.
+
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::ops::{Add, Sub};

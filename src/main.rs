@@ -1,3 +1,8 @@
+//! Opens the window and runs the frame loops: the menu, then one table at a time. Reads
+//! keyboard and mouse, passes them to `Menu`, `Session` and `hud::Aim`, and calls render.rs to
+//! draw. Makes no rules decisions. Also sets up the crash log and the `HEX_CRAWLER_*` hooks for
+//! screenshots and smoke tests.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ability;
@@ -156,6 +161,7 @@ async fn play() {
     let solo_hooks = [
         "HEX_CRAWLER_PICKCHECK",
         "HEX_CRAWLER_PROBE",
+        "HEX_CRAWLER_SHOT",
         "HEX_CRAWLER_STACK",
     ]
     .iter()
@@ -242,6 +248,16 @@ fn pick_check(game: &Game, view: &view::View) -> ! {
     std::process::exit(0);
 }
 
+/// Play frames drawn before `HEX_CRAWLER_SHOT` saves one, so the capture is not the start-up
+/// frame.
+const SHOT_FRAME: u32 = 10;
+
+/// `HEX_CRAWLER_SHOT=<path.png>`: save the screen as drawn so far, HUD included, then quit.
+fn save_shot(path: &str) -> ! {
+    get_screen_data().export_png(path);
+    std::process::exit(0);
+}
+
 /// The menu until the player picks Play alone, Host or Join. Device reads only; `Menu` decides.
 async fn run_menu(menu: &mut Menu) -> Choice {
     loop {
@@ -295,6 +311,8 @@ async fn run_table(
     probe: Option<OrbitCamera>,
 ) -> Option<String> {
     let pickcheck = std::env::var("HEX_CRAWLER_PICKCHECK").is_ok();
+    let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
+    let mut play_frames = 0;
     let mut camera = None;
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
@@ -372,6 +390,12 @@ async fn run_table(
                 draw_hud(&play, &hud, aim, art);
                 if let Some(label) = aim.label(&uses, game) {
                     draw_cursor_label(&label, cursor, &hud);
+                }
+                play_frames += 1;
+                if let Some(path) = &shot
+                    && play_frames == SHOT_FRAME
+                {
+                    save_shot(path);
                 }
             }
         }

@@ -31,6 +31,16 @@ jobs:
           # Branches read main's cache but never write their own, so they can't evict it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Module docs
+        # head -3 src/*.rs is how agents map the code, so every file opens with what it does.
+        run: |
+          missing=$(for f in src/*.rs; do head -1 "$f" | grep -q '^//!' || echo "$f"; done)
+          if [ -n "$missing" ]; then
+            echo "These files must start with a //! line saying what the module does:"
+            echo "$missing"
+            exit 1
+          fi
+
       - name: Build
         id: build
         run: cargo build --all-targets --locked

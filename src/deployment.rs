@@ -1,3 +1,7 @@
+//! Where each side starts on a fresh board. Explorers bunch at one far end. Each enemy group
+//! keeps at least the spawn gap from the explorers and is centred near the hex farthest from
+//! every unit placed so far. Pure; it picks hexes, and game.rs creates the units on them.
+
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 

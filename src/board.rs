@@ -1,3 +1,7 @@
+//! The map as the rules see it: open and blocked hexes, cover edges, walking distances,
+//! reachable hexes and line of sight. Knows nothing about units; game.rs passes in who stands
+//! where as `Traffic`. Cover is stored but no rule reads it yet. Pure, no drawing.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
