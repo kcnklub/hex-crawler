@@ -1,22 +1,26 @@
 ---
 name: screens
-description: "See the game running: screenshots of a branch from CI. Use to check how a change looks, after any rendering or HUD change, or when asked for a screenshot."
+description: "See the game running: screenshots of the current checkout. Use to check how a change looks, after any rendering or HUD change, or when asked for a screenshot."
 ---
 
 # Screens
 
-The Screens workflow builds a branch, shoots each camera pose under xvfb, and uploads the
-images. Push the branch first. `workflow_dispatch` works only once screens.yml is on main.
+`scripts/screens.sh` builds the checkout in release mode and saves the Play screen, HUD
+included, at each camera pose.
 
-1. Start a run. Each pose is `yaw,pitch,zoom` (yaw and pitch in degrees, zoom a multiplier); add
-   `-f focus=true` to aim every pose at the explorers.
-   `gh workflow run screens.yml --ref <branch> -f seed=1 -f poses="0,40,1 90,60,1 0,35,1.8"`
-2. Find it: `gh run list --workflow screens.yml --branch <branch> -L1`.
-3. Wait: `gh run watch <id>`. On failure, `gh run view <id> --log-failed`.
-4. Download: `gh run download <id> -n screens -D <scratchpad dir>/screens-<id>`.
-5. Read every image in `small/` (at most 1024 px wide). Open a full-size `shot-<n>.png` only
-   when a detail matters. `poses.txt` maps shot numbers to poses, `pickcheck.txt` holds what
-   a click on each unit's card hits, and `shot-<n>.log` holds the game's stderr.
+1. Run `scripts/screens.sh [--seed N] [--focus] [--headless|--window] [--out DIR] [pose ...]`.
+   - Each pose is `yaw,pitch,zoom` (yaw and pitch in degrees, zoom a multiplier). The defaults
+     are `0,40,1 90,60,1 0,35,1.8`.
+   - `--seed` fixes the board and dice (default 1). `--focus` aims every pose at the explorers.
+   - It runs under `xvfb-run` when installed (Arch package `xorg-server-xvfb`). Otherwise it
+     opens a normal window for about a second per shot. `--window` forces that.
+   - Output goes to `target/screens` by default, cleared each run. It prints the small shots'
+     paths at the end.
+2. Read every image in `small/` (at most 1024 px wide). Open a full-size `shot-<n>.png` only
+   when a detail matters.
+3. If something looks wrong, check the other files. `poses.txt` maps shot numbers to poses,
+   `pickcheck.txt` holds what a click on each unit's card hits (every line should name its own
+   unit), and `shot-<n>.log` holds the game's stderr.
 
 Done when you have looked at each small shot and can say what it shows.
 
