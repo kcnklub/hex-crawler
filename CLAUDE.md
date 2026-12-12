@@ -1,11 +1,13 @@
 # Hex Crawler
 
-This is a hex dungeon crawler game inspired by Warhammer Quest: Blackstone Fortresse.
+This is a hex dungeon crawler game inspired by Warhammer Quest: Blackstone Fortress.
 
-## Agent Dev workflow 
+## Agent Dev workflow
 
-Strictly use the poteto mode collection of skills to ensure that this code base evolves in an effiecent and verified way.
+Strictly use the poteto mode collection of skills to ensure that this code base evolves in an efficient and verified way.
 
-Work is not done until CI is green on the PR; see `.claude/skills/ci-gate/SKILL.md`.
+`head -3 src/*.rs` maps the modules: each file opens with a doc saying what it owns.
 
-When using worktrees create them under ./.claude/worktrees/ when work has been merged  please clean up the worktrees that had been created
+To see the game, run the screens workflow in CI; see `.claude/skills/screens/SKILL.md`.
+
+Create worktrees under `./.claude/worktrees/`, and remove each one once its work has merged.
