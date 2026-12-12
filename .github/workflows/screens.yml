@@ -1,0 +1,75 @@
+name: Screens
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: HEX_CRAWLER_SEED for every shot
+        default: "1"
+      poses:
+        description: Space-separated camera poses, each yaw,pitch,zoom
+        default: "0,40,1 90,60,1 0,35,1.8"
+      focus:
+        description: Aim each pose at the explorers (HEX_CRAWLER_FOCUS)
+        type: boolean
+        default: false
+  pull_request:
+    paths: [.github/workflows/screens.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust stable and display libraries
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev imagemagick
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Take screenshots
+        env:
+          HEX_CRAWLER_SEED: ${{ inputs.seed || '1' }}
+          POSES: ${{ inputs.poses || '0,40,1 90,60,1 0,35,1.8' }}
+          FOCUS: ${{ inputs.focus && '1' || '' }}
+        run: |
+          mkdir -p out/small
+          if [ -n "$FOCUS" ]; then export HEX_CRAWLER_FOCUS=1; fi
+          run() {
+            timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" env "$@" ./target/release/hex-crawler
+          }
+          n=0
+          for pose in $POSES; do
+            n=$((n + 1))
+            echo "shot-$n: pose $pose" | tee -a out/poses.txt
+            run HEX_CRAWLER_PROBE="$pose" HEX_CRAWLER_SHOT="out/shot-$n.png" 2> "out/shot-$n.log" \
+              || { cat "out/shot-$n.log"; exit 1; }
+            test -s "out/shot-$n.png" || { echo "out/shot-$n.png is missing"; exit 1; }
+            convert "out/shot-$n.png" -resize '1024x>' "out/small/shot-$n.png"
+          done
+          first=${POSES%% *}
+          run HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="$first" 2> out/pickcheck.txt \
+            || { cat out/pickcheck.txt; exit 1; }
+          cat out/pickcheck.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: out/
