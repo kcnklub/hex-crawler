@@ -1,7 +1,7 @@
 //! The rules and state of one game: units, rounds and turn order, explorer activations with
 //! action dice, abilities and attacks, how many units fit on a hex, victory and defeat. Also
-//! holds the only enemy's stats and behaviour (`drone_act`) and the real-time delay before an
-//! enemy acts. Pure and serialisable: the host runs it and joiners receive copies.
+//! holds the enemy's stats, its turn (`drone_act`) and the real-time delay before it acts.
+//! Pure and serialisable: the host runs it and joiners receive copies.
 
 use std::collections::BTreeMap;
 

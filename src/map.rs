@@ -1,6 +1,6 @@
-//! Builds a random board by joining hand-drawn map pieces, each used at most once, rotated and
-//! fitted edge to edge, until the board has at least 64 hexes. Each hex records its piece so
-//! floor.rs can colour its glow. The piece catalogue is ASCII art in this file. Pure.
+//! Builds a random board by joining hand-drawn map pieces, each used at most once, rotated
+//! and fitted edge to edge, until the board has `TARGET_HEXES` hexes or more. Each hex records
+//! its piece so floor.rs can colour its glow. The piece catalogue is ASCII art in this file. Pure.
 
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
