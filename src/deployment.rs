@@ -20,6 +20,8 @@ pub struct Deployment {
 pub struct SpawnGap {
     pub min_center_distance: u32,
     pub min_enemy_distance: u32,
+    /// No enemy starts in sight of an explorer this close.
+    pub min_unseen_distance: u32,
 }
 
 const MAX_CENTER_SLACK: u32 = 3;
@@ -77,19 +79,31 @@ fn place_groups(
         .filter(|&(_, &d)| d < gap.min_enemy_distance)
         .map(|(&h, _)| h)
         .collect();
+    let in_sight: HashSet<Hex> = distance_to_explorers
+        .keys()
+        .copied()
+        .filter(|&h| {
+            explorers
+                .iter()
+                .any(|&e| h.distance(e) < gap.min_unseen_distance && board.has_line_of_sight(h, e))
+        })
+        .collect();
     let mut groups = Vec::new();
     for &size in sizes {
-        let possible_centers: Vec<Hex> = distance_to_units
-            .keys()
-            .copied()
-            .filter(|h| {
-                !off_limits.contains(h) && distance_to_explorers[h] >= gap.min_center_distance
-            })
-            .collect();
-        let Some(center) = pick_center(&possible_centers, &distance_to_units, rng) else {
-            break;
+        let off_limits_or_seen: HashSet<Hex> = off_limits.union(&in_sight).copied().collect();
+        let mut place = |off_limits: &HashSet<Hex>| {
+            let possible_centers: Vec<Hex> = distance_to_units
+                .keys()
+                .copied()
+                .filter(|h| {
+                    !off_limits.contains(h) && distance_to_explorers[h] >= gap.min_center_distance
+                })
+                .collect();
+            let center = pick_center(&possible_centers, &distance_to_units, rng)?;
+            grow_group(board, center, size, off_limits)
         };
-        let Some(group) = grow_group(board, center, size, &off_limits) else {
+        // Better a group in sight than too few groups.
+        let Some(group) = place(&off_limits_or_seen).or_else(|| place(&off_limits)) else {
             break;
         };
         for (h, d) in board.walk_distances(&group, u32::MAX, &no_traffic) {
@@ -189,11 +203,21 @@ mod tests {
         }
     }
 
+    fn every_drone_starts_out_of_sight(board: &Board, d: &Deployment) -> bool {
+        let reach = gap().min_unseen_distance;
+        d.groups.iter().flatten().all(|&z| {
+            !d.explorers
+                .iter()
+                .any(|&e| z.distance(e) < reach && board.has_line_of_sight(z, e))
+        })
+    }
+
     fn assert_groups_keep_spawn_gap(board: &Board, d: &Deployment) {
         let none = Traffic::default();
         let SpawnGap {
             min_center_distance,
             min_enemy_distance,
+            ..
         } = gap();
         for &e in &d.explorers {
             let too_close_for_enemies = board.reachable(e, min_enemy_distance - 1, &none);
@@ -202,7 +226,7 @@ mod tests {
                     .iter()
                     .flatten()
                     .all(|z| !too_close_for_enemies.contains(z)),
-                "a drone can zap {e:?} on its first activation"
+                "a drone can reach {e:?} on its first activation"
             );
             let too_close_for_centers = board.reachable(e, min_center_distance - 1, &none);
             assert!(
@@ -216,7 +240,7 @@ mod tests {
 
     #[test]
     fn generated_maps_deploy_both_sides_apart_on_open_floor() {
-        let mut full = 0;
+        let (mut full, mut unseen) = (0, 0);
         for (board, d) in deployments(&[4; 4]) {
             assert_eq!(d.explorers.len(), 4);
             assert!(
@@ -228,7 +252,13 @@ mod tests {
             assert_spawns_open_reachable_and_distinct(board, &d);
             assert_groups_keep_spawn_gap(board, &d);
             full += usize::from(d.groups.len() == 4);
+            unseen += usize::from(every_drone_starts_out_of_sight(board, &d));
         }
+        assert!(
+            unseen >= BOARDS.len() * 90 / 100,
+            "only {unseen} of {} boards start every drone out of sight",
+            BOARDS.len()
+        );
         assert!(
             full >= BOARDS.len() * 95 / 100,
             "only {full} of {} boards fit 4 groups",

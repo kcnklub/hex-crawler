@@ -5,7 +5,8 @@ use macroquad::math::{Rect, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{MAX_ABILITIES, Target};
-use crate::game::{AbilityUse, DRONE_MAX_MOVE_DISTANCE, DRONE_MIN_HIT_ROLL, Game, Stats};
+use crate::drone::{self, Threat};
+use crate::game::{AbilityUse, Game, Stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
@@ -133,7 +134,7 @@ impl PanelText {
     }
 }
 
-pub fn panel_rules(explorer: Option<Stats>) -> Vec<String> {
+pub fn panel_rules(explorer: Option<Stats>, threat: Threat) -> Vec<String> {
     explorer
         .into_iter()
         .flat_map(|s| {
@@ -141,7 +142,10 @@ pub fn panel_rules(explorer: Option<Stats>) -> Vec<String> {
                 .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
         })
         .chain([format!(
-            "Drones: move {DRONE_MAX_MOVE_DISTANCE}, hit on {DRONE_MIN_HIT_ROLL}+"
+            "Drones: move {}, threat {} (d{}), d20 behaviour",
+            drone::MOVE,
+            threat.level(),
+            threat.pulse_faces()
         )])
         .collect()
 }
@@ -407,6 +411,18 @@ mod tests {
 
     fn use_on(ability: usize, target: Target) -> Option<Command> {
         Some(Command::Use(AbilityUse { ability, target }))
+    }
+
+    #[test]
+    fn the_drone_rules_line_names_the_threat_and_its_die() {
+        let line = |level| {
+            panel_rules(None, Threat::try_from(level).unwrap())
+                .pop()
+                .unwrap()
+        };
+        assert_eq!(line(0), "Drones: move 2, threat 0 (d6), d20 behaviour");
+        assert_eq!(line(1), "Drones: move 2, threat 1 (d8), d20 behaviour");
+        assert_eq!(line(3), "Drones: move 2, threat 3 (d12), d20 behaviour");
     }
 
     #[test]
