@@ -31,9 +31,9 @@ fi
 
 cd "$(git rev-parse --show-toplevel)"
 cargo build --release --locked
-rm -rf "$out"
 mkdir -p "$out/small"
 out=$(realpath "$out")
+rm -f "$out"/shot-*.png "$out"/shot-*.log "$out"/small/shot-*.png "$out"/poses.txt "$out"/pickcheck.txt
 
 run() {
   if [[ $display == headless ]]; then
