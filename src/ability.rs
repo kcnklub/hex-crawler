@@ -1,3 +1,7 @@
+//! What an explorer can spend an action die on: move, attack or heal, and the loadout of
+//! abilities each explorer kind has. Pure data plus the side-panel rules text; game.rs decides
+//! targets and carries the abilities out.
+
 use serde::{Deserialize, Serialize};
 
 use crate::attack::Attack;

@@ -1,3 +1,8 @@
+//! Opens the window and runs the frame loops: the menu, then one table at a time. Reads
+//! keyboard and mouse, passes them to `Menu`, `Session` and `hud::Aim`, and calls render.rs to
+//! draw. Makes no rules decisions. Also sets up the crash log and the `HEX_CRAWLER_*` hooks for
+//! screenshots and smoke tests.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ability;

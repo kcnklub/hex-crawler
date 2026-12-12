@@ -1,3 +1,7 @@
+//! How an attack is rolled: hit dice with miss, hit and crit faces, range bands, damage, extra
+//! attacks on high dice, and the rules text for each. Pure; game.rs chooses targets, checks
+//! line of sight and applies damage.
+
 use crate::rng::Rng;
 
 /// A die whose lowest `miss_faces` miss, the next `hit_faces` hit, and the rest crit.

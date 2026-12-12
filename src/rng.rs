@@ -1,3 +1,7 @@
+//! The randomness interface (`Rng`), so the rules never touch a real random source. The live
+//! generator is `MacroRng` in session.rs; the test versions (always zero, scripted, seeded)
+//! live here.
+
 pub trait Rng {
     /// Uniform integer in `0..n`.
     fn below(&mut self, n: u32) -> u32;
