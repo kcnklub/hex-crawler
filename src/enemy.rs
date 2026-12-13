@@ -67,8 +67,9 @@ impl Card {
             Weapon::Fixed(_) => {
                 let reach = self.weapon.max_reach();
                 let hexes = if reach == 1 { "hex" } else { "hexes" };
-                let attacks = self.rolls_per_attack;
-                format!("{attacks} attacks of d{faces} at {reach} {hexes}")
+                let rolls = self.rolls_per_attack;
+                let attacks = if rolls == 1 { "attack" } else { "attacks" };
+                format!("{rolls} {attacks} of d{faces} at {reach} {hexes}")
             }
             Weapon::ByThreat(_) => format!("threat {} (d{faces})", threat.level()),
         };
@@ -341,6 +342,18 @@ mod tests {
             assert!(ROSTER.by_label(card.label).is_none(), "{}", card.label);
             assert_ne!(card.label, GENERIC.label);
         }
+    }
+
+    #[test]
+    fn a_weapon_with_one_roll_reads_as_one_attack() {
+        let card = Card {
+            rolls_per_attack: 1,
+            ..ur_ghul::CARD
+        };
+        assert_eq!(
+            card.rules_line(Threat::default()),
+            "Ur-Ghuls: move 3, 1 attack of d6 at 1 hex, d20 behaviour"
+        );
     }
 
     #[test]
