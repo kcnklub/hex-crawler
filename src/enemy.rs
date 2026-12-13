@@ -10,7 +10,7 @@ use crate::ur_ghul;
 /// Every enemy card. Each group in a new game is all one of these.
 pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD]);
 
-const COLOR: Rgb = Rgb(230, 89, 77);
+const ENEMY_COLOR: Rgb = Rgb(230, 89, 77);
 
 /// One column's `(highest d20 roll, action)` bands, lowest rolls first.
 pub type Bands = &'static [(u8, Action)];
@@ -40,7 +40,7 @@ impl Card {
             max_hp: self.max_hp,
             size: self.size,
             role: Role::Enemy(self),
-            color: COLOR,
+            color: ENEMY_COLOR,
             label: self.label,
         }
     }
