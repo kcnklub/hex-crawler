@@ -1,25 +1,17 @@
 # Builds the Windows and Linux downloads. A `v*` tag also publishes them as a GitHub release.
-# Pull requests and manual runs leave the archives as run artifacts.
+# Manual runs leave the archives as run artifacts.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - src/**
-      - assets/**
-      - Cargo.*
-      - PLAYING.md
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
