@@ -4,11 +4,13 @@ use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
 use crate::game::{Role, Size, Stats};
 use crate::rng::Rng;
-use crate::roster::{MAX_LABEL_LEN, Rgb, same_rgb, same_str};
+use crate::roster::{MAX_LABEL_LEN, Rgb, same_str};
 use crate::ur_ghul;
 
 /// Every enemy card. Each group in a new game is all one of these.
 pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD]);
+
+const COLOR: Rgb = Rgb(230, 89, 77);
 
 /// One column's `(highest d20 roll, action)` bands, lowest rolls first.
 pub type Bands = &'static [(u8, Action)];
@@ -20,7 +22,6 @@ pub struct Card {
     pub plural: &'static str,
     /// Never the same as an explorer's roster label.
     pub label: &'static str,
-    pub color: Rgb,
     pub max_hp: i32,
     pub size: Size,
     pub max_move_distance: u32,
@@ -39,7 +40,7 @@ impl Card {
             max_hp: self.max_hp,
             size: self.size,
             role: Role::Enemy(self),
-            color: self.color,
+            color: COLOR,
             label: self.label,
         }
     }
@@ -108,7 +109,6 @@ impl Cards {
                 let o = cards[j];
                 assert!(!same_str(c.name, o.name), "two cards share a name");
                 assert!(!same_str(c.label, o.label), "two cards share a label");
-                assert!(!same_rgb(c.color, o.color), "two cards share a color");
                 j += 1;
             }
             i += 1;
@@ -348,7 +348,6 @@ mod tests {
     fn two_cards_with_one_label_are_rejected() {
         let other = Card {
             name: "Other",
-            color: Rgb(1, 2, 3),
             ..drone::CARD
         };
         Cards::new(Vec::leak(vec![drone::CARD, other]));
