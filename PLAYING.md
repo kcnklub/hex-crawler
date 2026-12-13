@@ -37,16 +37,31 @@ one:
 - Everyone installs [Tailscale](https://tailscale.com) (free) and signs in to the same
   network. Friends join with the host's Tailscale IP, shown in the Tailscale app as `100.x.y.z`.
 
-## How Spindle Drones fight
+## How enemies act
 
-Each time a drone acts it rolls a d20 and looks up its situation, checked in this order. The
-first that fits picks the column.
+Each enemy group is all Spindle Drones or all Ur-Ghuls. Each time an enemy acts it rolls a d20
+and looks up its situation on its card, checked in this order. The first that fits picks the
+column.
 
 - **Hidden**: no explorer is in its line of sight.
 - **Engaged**: it is next to an explorer.
-- **In cover**: it is in cover from every explorer it can see.
+- **In cover**: it is in cover from every explorer it can see. Only drones have this column.
 - **Close**: the closest explorer it can see is 2 or 3 hexes away.
 - **Other**: anything else.
+
+These actions work the same for every enemy. Its move is 2 hexes for a drone and 3 for an
+Ur-Ghul.
+
+- **Hold**: does nothing.
+- **Sneak**: moves up to its move closer to an explorer, only through hexes no explorer can see.
+- **Charge**: moves up to its move toward the closest explorer. If it is then next to an
+  explorer it can see, it attacks the closest one. If not, it moves toward the closest explorer
+  again.
+- **Fall back**: moves up to twice its move to a hex no explorer can see. If there is none, it
+  attacks the closest explorer instead.
+- **Onslaught**: attacks the closest explorer, then attacks again.
+
+## How Spindle Drones fight
 
 | Roll | Hidden | Engaged | In cover | Close | Other |
 |---|---|---|---|---|---|
@@ -58,13 +73,8 @@ first that fits picks the column.
 | 16-19 | Advance | Onslaught | Onslaught | Onslaught | Advance |
 | 20 | Alert | Alert | Alert | Alert | Alert |
 
-- **Hold**: does nothing.
-- **Sneak**: moves up to 2 hexes closer to an explorer, only through hexes no explorer can see.
 - **Advance**: moves up to 2 hexes toward the closest explorer, then shoots the closest one.
-- **Fall back**: moves up to 4 hexes to a hex no explorer can see. If there is none, it shoots
-  the closest explorer instead.
 - **Aim**: shoots the furthest explorer it can.
-- **Onslaught**: shoots the closest explorer, then shoots again.
 - **Alert**: raises the threat level, then makes an Onslaught. At threat 3 the Onslaught
   re-rolls each miss instead.
 
@@ -73,6 +83,29 @@ A drone shoots an explorer it can see up to 6 hexes away. A hit deals 1 damage a
 All drones share one threat level, from 0 to 3. It rises by 1 on each Alert and each time a
 drone is destroyed. Their shots roll a d6 at threat 0, a d8 at threat 1, and a d12 at threats 2
 and 3. The side panel shows the current threat level and die.
+
+## How Ur-Ghuls fight
+
+| Roll | Hidden | Engaged | Close | Other |
+|---|---|---|---|---|
+| 1-3 | Hold | Fall back | Fall back | Fall back |
+| 4-6 | Sneak | Fall back | Fall back | Fall back |
+| 7-9 | Sneak | Onslaught | Charge | Fall back |
+| 10-12 | Charge | Onslaught | Charge | Rush |
+| 13-15 | Charge | Onslaught | Charge | Rush |
+| 16-19 | Charge | Onslaught | Charge | Rush |
+| 20 | Rush | Pounce | Pounce | Rush |
+
+- **Rush**: moves up to 3 hexes toward the closest explorer, then makes a Charge.
+- **Pounce**: if it is next to an explorer it can see, it makes an Onslaught. If not, it makes a
+  Charge. Either way it re-rolls each attack roll that misses.
+- **Frenzied**: each time an Ur-Ghul attacks, it rolls three times. Each roll goes to the
+  closest explorer next to it that it can see, picked again before every roll. After a kill the
+  rest go to another explorer next to it, or are not made.
+
+An Ur-Ghul claws an explorer it can see next to it, one d6 per roll. A hit deals 1 damage and a
+crit 2. No source gives the card's weapon, so the claws are a house rule. Destroying an Ur-Ghul
+does not raise the threat level.
 
 ## If the game closes by itself
 

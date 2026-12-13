@@ -1,6 +1,6 @@
 //! The playable explorers: name, hp, size, colour, label, action dice and abilities, with each
-//! one's attacks written out in full, and how the party is dealt. The enemy is not here; its
-//! stats live in game.rs.
+//! one's attacks written out in full, and how the party is dealt. Enemies are not here; each
+//! one's stats are on its card (enemy.rs).
 
 use crate::ability::{self, Ability, Effect, HealReach, Loadout};
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
@@ -30,7 +30,7 @@ pub struct Roster {
     characters: &'static [Character],
 }
 
-const fn same_str(a: &str, b: &str) -> bool {
+pub const fn same_str(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -45,7 +45,7 @@ const fn same_str(a: &str, b: &str) -> bool {
     true
 }
 
-const fn same_rgb(a: Rgb, b: Rgb) -> bool {
+pub const fn same_rgb(a: Rgb, b: Rgb) -> bool {
     a.0 == b.0 && a.1 == b.1 && a.2 == b.2
 }
 
@@ -573,6 +573,7 @@ mod tests {
 
     use super::*;
     use crate::drone::Threat;
+    use crate::enemy::CARDS;
     use crate::game::{Kind, stats};
     use crate::hud::{HudLayout, panel_rules, wrap};
     use crate::rng::doubles::Lcg;
@@ -744,8 +745,10 @@ mod tests {
     fn every_roster_panel_leaves_the_log_a_row_at_1280x800() {
         let text = HudLayout::new(vec2(1280.0, 800.0)).panel_text();
         let width = |t: &str| t.chars().count() as f32 * GLYPH_WIDTH_EM * text.size;
+        let every_enemy: Vec<_> = CARDS.iter().collect();
         for c in ROSTER.characters {
-            let rows: usize = panel_rules(Some(stats(Kind::Character(c))), Threat::default())
+            let explorer = Some(stats(Kind::Character(c)));
+            let rows: usize = panel_rules(explorer, &every_enemy, Threat::default())
                 .iter()
                 .map(|line| wrap(line, text.width, width).len())
                 .sum();

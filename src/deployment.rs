@@ -165,14 +165,17 @@ mod tests {
     use crate::rng::doubles::Lcg;
 
     fn gap() -> SpawnGap {
-        spawn_gap(&[Kind::Explorer])
+        spawn_gap(&[Kind::Explorer], &[Kind::DRONE])
     }
 
-    fn deployments(groups: &[usize]) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
+    fn deployments(
+        groups: &[usize],
+        gap: SpawnGap,
+    ) -> impl Iterator<Item = (&'static Board, Deployment)> + '_ {
         BOARDS
             .iter()
             .zip(0..)
-            .map(move |(b, s)| (b, Deployment::place(b, 4, groups, gap(), &mut Lcg(s))))
+            .map(move |(b, s)| (b, Deployment::place(b, 4, groups, gap, &mut Lcg(s))))
     }
 
     fn assert_spawns_open_reachable_and_distinct(board: &Board, d: &Deployment) {
@@ -203,8 +206,8 @@ mod tests {
         }
     }
 
-    fn every_drone_starts_out_of_sight(board: &Board, d: &Deployment) -> bool {
-        let reach = gap().min_unseen_distance;
+    fn every_enemy_starts_out_of_sight(board: &Board, d: &Deployment, gap: SpawnGap) -> bool {
+        let reach = gap.min_unseen_distance;
         d.groups.iter().flatten().all(|&z| {
             !d.explorers
                 .iter()
@@ -212,13 +215,13 @@ mod tests {
         })
     }
 
-    fn assert_groups_keep_spawn_gap(board: &Board, d: &Deployment) {
+    fn assert_groups_keep_spawn_gap(board: &Board, d: &Deployment, gap: SpawnGap) {
         let none = Traffic::default();
         let SpawnGap {
             min_center_distance,
             min_enemy_distance,
             ..
-        } = gap();
+        } = gap;
         for &e in &d.explorers {
             let too_close_for_enemies = board.reachable(e, min_enemy_distance - 1, &none);
             assert!(
@@ -226,7 +229,7 @@ mod tests {
                     .iter()
                     .flatten()
                     .all(|z| !too_close_for_enemies.contains(z)),
-                "a drone can reach {e:?} on its first activation"
+                "an enemy can reach {e:?} with one move"
             );
             let too_close_for_centers = board.reachable(e, min_center_distance - 1, &none);
             assert!(
@@ -238,10 +241,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn generated_maps_deploy_both_sides_apart_on_open_floor() {
-        let (mut full, mut unseen) = (0, 0);
-        for (board, d) in deployments(&[4; 4]) {
+    /// Checks that four groups of four deploy apart on every generated board, with all four
+    /// fitting on at least `min_percent_fitting_four` percent of them.
+    fn assert_deploys_apart(gap: SpawnGap, min_percent_fitting_four: usize) {
+        let (mut unseen, mut by_groups) = (0, [0_usize; 5]);
+        for (board, d) in deployments(&[4; 4], gap) {
             assert_eq!(d.explorers.len(), 4);
             assert!(
                 (2..=4).contains(&d.groups.len()),
@@ -250,25 +254,42 @@ mod tests {
             );
             assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
             assert_spawns_open_reachable_and_distinct(board, &d);
-            assert_groups_keep_spawn_gap(board, &d);
-            full += usize::from(d.groups.len() == 4);
-            unseen += usize::from(every_drone_starts_out_of_sight(board, &d));
+            assert_groups_keep_spawn_gap(board, &d, gap);
+            by_groups[d.groups.len()] += 1;
+            unseen += usize::from(every_enemy_starts_out_of_sight(board, &d, gap));
         }
-        assert!(
-            unseen >= BOARDS.len() * 90 / 100,
-            "only {unseen} of {} boards start every drone out of sight",
-            BOARDS.len()
+        let counts = format!(
+            "of {} boards, {} fit 2 groups, {} fit 3, {} fit 4, {unseen} start every enemy unseen",
+            BOARDS.len(),
+            by_groups[2],
+            by_groups[3],
+            by_groups[4]
         );
+        assert!(unseen >= BOARDS.len() * 90 / 100, "{counts}");
         assert!(
-            full >= BOARDS.len() * 95 / 100,
-            "only {full} of {} boards fit 4 groups",
-            BOARDS.len()
+            by_groups[4] >= BOARDS.len() * min_percent_fitting_four / 100,
+            "{counts}"
+        );
+    }
+
+    #[test]
+    fn generated_maps_deploy_both_sides_apart_on_open_floor() {
+        assert_deploys_apart(gap(), 95);
+    }
+
+    /// Ur-Ghuls move a hex further, so their wider gap leaves some boards room for three groups.
+    /// A game already deals two to four groups, so three still plays as a normal game.
+    #[test]
+    fn groups_keep_the_wider_ur_ghul_gap() {
+        assert_deploys_apart(
+            spawn_gap(&[Kind::Explorer], &[Kind::DRONE, Kind::UR_GHUL]),
+            90,
         );
     }
 
     #[test]
     fn deployment_places_several_groups_disjoint_and_contiguous() {
-        for (board, d) in deployments(&[3, 2]) {
+        for (board, d) in deployments(&[3, 2], gap()) {
             assert_eq!(
                 d.groups.iter().map(Vec::len).collect::<Vec<_>>(),
                 vec![3, 2]
@@ -279,7 +300,7 @@ mod tests {
 
     #[test]
     fn deployment_stops_when_no_safe_room() {
-        for (board, d) in deployments(&[4; 20]) {
+        for (board, d) in deployments(&[4; 20], gap()) {
             assert!(
                 (1..20).contains(&d.groups.len()),
                 "{} groups",
@@ -287,7 +308,7 @@ mod tests {
             );
             assert!(d.groups.iter().all(|g| g.len() == 4), "{d:?}");
             assert_spawns_open_reachable_and_distinct(board, &d);
-            assert_groups_keep_spawn_gap(board, &d);
+            assert_groups_keep_spawn_gap(board, &d, gap());
         }
     }
 
