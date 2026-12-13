@@ -46,6 +46,7 @@ pub enum Kind {
 impl Kind {
     pub const DRONE: Kind = Kind::Enemy(&crate::drone::CARD);
     pub const UR_GHUL: Kind = Kind::Enemy(&crate::ur_ghul::CARD);
+    pub const NEGAVOLT: Kind = Kind::Enemy(&crate::negavolt::CARD);
 }
 
 mod character_label {
@@ -86,10 +87,6 @@ mod enemy_label {
 pub enum Size {
     Small,
     Medium,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no Large kind yet; tests cover it")
-    )]
     Large,
 }
 
@@ -955,6 +952,13 @@ impl Game {
                 self.raise_threat();
                 self.onslaught(id, false, rng);
             }
+            Action::Recharge if self.unit(id).unwrap().hp < self.card(id).max_hp => {
+                self.change_hp(id, 1);
+                let label = self.unit(id).unwrap().label();
+                self.say(format!("{label} recharges"));
+            }
+            Action::Recharge => self.take_action(id, Action::Advance, rng),
+            Action::Fury => self.onslaught(id, true, rng),
         }
     }
 
@@ -1149,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_drones_or_ur_ghuls() {
+    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_of_one_enemy_kind() {
         let games = (0..50)
             .map(|s| Game::new(&mut Lcg(s)))
             .chain([Game::new(&mut Script(vec![]))]);
@@ -1192,7 +1196,10 @@ mod tests {
             seen.insert(n);
         }
         assert_eq!(seen, HashSet::from([2, 3, 4]));
-        assert_eq!(kinds, HashSet::from(["Spindle Drone", "Ur-Ghul"]));
+        assert_eq!(
+            kinds,
+            HashSet::from(["Spindle Drone", "Ur-Ghul", "Negavolt Cultist"])
+        );
     }
 
     fn activation_roll(kind: Kind) -> Vec<u8> {
@@ -2267,6 +2274,64 @@ mod tests {
             .count();
         assert_eq!(strikes, 1, "no roll is made with nobody in reach");
         assert_eq!(hp(&game, 2), EXPLORER_HP);
+    }
+
+    #[test]
+    fn recharge_heals_a_wounded_negavolt_cultist_by_1() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            wounded(2, Kind::NEGAVOLT, h(1)),
+        ];
+        let mut game = enemy_turn(line_board(12), units, 2);
+        enemy_acts(&mut game, vec![d20(2)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 2 (Engaged): Recharge"
+        ));
+        assert!(logged(&game, "Negavolt Cultist 2 recharges"));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, 2));
+    }
+
+    #[test]
+    fn recharge_at_full_hp_advances_and_attacks() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::NEGAVOLT, h(3)),
+        ];
+        let mut game = enemy_turn(line_board(12), units, 2);
+        enemy_acts(&mut game, vec![d20(1), d6(5)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 1 (Other): Recharge"
+        ));
+        assert!(!logged(&game, "Negavolt Cultist 2 recharges"));
+        assert!(logged(&game, "Negavolt Cultist 2 advances"));
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 hits Explorer 1 (rolled 5)"
+        ));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP - 1, 2));
+    }
+
+    #[test]
+    fn fury_is_an_onslaught_that_re_rolls_each_miss() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::NEGAVOLT, h(1)),
+        ];
+        let mut game = enemy_turn(line_board(12), units, 2);
+        enemy_acts(&mut game, vec![d20(20), d6(1), d6(5), d6(4), d6(7)]);
+        assert!(logged(&game, "Negavolt Cultist 2 rolls 20 (Engaged): Fury"));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 hits Explorer 1 (re-rolled 5)"
+        ));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 crits Explorer 1 (re-rolled 7)"
+        ));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
     }
 
     #[test]
