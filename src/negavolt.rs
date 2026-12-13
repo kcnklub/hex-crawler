@@ -1,4 +1,5 @@
-//! The Negavolt Cultist card: its d20 behaviour table and its Electro-Goad.
+//! The Negavolt Cultist card: its d20 behaviour table, its Electro-Goad and its wound
+//! save, the Voltagheist Field.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
 use crate::enemy::{Action::*, Card, Column::*, Weapon, WoundSave};

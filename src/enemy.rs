@@ -40,7 +40,7 @@ pub struct Card {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WoundSave {
     pub min_total: u8,
-    /// Added for each other living unit of the same card on or next to the struck one.
+    /// Added for each other unit of the same card within 1 hex of the struck one.
     pub bonus_per_nearby_same_kind: u8,
 }
 

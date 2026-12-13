@@ -2359,8 +2359,7 @@ mod tests {
         assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
     }
 
-    /// Explorer 1 at h(0) about to attack, with a Negavolt Cultist on each of `cultists`.
-    fn cultists_at(cultists: &[i32]) -> Game {
+    fn explorer_attacking_cultists_at(cultists: &[i32]) -> Game {
         let units = std::iter::once(Unit::new(1, Kind::Explorer, h(0)))
             .chain(
                 cultists
@@ -2382,7 +2381,7 @@ mod tests {
 
     #[test]
     fn a_lone_negavolt_cultist_negates_a_hit_on_a_save_of_20_only() {
-        let mut game = cultists_at(&[1]);
+        let mut game = explorer_attacking_cultists_at(&[1]);
         attack_with(&mut game, 2, vec![d6(3), d20(20)]);
         assert!(logged(
             &game,
@@ -2390,7 +2389,7 @@ mod tests {
         ));
         assert_eq!(hp(&game, 2), 2);
 
-        let mut game = cultists_at(&[1]);
+        let mut game = explorer_attacking_cultists_at(&[1]);
         attack_with(&mut game, 2, vec![d6(3), d20(19)]);
         assert!(logged(
             &game,
@@ -2401,7 +2400,7 @@ mod tests {
 
     #[test]
     fn each_other_negavolt_cultist_next_to_the_target_adds_2_to_its_save() {
-        let mut game = cultists_at(&[2, 1, 3, 4]);
+        let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
         attack_with(&mut game, 2, vec![d6(4), d20(16)]);
         assert!(logged(
             &game,
@@ -2412,7 +2411,7 @@ mod tests {
 
     #[test]
     fn a_crit_that_fails_the_save_deals_its_full_damage() {
-        let mut game = cultists_at(&[1]);
+        let mut game = explorer_attacking_cultists_at(&[1]);
         attack_with(&mut game, 2, vec![d6(6), d20(19)]);
         assert!(logged(
             &game,
@@ -2426,7 +2425,7 @@ mod tests {
 
     #[test]
     fn a_miss_on_a_negavolt_cultist_rolls_no_save() {
-        let mut game = cultists_at(&[2]);
+        let mut game = explorer_attacking_cultists_at(&[2]);
         let mut rng = Script(vec![d6(1), d20(20)]);
         attack(&mut game, 2, &mut rng).unwrap();
         assert_eq!(rng.0, [d20(20)], "the save die is not drawn");
