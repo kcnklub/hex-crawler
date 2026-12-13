@@ -329,6 +329,13 @@ mod tests {
     }
 
     #[test]
+    fn every_enemy_is_drawn_in_the_drone_red() {
+        for card in CARDS.iter() {
+            assert_eq!(card.stats().color, Rgb(230, 89, 77), "{} is red", card.name);
+        }
+    }
+
+    #[test]
     fn no_enemy_shares_a_label_with_an_explorer() {
         for card in CARDS.cards {
             assert!(ROSTER.by_label(card.label).is_none(), "{}", card.label);
