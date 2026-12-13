@@ -123,6 +123,9 @@ does not raise the threat level.
   closest explorer, then attacks the closest one.
 - **Rush**: moves up to 3 hexes toward the closest explorer, then makes a Charge.
 - **Fury**: makes an Onslaught that re-rolls each attack roll that misses.
+- **Voltagheist Field**: each time a hit or crit would damage a Negavolt Cultist, it rolls a
+  d20 and adds 2 for each other Negavolt Cultist next to it. On 20 or more, the hit or crit
+  deals no damage. A miss needs no roll.
 
 A Negavolt Cultist jabs an explorer it can see next to it with its Electro-Goad, one d8 per
 attack. A hit deals 1 damage and a crit 2. It is large, so a hex holds only one. Destroying a

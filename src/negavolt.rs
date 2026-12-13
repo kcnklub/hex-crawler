@@ -1,7 +1,7 @@
 //! The Negavolt Cultist card: its d20 behaviour table and its Electro-Goad.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
-use crate::enemy::{Action::*, Card, Column::*, Weapon};
+use crate::enemy::{Action::*, Card, Column::*, Weapon, WoundSave};
 use crate::game::Size;
 
 const ELECTRO_GOAD: Attack = Attack {
@@ -33,6 +33,12 @@ pub const CARD: Card = Card {
     weapon: Weapon::Fixed(ELECTRO_GOAD),
     rolls_per_attack: 1,
     raises_threat_when_destroyed: false,
+    wound_save: Some(VOLTAGHEIST_FIELD),
+};
+
+const VOLTAGHEIST_FIELD: WoundSave = WoundSave {
+    min_total: 20,
+    bonus_per_nearby_same_kind: 2,
 };
 
 #[cfg(test)]

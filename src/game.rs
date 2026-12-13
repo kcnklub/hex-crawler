@@ -796,7 +796,32 @@ impl Game {
                 reroll.roll
             ));
         }
+        if outcome != Outcome::Miss && self.saves_the_wound(victim, rng) {
+            return;
+        }
         self.change_hp(victim, -attack.damage(outcome));
+    }
+
+    /// Rolls the struck unit's wound save when its card has one. True when it negates the wound.
+    fn saves_the_wound(&mut self, victim: UnitId, rng: &mut impl Rng) -> bool {
+        let unit = self.unit(victim).unwrap();
+        let Some(save) = stats(unit.kind).card().and_then(|c| c.wound_save) else {
+            return false;
+        };
+        let (kind, pos, label) = (unit.kind, unit.pos, unit.label());
+        let nearby = self
+            .units
+            .iter()
+            .filter(|u| u.id != victim && u.kind == kind && u.pos.distance(pos) <= 1)
+            .count() as u8;
+        let roll = rng.d20();
+        let bonus = nearby * save.bonus_per_nearby_same_kind;
+        let negated = roll + bonus >= save.min_total;
+        let result = if negated { "negated" } else { "suffers it" };
+        self.say(format!(
+            "{label} rolls {roll} + {bonus} against the wound: {result}"
+        ));
+        negated
     }
 
     /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.
@@ -2332,6 +2357,81 @@ mod tests {
             "Negavolt Cultist 2 crits Explorer 1 (re-rolled 7)"
         ));
         assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+    }
+
+    /// Explorer 1 at h(0) about to attack, with a Negavolt Cultist on each of `cultists`.
+    fn cultists_at(cultists: &[i32]) -> Game {
+        let units = std::iter::once(Unit::new(1, Kind::Explorer, h(0)))
+            .chain(
+                cultists
+                    .iter()
+                    .zip(2..)
+                    .map(|(&q, id)| Unit::new(id, Kind::NEGAVOLT, h(q))),
+            )
+            .collect();
+        let mut game = explorer_turn(units, [3, 3, 4, 5]);
+        game.select_die(0);
+        game
+    }
+
+    fn attack_with(game: &mut Game, target: UnitId, draws: Vec<u32>) {
+        let mut rng = Script(draws);
+        attack(game, target, &mut rng).unwrap();
+        assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
+    }
+
+    #[test]
+    fn a_lone_negavolt_cultist_negates_a_hit_on_a_save_of_20_only() {
+        let mut game = cultists_at(&[1]);
+        attack_with(&mut game, 2, vec![d6(3), d20(20)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 20 + 0 against the wound: negated"
+        ));
+        assert_eq!(hp(&game, 2), 2);
+
+        let mut game = cultists_at(&[1]);
+        attack_with(&mut game, 2, vec![d6(3), d20(19)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
+        ));
+        assert_eq!(hp(&game, 2), 1);
+    }
+
+    #[test]
+    fn each_other_negavolt_cultist_next_to_the_target_adds_2_to_its_save() {
+        let mut game = cultists_at(&[2, 1, 3, 4]);
+        attack_with(&mut game, 2, vec![d6(4), d20(16)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 16 + 4 against the wound: negated"
+        ));
+        assert_eq!(hp(&game, 2), 2);
+    }
+
+    #[test]
+    fn a_crit_that_fails_the_save_deals_its_full_damage() {
+        let mut game = cultists_at(&[1]);
+        attack_with(&mut game, 2, vec![d6(6), d20(19)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
+        ));
+        assert!(
+            game.unit(2).is_none(),
+            "a crit of 3 destroys a 2 hp cultist"
+        );
+    }
+
+    #[test]
+    fn a_miss_on_a_negavolt_cultist_rolls_no_save() {
+        let mut game = cultists_at(&[2]);
+        let mut rng = Script(vec![d6(1), d20(20)]);
+        attack(&mut game, 2, &mut rng).unwrap();
+        assert_eq!(rng.0, [d20(20)], "the save die is not drawn");
+        assert!(!game.log.iter().any(|l| l.contains("against the wound")));
+        assert_eq!(hp(&game, 2), 2);
     }
 
     #[test]

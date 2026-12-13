@@ -34,6 +34,7 @@ pub const CARD: Card = Card {
     // Frenzied: each time an Ur-Ghul attacks, it makes three attacks.
     rolls_per_attack: 3,
     raises_threat_when_destroyed: false,
+    wound_save: None,
 };
 
 #[cfg(test)]

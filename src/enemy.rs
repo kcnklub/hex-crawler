@@ -32,6 +32,16 @@ pub struct Card {
     pub weapon: Weapon,
     pub rolls_per_attack: u32,
     pub raises_threat_when_destroyed: bool,
+    pub wound_save: Option<WoundSave>,
+}
+
+/// A d20 rolled each time a hit or crit would deal damage to a unit of this card. The whole
+/// damage is negated when the roll plus its bonus reaches `min_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WoundSave {
+    pub min_total: u8,
+    /// Added for each other living unit of the same card on or next to the struck one.
+    pub bonus_per_nearby_same_kind: u8,
 }
 
 impl Card {
