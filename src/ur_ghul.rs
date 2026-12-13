@@ -3,7 +3,6 @@
 use crate::attack::{Attack, AttackBand, AttackTable, D6, Dice, Reach};
 use crate::enemy::{Action::*, Card, Column::*, Weapon};
 use crate::game::Size;
-use crate::roster::Rgb;
 
 /// A house rule: no source gives the Ur-Ghul card's weapon. Claws reach an adjacent explorer and
 /// roll one d6, 1 damage on a hit and 2 on a crit.
@@ -22,7 +21,6 @@ pub const CARD: Card = Card {
     name: "Ur-Ghul",
     plural: "Ur-Ghuls",
     label: "UG",
-    color: Rgb(150, 190, 215),
     max_hp: 3,
     size: Size::Small,
     max_move_distance: 3,

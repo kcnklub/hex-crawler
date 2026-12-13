@@ -5,13 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
 use crate::enemy::{Action::*, Card, Column::*, Weapon};
 use crate::game::Size;
-use crate::roster::Rgb;
 
 pub const CARD: Card = Card {
     name: "Spindle Drone",
     plural: "Drones",
     label: "D",
-    color: Rgb(230, 89, 77),
     max_hp: 3,
     size: Size::Small,
     max_move_distance: 2,
