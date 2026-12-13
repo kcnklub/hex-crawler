@@ -418,16 +418,16 @@ mod tests {
                 .pop()
                 .unwrap()
         };
-        assert_eq!(line(0), "Drones: move 2, threat 0 (d6), d20 behaviour");
-        assert_eq!(line(1), "Drones: move 2, threat 1 (d8), d20 behaviour");
-        assert_eq!(line(3), "Drones: move 2, threat 3 (d12), d20 behaviour");
+        assert_eq!(line(0), "Drones: move 2, threat 0 (d6)");
+        assert_eq!(line(1), "Drones: move 2, threat 1 (d8)");
+        assert_eq!(line(3), "Drones: move 2, threat 3 (d12)");
     }
 
     #[test]
     fn the_ur_ghul_rules_line_names_its_three_attacks_and_reach() {
         assert_eq!(
             panel_rules(None, &[&crate::ur_ghul::CARD], Threat::default()),
-            ["Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex, d20 behaviour"]
+            ["Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex"]
         );
     }
 

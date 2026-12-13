@@ -70,8 +70,8 @@ impl Card {
             .expect("the bands of every column reach 20")
     }
 
-    /// The side panel line, as in "Drones: move 2, threat 0 (d6), d20 behaviour" or
-    /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex, d20 behaviour".
+    /// The side panel line, as in "Drones: move 2, threat 0 (d6)" or
+    /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex".
     pub fn rules_line(&self, threat: Threat) -> String {
         let faces = self.weapon.faces(threat);
         let attack = match self.weapon {
@@ -84,10 +84,7 @@ impl Card {
             }
             Weapon::ByThreat(_) => format!("threat {} (d{faces})", threat.level()),
         };
-        format!(
-            "{}: move {}, {attack}, d20 behaviour",
-            self.plural, self.max_move_distance
-        )
+        format!("{}: move {}, {attack}", self.plural, self.max_move_distance)
     }
 }
 
@@ -368,7 +365,7 @@ mod tests {
         };
         assert_eq!(
             card.rules_line(Threat::default()),
-            "Ur-Ghuls: move 3, 1 attack of d6 at 1 hex, d20 behaviour"
+            "Ur-Ghuls: move 3, 1 attack of d6 at 1 hex"
         );
     }
 

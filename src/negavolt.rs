@@ -105,7 +105,7 @@ mod tests {
     fn the_rules_line_reads_one_attack_of_d8_at_1_hex() {
         assert_eq!(
             CARD.rules_line(Threat::default()),
-            "Negavolt Cultists: move 3, 1 attack of d8 at 1 hex, d20 behaviour"
+            "Negavolt Cultists: move 3, 1 attack of d8 at 1 hex"
         );
     }
 }
