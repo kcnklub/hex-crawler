@@ -1,9 +1,8 @@
 //! The rules and state of one game: units, rounds and turn order, explorer activations with
 //! action dice, abilities and attacks, how many units fit on a hex, victory and defeat. Also
-//! runs each enemy's turn from its card (`enemy_act`) and the real-time delay before it acts.
+//! the real-time delay before each enemy acts; enemy_turn.rs decides what it does.
 //! Pure and serialisable: the host runs it and joiners receive copies.
 
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,8 @@ use crate::attack::{Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
-use crate::enemy::{self, Action, Card, Column};
+use crate::enemy::{self, Card};
+use crate::enemy_turn;
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
@@ -231,13 +231,6 @@ const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
 const ENEMY_DELAY: f32 = 0.7;
 
-/// Which explorer an enemy attacks among those in reach and sight.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pick {
-    Closest,
-    Furthest,
-}
-
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Unit {
@@ -453,7 +446,7 @@ impl Game {
         }
     }
 
-    fn traffic(&self, mover: UnitId) -> Traffic {
+    pub(crate) fn traffic(&self, mover: UnitId) -> Traffic {
         let s = stats(self.unit(mover).expect("a living mover").kind);
         self.stacks()
             .into_iter()
@@ -465,7 +458,7 @@ impl Game {
             .collect()
     }
 
-    fn say(&mut self, line: String) {
+    pub(crate) fn say(&mut self, line: String) {
         self.log.push(line);
     }
 
@@ -659,7 +652,7 @@ impl Game {
             .collect()
     }
 
-    fn attack_targets(&self, user: UnitId, attack: Attack) -> Vec<UnitId> {
+    pub(crate) fn attack_targets(&self, user: UnitId, attack: Attack) -> Vec<UnitId> {
         let attacker = self.unit(user).expect("a living attacker");
         let side = stats(attacker.kind).side();
         self.units
@@ -772,7 +765,7 @@ impl Game {
         }
     }
 
-    fn strike(
+    pub(crate) fn strike(
         &mut self,
         attacker: &str,
         victim: UnitId,
@@ -825,7 +818,7 @@ impl Game {
     }
 
     /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.
-    fn change_hp(&mut self, id: UnitId, delta: i32) {
+    pub(crate) fn change_hp(&mut self, id: UnitId, delta: i32) {
         let Some(unit) = self.units.iter_mut().find(|u| u.id == id) else {
             return;
         };
@@ -855,7 +848,7 @@ impl Game {
             *timer -= dt;
             if *timer <= 0.0 {
                 let id = *unit;
-                self.enemy_act(id, rng);
+                enemy_turn::act(self, id, rng);
                 self.advance(rng);
             }
         }
@@ -867,234 +860,20 @@ impl Game {
             .find(|u| u.pos == hex && stats(u.kind).side() != side)
     }
 
-    fn explorers(&self) -> impl Iterator<Item = &Unit> {
-        self.units
-            .iter()
-            .filter(|u| stats(u.kind).side() == Side::Explorers)
-    }
-
-    fn seen_by_an_explorer(&self, hex: Hex) -> bool {
-        self.explorers()
-            .any(|e| self.board.has_line_of_sight(e.pos, hex))
-    }
-
-    fn explorer_hexes(&self) -> Vec<Hex> {
-        self.explorers().map(|e| e.pos).collect()
-    }
-
-    /// In cover from `foe` when an edge of the enemy's own hex is cover and the hex across it is
-    /// nearer the foe.
-    fn in_cover_from(&self, pos: Hex, foe: Hex) -> bool {
-        pos.neighbors()
-            .into_iter()
-            .any(|n| self.board.cover_between(pos, n) && n.distance(foe) < pos.distance(foe))
-    }
-
-    /// Whether `column`'s situation holds for an enemy on `pos`.
-    fn in_situation(&self, column: Column, pos: Hex) -> bool {
-        let visible: Vec<Hex> = self
-            .explorer_hexes()
-            .into_iter()
-            .filter(|&e| self.board.has_line_of_sight(pos, e))
-            .collect();
-        let closest = visible.iter().map(|e| e.distance(pos)).min();
-        match column {
-            Column::Hidden => visible.is_empty(),
-            Column::Engaged => closest == Some(1),
-            Column::InCover => visible.iter().all(|&e| self.in_cover_from(pos, e)),
-            Column::Close => matches!(closest, Some(2 | 3)),
-            Column::Other => true,
-        }
-    }
-
-    /// The first of the card's columns whose situation holds.
-    fn column(&self, card: &Card, pos: Hex) -> Column {
-        card.columns
-            .iter()
-            .map(|&(c, _)| c)
-            .find(|&c| self.in_situation(c, pos))
-            .expect("a card's last column is Other")
-    }
-
-    fn raise_threat(&mut self) {
+    pub(crate) fn raise_threat(&mut self) {
         if let Some(raised) = self.threat.raised() {
             self.threat = raised;
             self.say(format!("Threat level rises to {}", raised.level()));
         }
     }
 
-    fn card(&self, id: UnitId) -> &'static Card {
-        stats(self.unit(id).expect("a living enemy").kind)
-            .card()
-            .expect("an enemy")
-    }
-
-    fn move_unit(&mut self, id: UnitId, dest: Hex, verb: &str) {
+    pub(crate) fn move_unit(&mut self, id: UnitId, dest: Hex, verb: &str) {
         let unit = self.units.iter_mut().find(|u| u.id == id).unwrap();
         if unit.pos != dest {
             unit.pos = dest;
             let label = unit.label();
             self.say(format!("{label} {verb}"));
         }
-    }
-
-    /// Rolls the d20, reads the enemy's card for its situation and takes that action.
-    fn enemy_act(&mut self, id: UnitId, rng: &mut impl Rng) {
-        let card = self.card(id);
-        let enemy = self.unit(id).unwrap();
-        let (label, pos) = (enemy.label(), enemy.pos);
-        let roll = rng.d20();
-        let column = self.column(card, pos);
-        let action = card.behaviour(column, roll);
-        self.say(format!(
-            "{label} rolls {roll} ({}): {}",
-            column.name(),
-            action.name()
-        ));
-        self.take_action(id, action, rng);
-    }
-
-    fn take_action(&mut self, id: UnitId, action: Action, rng: &mut impl Rng) {
-        match action {
-            Action::Hold => {}
-            Action::Sneak => self.sneak(id),
-            Action::Advance => {
-                self.step(id, "advances");
-                self.attack(id, Pick::Closest, false, rng);
-            }
-            Action::Charge => self.charge(id, false, rng),
-            Action::Rush => {
-                self.step(id, "rushes");
-                self.charge(id, false, rng);
-            }
-            Action::Pounce if self.engaged(id) => self.onslaught(id, true, rng),
-            Action::Pounce => self.charge(id, true, rng),
-            Action::FallBack => self.fall_back(id, rng),
-            Action::Aim => self.attack(id, Pick::Furthest, false, rng),
-            Action::Onslaught => self.onslaught(id, false, rng),
-            Action::Alert if self.threat.is_max() => self.onslaught(id, true, rng),
-            Action::Alert => {
-                self.raise_threat();
-                self.onslaught(id, false, rng);
-            }
-            Action::Recharge if self.unit(id).unwrap().hp < self.card(id).max_hp => {
-                self.change_hp(id, 1);
-                let label = self.unit(id).unwrap().label();
-                self.say(format!("{label} recharges"));
-            }
-            Action::Recharge => self.take_action(id, Action::Advance, rng),
-            Action::Fury => self.onslaught(id, true, rng),
-        }
-    }
-
-    fn engaged(&self, id: UnitId) -> bool {
-        self.in_situation(Column::Engaged, self.unit(id).unwrap().pos)
-    }
-
-    /// Moves toward the closest explorer. Then attacks the closest explorer when next to one it
-    /// sees, or else moves toward the closest explorer again.
-    fn charge(&mut self, id: UnitId, reroll_misses: bool, rng: &mut impl Rng) {
-        self.step(id, "charges");
-        if self.engaged(id) {
-            self.attack(id, Pick::Closest, reroll_misses, rng);
-        } else {
-            self.step(id, "charges");
-        }
-    }
-
-    /// Moves up to the card's move toward the closest explorer by walking distance.
-    fn step(&mut self, id: UnitId, verb: &str) {
-        let pos = self.unit(id).unwrap().pos;
-        let dest = self.board.step_toward(
-            pos,
-            &self.explorer_hexes(),
-            self.card(id).max_move_distance,
-            &self.traffic(id),
-        );
-        self.move_unit(id, dest, verb);
-    }
-
-    /// Moves up to the card's move closer to an explorer through hexes no explorer sees.
-    fn sneak(&mut self, id: UnitId) {
-        let pos = self.unit(id).unwrap().pos;
-        let max_distance = self.card(id).max_move_distance;
-        let traffic = self.traffic(id);
-        let mut unseen_route = traffic.clone();
-        unseen_route.extend(
-            self.board
-                .reachable(pos, max_distance, &traffic)
-                .into_iter()
-                .filter(|&h| self.seen_by_an_explorer(h))
-                .map(|h| (h, Footing::Wall)),
-        );
-        let dest = self.board.step_toward_by(
-            pos,
-            &self.explorer_hexes(),
-            max_distance,
-            &traffic,
-            &unseen_route,
-        );
-        self.move_unit(id, dest, "sneaks");
-    }
-
-    /// Moves up to twice the card's move to the unseen hex farthest from the explorers, else
-    /// attacks the closest explorer.
-    fn fall_back(&mut self, id: UnitId, rng: &mut impl Rng) {
-        let pos = self.unit(id).unwrap().pos;
-        let explorers = self.explorer_hexes();
-        let farthest_unseen = self
-            .board
-            .reachable(pos, 2 * self.card(id).max_move_distance, &self.traffic(id))
-            .into_iter()
-            .filter(|&h| !self.seen_by_an_explorer(h))
-            .max_by_key(|&h| {
-                let nearest = explorers.iter().map(|&e| e.distance(h)).min();
-                (nearest, Reverse(h))
-            });
-        match farthest_unseen {
-            Some(dest) => self.move_unit(id, dest, "falls back"),
-            None => self.attack(id, Pick::Closest, false, rng),
-        }
-    }
-
-    /// Two attacks at the closest explorer, picked again for the second in case the first died.
-    fn onslaught(&mut self, id: UnitId, reroll_misses: bool, rng: &mut impl Rng) {
-        for _ in 0..2 {
-            self.attack(id, Pick::Closest, reroll_misses, rng);
-        }
-    }
-
-    /// One attack of the card's `rolls_per_attack` rolls, each at a freshly picked explorer in
-    /// reach and sight. It stops early once none is left.
-    fn attack(&mut self, id: UnitId, pick: Pick, reroll_misses: bool, rng: &mut impl Rng) {
-        for _ in 0..self.card(id).rolls_per_attack {
-            if !self.roll_at(id, pick, reroll_misses, rng) {
-                return;
-            }
-        }
-    }
-
-    /// One roll of the card's weapon at the closest or furthest explorer in reach and sight. Ties
-    /// go to the lowest id. False when no explorer is in reach and sight.
-    fn roll_at(&mut self, id: UnitId, pick: Pick, reroll_misses: bool, rng: &mut impl Rng) -> bool {
-        let weapon = self.card(id).weapon.attack(self.threat);
-        let pos = self.unit(id).unwrap().pos;
-        let in_reach = self
-            .attack_targets(id, weapon)
-            .into_iter()
-            .map(|t| (self.unit(t).unwrap().pos.distance(pos), t));
-        let target = if pick == Pick::Furthest {
-            in_reach.max_by_key(|&(d, t)| (d, Reverse(t)))
-        } else {
-            in_reach.min()
-        };
-        let Some((distance, victim)) = target else {
-            return false;
-        };
-        let dice = weapon.table.dice_at(distance).expect("a target in reach");
-        let label = self.unit(id).unwrap().label();
-        self.strike(&label, victim, weapon, dice, reroll_misses, rng);
-        true
     }
 }
 

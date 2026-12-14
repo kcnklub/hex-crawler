@@ -1,7 +1,8 @@
 //! The Ur-Ghul card: its d20 behaviour table, its claws and its Frenzied rule.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D6, Dice, Reach};
-use crate::enemy::{Action::*, Card, Column::*, Weapon};
+use crate::enemy::{Card, Column::*, Weapon};
+use crate::enemy_turn::{Action, CHARGE, Condition, FALL_BACK, HOLD, ONSLAUGHT, RUSH, SNEAK, Step};
 use crate::game::Size;
 
 /// A house rule: no source gives the Ur-Ghul card's weapon. Claws reach an adjacent explorer and
@@ -17,6 +18,22 @@ const CLAWS: Attack = Attack {
     torrent: false,
 };
 
+/// An Onslaught when next to an explorer, else a Charge. Either way each miss is rolled again.
+pub const POUNCE: Action = Action {
+    name: "Pounce",
+    steps: &[Step::If {
+        when: Condition::Engaged,
+        then: &[Step::Do {
+            action: &ONSLAUGHT,
+            reroll_misses: true,
+        }],
+        otherwise: &[Step::Do {
+            action: &CHARGE,
+            reroll_misses: true,
+        }],
+    }],
+};
+
 pub const CARD: Card = Card {
     name: "Ur-Ghul",
     plural: "Ur-Ghuls",
@@ -25,10 +42,10 @@ pub const CARD: Card = Card {
     size: Size::Small,
     max_move_distance: 3,
     columns: &[
-        (Hidden, &[(3, Hold), (9, Sneak), (19, Charge), (20, Rush)]),
-        (Engaged, &[(6, FallBack), (19, Onslaught), (20, Pounce)]),
-        (Close, &[(6, FallBack), (19, Charge), (20, Pounce)]),
-        (Other, &[(9, FallBack), (20, Rush)]),
+        (Hidden, &[(3, HOLD), (9, SNEAK), (19, CHARGE), (20, RUSH)]),
+        (Engaged, &[(6, FALL_BACK), (19, ONSLAUGHT), (20, POUNCE)]),
+        (Close, &[(6, FALL_BACK), (19, CHARGE), (20, POUNCE)]),
+        (Other, &[(9, FALL_BACK), (20, RUSH)]),
     ],
     weapon: Weapon::Fixed(CLAWS),
     // Frenzied: each time an Ur-Ghul attacks, it makes three attacks.
@@ -42,7 +59,8 @@ mod tests {
     use super::*;
     use crate::attack::Outcome;
     use crate::drone::Threat;
-    use crate::enemy::{Action, Column};
+    use crate::enemy::Column;
+    use crate::enemy_turn::Action;
 
     #[test]
     fn the_table_matches_the_card() {
@@ -60,17 +78,17 @@ mod tests {
         };
         assert_eq!(
             column(Hidden),
-            spread(&[(3, Hold), (6, Sneak), (10, Charge), (1, Rush)])
+            spread(&[(3, HOLD), (6, SNEAK), (10, CHARGE), (1, RUSH)])
         );
         assert_eq!(
             column(Engaged),
-            spread(&[(6, FallBack), (13, Onslaught), (1, Pounce)])
+            spread(&[(6, FALL_BACK), (13, ONSLAUGHT), (1, POUNCE)])
         );
         assert_eq!(
             column(Close),
-            spread(&[(6, FallBack), (13, Charge), (1, Pounce)])
+            spread(&[(6, FALL_BACK), (13, CHARGE), (1, POUNCE)])
         );
-        assert_eq!(column(Other), spread(&[(9, FallBack), (11, Rush)]));
+        assert_eq!(column(Other), spread(&[(9, FALL_BACK), (11, RUSH)]));
     }
 
     #[test]

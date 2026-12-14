@@ -2,7 +2,8 @@
 //! save, the Voltagheist Field.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
-use crate::enemy::{Action::*, Card, Column::*, Weapon, WoundSave};
+use crate::enemy::{Card, Column::*, Weapon, WoundSave};
+use crate::enemy_turn::{ADVANCE, Action, CHARGE, Condition, HOLD, ONSLAUGHT, RUSH, Step};
 use crate::game::Size;
 
 const ELECTRO_GOAD: Attack = Attack {
@@ -16,6 +17,31 @@ const ELECTRO_GOAD: Attack = Attack {
     torrent: false,
 };
 
+/// Heals 1 hp when wounded, or else makes an Advance.
+pub const RECHARGE: Action = Action {
+    name: "Recharge",
+    steps: &[Step::If {
+        when: Condition::Wounded,
+        then: &[Step::Heal {
+            hp: 1,
+            verb: "recharges",
+        }],
+        otherwise: &[Step::Do {
+            action: &ADVANCE,
+            reroll_misses: false,
+        }],
+    }],
+};
+
+/// An Onslaught that re-rolls each miss.
+pub const FURY: Action = Action {
+    name: "Fury",
+    steps: &[Step::Do {
+        action: &ONSLAUGHT,
+        reroll_misses: true,
+    }],
+};
+
 pub const CARD: Card = Card {
     name: "Negavolt Cultist",
     plural: "Negavolt Cultists",
@@ -26,10 +52,10 @@ pub const CARD: Card = Card {
     columns: &[
         (
             Hidden,
-            &[(3, Recharge), (6, Hold), (19, Charge), (20, Rush)],
+            &[(3, RECHARGE), (6, HOLD), (19, CHARGE), (20, RUSH)],
         ),
-        (Engaged, &[(3, Recharge), (19, Onslaught), (20, Fury)]),
-        (Other, &[(3, Recharge), (19, Charge), (20, Rush)]),
+        (Engaged, &[(3, RECHARGE), (19, ONSLAUGHT), (20, FURY)]),
+        (Other, &[(3, RECHARGE), (19, CHARGE), (20, RUSH)]),
     ],
     weapon: Weapon::Fixed(ELECTRO_GOAD),
     rolls_per_attack: 1,
@@ -47,7 +73,8 @@ mod tests {
     use super::*;
     use crate::attack::Outcome;
     use crate::drone::Threat;
-    use crate::enemy::{Action, Column};
+    use crate::enemy::Column;
+    use crate::enemy_turn::Action;
 
     #[test]
     fn the_table_matches_the_card() {
@@ -65,15 +92,15 @@ mod tests {
         };
         assert_eq!(
             column(Hidden),
-            spread(&[(3, Recharge), (3, Hold), (13, Charge), (1, Rush)])
+            spread(&[(3, RECHARGE), (3, HOLD), (13, CHARGE), (1, RUSH)])
         );
         assert_eq!(
             column(Engaged),
-            spread(&[(3, Recharge), (16, Onslaught), (1, Fury)])
+            spread(&[(3, RECHARGE), (16, ONSLAUGHT), (1, FURY)])
         );
         assert_eq!(
             column(Other),
-            spread(&[(3, Recharge), (16, Charge), (1, Rush)])
+            spread(&[(3, RECHARGE), (16, CHARGE), (1, RUSH)])
         );
     }
 

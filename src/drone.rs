@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
-use crate::enemy::{Action::*, Card, Column::*, Weapon};
+use crate::enemy::{Card, Column::*, Weapon};
+use crate::enemy_turn::{
+    ADVANCE, Action, Condition, FALL_BACK, HOLD, ONSLAUGHT, Pick, SNEAK, Step,
+};
 use crate::game::Size;
 
 pub const CARD: Card = Card {
@@ -16,22 +19,22 @@ pub const CARD: Card = Card {
     columns: &[
         (
             Hidden,
-            &[(3, Hold), (12, Sneak), (19, Advance), (20, Alert)],
+            &[(3, HOLD), (12, SNEAK), (19, ADVANCE), (20, ALERT)],
         ),
-        (Engaged, &[(6, FallBack), (19, Onslaught), (20, Alert)]),
-        (InCover, &[(6, Aim), (19, Onslaught), (20, Alert)]),
+        (Engaged, &[(6, FALL_BACK), (19, ONSLAUGHT), (20, ALERT)]),
+        (InCover, &[(6, AIM), (19, ONSLAUGHT), (20, ALERT)]),
         (
             Close,
-            &[(3, FallBack), (9, Aim), (19, Onslaught), (20, Alert)],
+            &[(3, FALL_BACK), (9, AIM), (19, ONSLAUGHT), (20, ALERT)],
         ),
         (
             Other,
             &[
-                (3, FallBack),
-                (9, Aim),
-                (15, Onslaught),
-                (19, Advance),
-                (20, Alert),
+                (3, FALL_BACK),
+                (9, AIM),
+                (15, ONSLAUGHT),
+                (19, ADVANCE),
+                (20, ALERT),
             ],
         ),
     ],
@@ -39,6 +42,32 @@ pub const CARD: Card = Card {
     rolls_per_attack: 1,
     raises_threat_when_destroyed: true,
     wound_save: None,
+};
+
+/// Shoots the furthest explorer it sees in reach.
+pub const AIM: Action = Action {
+    name: "Aim",
+    steps: &[Step::Attack(Pick::Furthest)],
+};
+
+/// Raises the threat, then makes an Onslaught. At the top threat it makes an Onslaught that
+/// re-rolls each miss instead.
+pub const ALERT: Action = Action {
+    name: "Alert",
+    steps: &[Step::If {
+        when: Condition::ThreatAtMax,
+        then: &[Step::Do {
+            action: &ONSLAUGHT,
+            reroll_misses: true,
+        }],
+        otherwise: &[
+            Step::RaiseThreat,
+            Step::Do {
+                action: &ONSLAUGHT,
+                reroll_misses: false,
+            },
+        ],
+    }],
 };
 
 /// The drone pulse reaches as far at threat 3 as at threat 0, only its die grows. No source we
@@ -115,7 +144,7 @@ impl From<Threat> for u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enemy::Action;
+    use crate::enemy_turn::Action;
 
     #[test]
     fn the_table_matches_the_card() {
@@ -127,28 +156,28 @@ mod tests {
         };
         assert_eq!(
             column(Hidden),
-            spread(&[(3, Hold), (9, Sneak), (7, Advance), (1, Alert)])
+            spread(&[(3, HOLD), (9, SNEAK), (7, ADVANCE), (1, ALERT)])
         );
         assert_eq!(
             column(Engaged),
-            spread(&[(6, FallBack), (13, Onslaught), (1, Alert)])
+            spread(&[(6, FALL_BACK), (13, ONSLAUGHT), (1, ALERT)])
         );
         assert_eq!(
             column(InCover),
-            spread(&[(6, Aim), (13, Onslaught), (1, Alert)])
+            spread(&[(6, AIM), (13, ONSLAUGHT), (1, ALERT)])
         );
         assert_eq!(
             column(Close),
-            spread(&[(3, FallBack), (6, Aim), (10, Onslaught), (1, Alert)])
+            spread(&[(3, FALL_BACK), (6, AIM), (10, ONSLAUGHT), (1, ALERT)])
         );
         assert_eq!(
             column(Other),
             spread(&[
-                (3, FallBack),
-                (6, Aim),
-                (6, Onslaught),
-                (4, Advance),
-                (1, Alert)
+                (3, FALL_BACK),
+                (6, AIM),
+                (6, ONSLAUGHT),
+                (4, ADVANCE),
+                (1, ALERT)
             ])
         );
     }
