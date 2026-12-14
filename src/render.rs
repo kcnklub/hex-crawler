@@ -659,6 +659,10 @@ fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
         for (i, d) in dice.iter().enumerate() {
             draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
         }
+        let pips = game.unit(*unit).map(|u| u.pips()).unwrap_or_default();
+        for (&pip, &rect) in pips.iter().zip(&hud.dice).skip(dice.len()) {
+            draw_lost_die(rect, pip, s);
+        }
         let b = hud.end_button;
         if let Control::Waiting(player) = play.control {
             let label = game.unit(*unit).map(|u| u.label()).unwrap_or_default();
@@ -702,6 +706,27 @@ pub fn draw_cursor_label(label: &str, cursor: Vec2, hud: &HudLayout) {
     let y = cursor.y + 16.0 * s;
     draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.7));
     draw_text(label, x + pad, y + pad + dims.offset_y, size as f32, WHITE);
+}
+
+/// The slot of a die the explorer did not roll: crossed out in grey for a wound, in red for a
+/// grievous wound, and left empty for a wound healed this activation.
+fn draw_lost_die(rect: Rect, pip: Pip, s: f32) {
+    let (fill, mark) = match pip {
+        Pip::Wound => (Color::new(0.22, 0.22, 0.22, 1.0), Some(GRAY)),
+        Pip::GrievousWound => (Color::new(0.3, 0.05, 0.05, 1.0), Some(pip_color(pip, 1.0))),
+        Pip::Full | Pip::Lost => (Color::new(0.15, 0.15, 0.15, 1.0), None),
+    };
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
+    let Some(mark) = mark else {
+        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, DARKGRAY);
+        return;
+    };
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 3.0 * s, mark);
+    let inset = rect.w * 0.22;
+    let (l, r) = (rect.x + inset, rect.right() - inset);
+    let (t, b) = (rect.y + inset, rect.bottom() - inset);
+    draw_line(l, t, r, b, 6.0 * s, mark);
+    draw_line(l, b, r, t, 6.0 * s, mark);
 }
 
 fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {
