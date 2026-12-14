@@ -1878,6 +1878,18 @@ mod tests {
     }
 
     #[test]
+    fn only_a_negavolt_cultist_rolls_against_a_wound() {
+        for kind in [Kind::DRONE, Kind::UR_GHUL] {
+            let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, kind, h(1))];
+            let mut game = explorer_turn(units, [3, 3, 4, 5]);
+            game.select_die(0);
+            attack_with(&mut game, 2, vec![d6(3)]);
+            assert!(!game.log.iter().any(|l| l.contains("against the wound")));
+            assert_eq!(enemy_wounds(&game, 2), 1, "{kind:?} takes the hit");
+        }
+    }
+
+    #[test]
     fn a_destroyed_ur_ghul_leaves_the_threat_alone() {
         let units = vec![
             Unit::new(1, Kind::Explorer, h(0)),
