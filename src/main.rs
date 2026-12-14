@@ -13,6 +13,7 @@ mod board;
 mod deployment;
 mod drone;
 mod enemy;
+mod enemy_turn;
 mod floor;
 mod game;
 mod hex;

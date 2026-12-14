@@ -1,9 +1,13 @@
-//! The Spindle Drone card: its d20 behaviour table, its threat level and its weapon.
+//! The Spindle Drone card: its d20 behaviour table, its Aim and Alert actions, the threat level
+//! and its weapon.
 
 use serde::{Deserialize, Serialize};
 
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
-use crate::enemy::{Action::*, Card, Column::*, Weapon};
+use crate::enemy::{Card, Column::*, Weapon};
+use crate::enemy_turn::{
+    ADVANCE, Action, Condition, FALL_BACK, HOLD, ONSLAUGHT, Pick, SNEAK, Step,
+};
 use crate::game::Size;
 
 pub const CARD: Card = Card {
@@ -16,22 +20,22 @@ pub const CARD: Card = Card {
     columns: &[
         (
             Hidden,
-            &[(3, Hold), (12, Sneak), (19, Advance), (20, Alert)],
+            &[(3, HOLD), (12, SNEAK), (19, ADVANCE), (20, ALERT)],
         ),
-        (Engaged, &[(6, FallBack), (19, Onslaught), (20, Alert)]),
-        (InCover, &[(6, Aim), (19, Onslaught), (20, Alert)]),
+        (Engaged, &[(6, FALL_BACK), (19, ONSLAUGHT), (20, ALERT)]),
+        (InCover, &[(6, AIM), (19, ONSLAUGHT), (20, ALERT)]),
         (
             Close,
-            &[(3, FallBack), (9, Aim), (19, Onslaught), (20, Alert)],
+            &[(3, FALL_BACK), (9, AIM), (19, ONSLAUGHT), (20, ALERT)],
         ),
         (
             Other,
             &[
-                (3, FallBack),
-                (9, Aim),
-                (15, Onslaught),
-                (19, Advance),
-                (20, Alert),
+                (3, FALL_BACK),
+                (9, AIM),
+                (15, ONSLAUGHT),
+                (19, ADVANCE),
+                (20, ALERT),
             ],
         ),
     ],
@@ -39,6 +43,32 @@ pub const CARD: Card = Card {
     rolls_per_attack: 1,
     raises_threat_when_destroyed: true,
     wound_save: None,
+};
+
+/// Shoots the furthest explorer it sees in reach.
+pub const AIM: Action = Action {
+    name: "Aim",
+    steps: &[Step::Attack(Pick::Furthest)],
+};
+
+/// Raises the threat, then makes an Onslaught. At the top threat it makes an Onslaught that
+/// re-rolls each miss instead.
+pub const ALERT: Action = Action {
+    name: "Alert",
+    steps: &[Step::If {
+        when: Condition::ThreatAtMax,
+        then: &[Step::Do {
+            action: &ONSLAUGHT,
+            reroll_misses: true,
+        }],
+        otherwise: &[
+            Step::RaiseThreat,
+            Step::Do {
+                action: &ONSLAUGHT,
+                reroll_misses: false,
+            },
+        ],
+    }],
 };
 
 /// The drone pulse reaches as far at threat 3 as at threat 0, only its die grows. No source we
@@ -115,7 +145,9 @@ impl From<Threat> for u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enemy::Action;
+    use crate::enemy_turn::Action;
+    use crate::enemy_turn::testing::*;
+    use crate::game::{Kind, Unit};
 
     #[test]
     fn the_table_matches_the_card() {
@@ -127,28 +159,28 @@ mod tests {
         };
         assert_eq!(
             column(Hidden),
-            spread(&[(3, Hold), (9, Sneak), (7, Advance), (1, Alert)])
+            spread(&[(3, HOLD), (9, SNEAK), (7, ADVANCE), (1, ALERT)])
         );
         assert_eq!(
             column(Engaged),
-            spread(&[(6, FallBack), (13, Onslaught), (1, Alert)])
+            spread(&[(6, FALL_BACK), (13, ONSLAUGHT), (1, ALERT)])
         );
         assert_eq!(
             column(InCover),
-            spread(&[(6, Aim), (13, Onslaught), (1, Alert)])
+            spread(&[(6, AIM), (13, ONSLAUGHT), (1, ALERT)])
         );
         assert_eq!(
             column(Close),
-            spread(&[(3, FallBack), (6, Aim), (10, Onslaught), (1, Alert)])
+            spread(&[(3, FALL_BACK), (6, AIM), (10, ONSLAUGHT), (1, ALERT)])
         );
         assert_eq!(
             column(Other),
             spread(&[
-                (3, FallBack),
-                (6, Aim),
-                (6, Onslaught),
-                (4, Advance),
-                (1, Alert)
+                (3, FALL_BACK),
+                (6, AIM),
+                (6, ONSLAUGHT),
+                (4, ADVANCE),
+                (1, ALERT)
             ])
         );
     }
@@ -174,5 +206,76 @@ mod tests {
     fn a_threat_above_3_does_not_read_back() {
         assert_eq!(serde_json::to_string(&Threat(2)).unwrap(), "2");
         assert!(serde_json::from_str::<Threat>("4").is_err());
+    }
+
+    #[test]
+    fn a_close_drone_aims_at_the_furthest_explorer_it_sees() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Explorer, h(8)),
+            Unit::new(3, Kind::DRONE, h(3)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 3, vec![d20(4), d6(5)]);
+        assert!(logged(&game, "Spindle Drone 3 rolls 4 (Close): Aim"));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, EXPLORER_HP - 1));
+    }
+
+    #[test]
+    fn alert_raises_the_threat_then_shoots_twice_with_the_bigger_die() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(7)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 20 (Engaged): Alert"));
+        assert!(logged(&game, "Threat level rises to 1"));
+        assert_eq!(game.threat.level(), 1);
+        assert!(
+            logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"),
+            "a d8 crits on 7"
+        );
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+    }
+
+    #[test]
+    fn alert_at_threat_3_re_rolls_each_miss_and_raises_nothing() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        game.threat = Threat::try_from(3).unwrap();
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(9), d6(5)]);
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 misses Explorer 1 (rolled 1)"
+        ));
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 crits Explorer 1 (re-rolled 9)"
+        ));
+        assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(game.threat.level(), 3);
+        assert!(!game.log.iter().any(|l| l.starts_with("Threat level")));
+    }
+
+    #[test]
+    fn at_threat_1_the_pulse_rolls_a_d8_and_a_7_crits_for_2() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        game.threat = Threat::try_from(1).unwrap();
+        acts(&mut game, 2, vec![d20(10), d6(7), d6(4)]);
+        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"));
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 misses Explorer 1 (rolled 4)"
+        ));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
     }
 }

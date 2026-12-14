@@ -2,6 +2,7 @@
 
 use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
+use crate::enemy_turn::Action;
 use crate::game::{Role, Size, Stats};
 use crate::negavolt;
 use crate::rng::Rng;
@@ -196,44 +197,6 @@ impl Column {
     }
 }
 
-/// Every action on any card. Hold, Sneak, Charge, Fall back and Onslaught follow the rulebook.
-/// Advance, Aim and Alert are the drone's. Rush and Pounce are the Ur-Ghul's. Recharge and Fury
-/// are the Negavolt Cultist's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Hold,
-    Sneak,
-    Advance,
-    Charge,
-    Rush,
-    Pounce,
-    FallBack,
-    Aim,
-    Onslaught,
-    Alert,
-    Recharge,
-    Fury,
-}
-
-impl Action {
-    pub fn name(self) -> &'static str {
-        match self {
-            Action::Hold => "Hold",
-            Action::Sneak => "Sneak",
-            Action::Advance => "Advance",
-            Action::Charge => "Charge",
-            Action::Rush => "Rush",
-            Action::Pounce => "Pounce",
-            Action::FallBack => "Fall back",
-            Action::Aim => "Aim",
-            Action::Onslaught => "Onslaught",
-            Action::Alert => "Alert",
-            Action::Recharge => "Recharge",
-            Action::Fury => "Fury",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weapon {
     /// The same attack at every threat level.
@@ -292,6 +255,7 @@ impl Weapon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enemy_turn::{ADVANCE, HOLD};
     use crate::roster::{GENERIC, ROSTER};
 
     fn with_columns(columns: &'static [(Column, Bands)]) -> Card {
@@ -304,21 +268,21 @@ mod tests {
     #[test]
     #[should_panic(expected = "bands end at 20")]
     fn a_column_whose_bands_stop_short_of_20_is_rejected() {
-        let card = with_columns(&[(Column::Other, &[(3, Action::Hold), (19, Action::Aim)])]);
+        let card = with_columns(&[(Column::Other, &[(3, HOLD), (19, ADVANCE)])]);
         Cards::new(Vec::leak(vec![card]));
     }
 
     #[test]
     #[should_panic(expected = "bands rise")]
     fn a_column_whose_bands_fall_is_rejected() {
-        let card = with_columns(&[(Column::Other, &[(9, Action::Hold), (3, Action::Aim)])]);
+        let card = with_columns(&[(Column::Other, &[(9, HOLD), (3, ADVANCE)])]);
         Cards::new(Vec::leak(vec![card]));
     }
 
     #[test]
     #[should_panic(expected = "last column is Other")]
     fn a_card_whose_last_column_is_not_other_is_rejected() {
-        let card = with_columns(&[(Column::Hidden, &[(20, Action::Hold)])]);
+        let card = with_columns(&[(Column::Hidden, &[(20, HOLD)])]);
         Cards::new(Vec::leak(vec![card]));
     }
 
@@ -326,8 +290,8 @@ mod tests {
     #[should_panic(expected = "a column twice")]
     fn a_card_that_lists_a_column_twice_is_rejected() {
         let card = with_columns(&[
-            (Column::Other, &[(20, Action::Hold)]),
-            (Column::Other, &[(20, Action::Aim)]),
+            (Column::Other, &[(20, HOLD)]),
+            (Column::Other, &[(20, ADVANCE)]),
         ]);
         Cards::new(Vec::leak(vec![card]));
     }
