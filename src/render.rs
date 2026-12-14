@@ -414,14 +414,14 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
     }
 }
 
-/// Green for a full pip, grey for a normal wound, bright red for a grievous wound, and dark
-/// red for an enemy's lost hp.
+/// Green for a wound not yet taken, grey for an explorer's normal wound, bright red for a
+/// grievous wound, and dark red for an enemy's wound.
 fn pip_color(pip: Pip, alpha: f32) -> Color {
     let (r, g, b) = match pip {
         Pip::Full => (0.2, 0.85, 0.3),
         Pip::Wound => (0.45, 0.45, 0.45),
         Pip::GrievousWound => (0.95, 0.1, 0.1),
-        Pip::Lost => (0.3, 0.1, 0.1),
+        Pip::EnemyWound => (0.3, 0.1, 0.1),
     };
     Color::new(r, g, b, alpha)
 }
@@ -568,7 +568,7 @@ fn draw_initiative_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, a
     );
 }
 
-/// `n` equal slots along an initiative card's bottom edge, one per hp point or group member.
+/// `n` equal slots along an initiative card's bottom edge, one per wound or group member.
 fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
     let b = INITIATIVE_CARD_BORDER * s;
     let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
@@ -714,7 +714,7 @@ fn draw_lost_die(rect: Rect, pip: Pip, s: f32) {
     let (fill, mark) = match pip {
         Pip::Wound => (Color::new(0.22, 0.22, 0.22, 1.0), Some(GRAY)),
         Pip::GrievousWound => (Color::new(0.3, 0.05, 0.05, 1.0), Some(pip_color(pip, 1.0))),
-        Pip::Full | Pip::Lost => (Color::new(0.15, 0.15, 0.15, 1.0), None),
+        Pip::Full | Pip::EnemyWound => (Color::new(0.15, 0.15, 0.15, 1.0), None),
     };
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
     let Some(mark) = mark else {

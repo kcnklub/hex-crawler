@@ -14,7 +14,7 @@ pub const CARD: Card = Card {
     name: "Spindle Drone",
     plural: "Drones",
     label: "D",
-    max_hp: 3,
+    max_wounds: 3,
     size: Size::Small,
     max_move_distance: 2,
     columns: &[

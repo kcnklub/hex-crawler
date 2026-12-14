@@ -17,13 +17,13 @@ const ELECTRO_GOAD: Attack = Attack {
     torrent: false,
 };
 
-/// Heals 1 hp when wounded, or else makes an Advance.
+/// Removes 1 wound when wounded, or else makes an Advance.
 pub const RECHARGE: Action = Action {
     name: "Recharge",
     steps: &[Step::If {
         when: Condition::Wounded,
         then: &[Step::Heal {
-            hp: 1,
+            wounds: 1,
             verb: "recharges",
         }],
         otherwise: &[Step::Do {
@@ -46,7 +46,7 @@ pub const CARD: Card = Card {
     name: "Negavolt Cultist",
     plural: "Negavolt Cultists",
     label: "NC",
-    max_hp: 2,
+    max_wounds: 2,
     size: Size::Large,
     max_move_distance: 3,
     columns: &[
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn the_card_reads_move_3_hp_2_large_one_roll_and_a_d8_goad_at_1_hex() {
         assert_eq!(
-            (CARD.max_move_distance, CARD.max_hp, CARD.size),
+            (CARD.max_move_distance, CARD.max_wounds, CARD.size),
             (3, 2, Size::Large)
         );
         assert_eq!(
@@ -151,7 +151,7 @@ mod tests {
             "Negavolt Cultist 2 rolls 2 (Engaged): Recharge"
         ));
         assert!(logged(&game, "Negavolt Cultist 2 recharges"));
-        assert_eq!((wounds(&game, 1), hp(&game, 2)), ((0, 0), 2));
+        assert_eq!((wounds(&game, 1), enemy_wounds(&game, 2)), ((0, 0), 0));
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
             &game,
             "Negavolt Cultist 2 hits Explorer 1 (rolled 5)"
         ));
-        assert_eq!((wounds(&game, 1), hp(&game, 2)), ((1, 0), 2));
+        assert_eq!((wounds(&game, 1), enemy_wounds(&game, 2)), ((1, 0), 0));
     }
 
     #[test]

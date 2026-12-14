@@ -821,7 +821,8 @@ mod tests {
             }
         }
         assert!(
-            game.unit(1).is_none_or(|u| u.pips().contains(&Pip::Lost)),
+            game.unit(1)
+                .is_none_or(|u| u.pips().contains(&Pip::EnemyWound)),
             "drone took the hit"
         );
     }

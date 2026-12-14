@@ -246,8 +246,8 @@ pub struct Volley {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attack {
     pub table: AttackTable,
-    pub hit_damage: i32,
-    pub crit_damage: i32,
+    pub hit_damage: usize,
+    pub crit_damage: usize,
     pub volleys: &'static [Volley],
     /// The attack also rolls once against every other enemy in the target's hex.
     pub torrent: bool,
@@ -299,7 +299,7 @@ impl Attack {
         Some(format!("  {}", parts.join(", ")))
     }
 
-    pub fn damage(self, outcome: Outcome) -> i32 {
+    pub fn damage(self, outcome: Outcome) -> usize {
         match outcome {
             Outcome::Miss => 0,
             Outcome::Hit => self.hit_damage,

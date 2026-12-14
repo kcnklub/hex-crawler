@@ -30,9 +30,9 @@ pub enum Step {
     FallBack,
     /// One attack of the card's weapon, at an explorer in reach and sight.
     Attack(Pick),
-    /// Heals the enemy by `hp`, logged as "<enemy> <verb>".
+    /// Removes up to `wounds` wounds from the enemy, logged as "<enemy> <verb>".
     Heal {
-        hp: i32,
+        wounds: usize,
         verb: &'static str,
     },
     RaiseThreat,
@@ -61,7 +61,7 @@ pub enum Condition {
     /// Next to an explorer it sees.
     Engaged,
     ThreatAtMax,
-    /// Below its card's max hp.
+    /// Has taken at least one wound.
     Wounded,
 }
 
@@ -139,8 +139,8 @@ fn perform(game: &mut Game, id: UnitId, steps: &[Step], reroll_misses: bool, rng
             Step::Sneak => sneak(game, id),
             Step::FallBack => fall_back(game, id, reroll_misses, rng),
             Step::Attack(pick) => attack(game, id, pick, reroll_misses, rng),
-            Step::Heal { hp, verb } => {
-                game.change_hp(id, hp);
+            Step::Heal { wounds, verb } => {
+                game.heal_enemy(id, wounds);
                 let label = game.unit(id).unwrap().label();
                 game.say(format!("{label} {verb}"));
             }
@@ -169,7 +169,7 @@ fn holds(game: &Game, id: UnitId, condition: Condition) -> bool {
     match condition {
         Condition::Engaged => in_situation(game, Column::Engaged, game.unit(id).unwrap().pos),
         Condition::ThreatAtMax => game.threat.is_max(),
-        Condition::Wounded => game.unit(id).unwrap().hp() < Some(card(game, id).max_hp),
+        Condition::Wounded => game.unit(id).unwrap().enemy_wounds() > Some(0),
     }
 }
 
@@ -384,13 +384,13 @@ pub(crate) mod testing {
         assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
     }
 
-    /// An explorer with 1 normal wound, or an enemy down to 1 hp.
+    /// An explorer with 1 normal wound, or an enemy one wound from destroyed.
     pub fn wounded(id: UnitId, kind: Kind, pos: Hex) -> Unit {
         let unit = Unit::new(id, kind, pos);
         match unit.health {
-            Health::Wounds(_) => hurt(id, kind, pos, (1, 0)),
-            Health::Hp(_) => Unit {
-                health: Health::Hp(1),
+            Health::Explorer(_) => hurt(id, kind, pos, (1, 0)),
+            Health::Enemy(_) => Unit {
+                health: Health::Enemy(stats(kind).max_wounds() - 1),
                 ..unit
             },
         }
@@ -399,18 +399,19 @@ pub(crate) mod testing {
     /// An explorer who has taken these (normal, grievous) wounds.
     pub fn hurt(id: UnitId, kind: Kind, pos: Hex, (normal, grievous): (usize, usize)) -> Unit {
         Unit {
-            health: Health::Wounds(Wounds { normal, grievous }),
+            health: Health::Explorer(Wounds { normal, grievous }),
             ..Unit::new(id, kind, pos)
         }
     }
 
     /// An explorer who has taken as many normal wounds as they have action dice.
     pub fn out_of_wounds(id: UnitId, kind: Kind, pos: Hex) -> Unit {
-        hurt(id, kind, pos, (stats(kind).max_pips(), 0))
+        hurt(id, kind, pos, (stats(kind).max_wounds(), 0))
     }
 
-    pub fn hp(game: &Game, id: UnitId) -> i32 {
-        game.unit(id).unwrap().hp().expect("an enemy")
+    /// How many wounds the enemy has taken.
+    pub fn enemy_wounds(game: &Game, id: UnitId) -> usize {
+        game.unit(id).unwrap().enemy_wounds().expect("an enemy")
     }
 
     /// The explorer's (normal, grievous) wounds.

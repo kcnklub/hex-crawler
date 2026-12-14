@@ -39,7 +39,7 @@ pub const CARD: Card = Card {
     name: "Ur-Ghul",
     plural: "Ur-Ghuls",
     label: "UG",
-    max_hp: 3,
+    max_wounds: 3,
     size: Size::Small,
     max_move_distance: 3,
     columns: &[
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn the_card_reads_move_3_hp_3_small_three_rolls_and_d6_claws_at_1_hex() {
         assert_eq!(
-            (CARD.max_move_distance, CARD.max_hp, CARD.size),
+            (CARD.max_move_distance, CARD.max_wounds, CARD.size),
             (3, 3, Size::Small)
         );
         assert_eq!(CARD.rolls_per_attack, 3, "Frenzied");

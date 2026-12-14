@@ -24,7 +24,7 @@ pub struct Card {
     pub plural: &'static str,
     /// Never the same as an explorer's roster label.
     pub label: &'static str,
-    pub max_hp: i32,
+    pub max_wounds: usize,
     pub size: Size,
     pub max_move_distance: u32,
     /// The card's columns in the order they are checked. The first whose situation holds is
@@ -108,7 +108,7 @@ impl Cards {
                 !c.label.is_empty() && c.label.len() <= MAX_LABEL_LEN,
                 "a label has 1 to MAX_LABEL_LEN bytes"
             );
-            assert!(c.max_hp >= 1, "a card has at least 1 max hp");
+            assert!(c.max_wounds >= 1, "a card has at least 1 max wound");
             assert!(c.max_move_distance >= 1, "a card moves at least 1 hex");
             assert!(c.rolls_per_attack >= 1, "an attack makes at least 1 roll");
             check_columns(c.columns);
