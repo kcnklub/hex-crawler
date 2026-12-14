@@ -13,7 +13,7 @@ One situation on an enemy card's behaviour table, such as Hidden, Engaged or Clo
 _Avoid_: state, mode
 
 **Action**:
-A named thing an enemy does on its turn, read from its card's column by a d20 roll, such as Charge, Rush or Recharge. The rulebook actions are shared by every card; the rest belong to one card.
+A named thing an enemy does on its turn, read from its card's column by a d20 roll, such as Charge, Rush or Recharge. An action more than one card uses is shared; the rest belong to one card.
 _Avoid_: behaviour, move (a move is one kind of step)
 
 **Step**:

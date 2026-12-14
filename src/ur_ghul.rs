@@ -1,4 +1,5 @@
-//! The Ur-Ghul card: its d20 behaviour table, its claws and its Frenzied rule.
+//! The Ur-Ghul card: its d20 behaviour table, its Pounce action, its claws and its Frenzied
+//! rule.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D6, Dice, Reach};
 use crate::enemy::{Card, Column::*, Weapon};
@@ -58,9 +59,13 @@ pub const CARD: Card = Card {
 mod tests {
     use super::*;
     use crate::attack::Outcome;
+    use crate::board::Traffic;
     use crate::drone::Threat;
     use crate::enemy::Column;
     use crate::enemy_turn::Action;
+    use crate::enemy_turn::testing::*;
+    use crate::game::{Kind, Unit};
+    use crate::hex::Hex;
 
     #[test]
     fn the_table_matches_the_card() {
@@ -108,5 +113,202 @@ mod tests {
                 (1, 2)
             );
         }
+    }
+
+    #[test]
+    fn a_hidden_ur_ghul_holds_on_a_low_roll() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
+            Unit::new(2, Kind::UR_GHUL, Hex::new(0, -2)),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 2, vec![d20(3)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 3 (Hidden): Hold"));
+        assert_eq!(game.unit(2).unwrap().pos, Hex::new(0, -2));
+    }
+
+    #[test]
+    fn a_sneaking_ur_ghul_gets_up_to_3_hexes_closer_unseen() {
+        let explorer = Hex::new(6, 0);
+        let start = Hex::new(4, -2);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, explorer),
+            Unit::new(2, Kind::UR_GHUL, start),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 2, vec![d20(4)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 4 (Hidden): Sneak"));
+        let end = game.unit(2).unwrap().pos;
+        let walk = game
+            .board
+            .walk_distances(&[explorer], u32::MAX, &Traffic::default());
+        assert!(walk[&end] < walk[&start], "{end:?} is no closer");
+        assert!(start.distance(end) <= 3, "{end:?} is past a move of 3");
+        assert!(
+            !game.board.has_line_of_sight(explorer, end),
+            "{end:?} is seen"
+        );
+    }
+
+    #[test]
+    fn a_hidden_ur_ghul_out_of_reach_charges_twice_and_does_not_attack() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
+            Unit::new(2, Kind::UR_GHUL, Hex::new(0, -2)),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 2, vec![d20(10)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Hidden): Charge"));
+        assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 2);
+        assert_eq!(game.unit(2).unwrap().pos, Hex::new(6, -2), "two moves of 3");
+        assert_eq!(hp(&game, 1), EXPLORER_HP);
+    }
+
+    #[test]
+    fn a_close_ur_ghul_charges_next_to_an_explorer_and_attacks_three_times() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::UR_GHUL, h(3)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(10), d6(5), d6(6), d6(1)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Close): Charge"));
+        assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 1);
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (rolled 5)"));
+        assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (rolled 6)"));
+        assert!(logged(&game, "Ur-Ghul 2 misses Explorer 1 (rolled 1)"));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+    }
+
+    #[test]
+    fn an_ur_ghul_in_the_open_rushes_then_charges_into_an_attack() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::UR_GHUL, h(7)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(10), d6(5), d6(1), d6(1)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Other): Rush"));
+        let moves: Vec<&str> = game
+            .log
+            .iter()
+            .filter(|l| *l == "Ur-Ghul 2 rushes" || *l == "Ur-Ghul 2 charges")
+            .map(String::as_str)
+            .collect();
+        assert_eq!(moves, ["Ur-Ghul 2 rushes", "Ur-Ghul 2 charges"]);
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 1);
+    }
+
+    #[test]
+    fn an_engaged_ur_ghul_falls_back_up_to_6_hexes_out_of_sight() {
+        let explorer = Hex::new(6, 0);
+        let start = Hex::new(6, -1);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, explorer),
+            Unit::new(2, Kind::UR_GHUL, start),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 2, vec![d20(4)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 4 (Engaged): Fall back"));
+        let end = game.unit(2).unwrap().pos;
+        assert!(!game.board.has_line_of_sight(explorer, end), "{end:?}");
+        let walk = game
+            .board
+            .walk_distances(&[start], u32::MAX, &Traffic::default());
+        assert!(walk[&end] <= 6, "{end:?} is past twice a move of 3");
+        assert_eq!(hp(&game, 1), EXPLORER_HP);
+    }
+
+    #[test]
+    fn an_ur_ghul_with_nowhere_to_hide_attacks_three_times_instead() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::UR_GHUL, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(1), d6(6), d6(5), d6(1)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 1 (Engaged): Fall back"));
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+    }
+
+    #[test]
+    fn onslaught_is_two_frenzied_attacks_and_a_kill_passes_the_rest_to_the_next_explorer() {
+        let units = vec![
+            Unit {
+                hp: 1,
+                ..Unit::new(1, Kind::Explorer, h(0))
+            },
+            Unit::new(2, Kind::Explorer, h(2)),
+            Unit::new(3, Kind::UR_GHUL, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        let draws = vec![d20(7), d6(6), d6(5), d6(1), d6(1), d6(1), d6(6)];
+        acts(&mut game, 3, draws);
+        assert!(logged(&game, "Ur-Ghul 3 rolls 7 (Engaged): Onslaught"));
+        assert!(logged(&game, "Ur-Ghul 3 crits Explorer 1 (rolled 6)"));
+        assert!(game.unit(1).is_none(), "explorer 1 is destroyed");
+        assert!(logged(&game, "Ur-Ghul 3 hits Explorer 2 (rolled 5)"));
+        assert!(logged(&game, "Ur-Ghul 3 crits Explorer 2 (rolled 6)"));
+        assert_eq!(hp(&game, 2), EXPLORER_HP - 3);
+    }
+
+    #[test]
+    fn frenzied_rolls_stop_when_no_explorer_is_left_in_reach() {
+        let units = vec![
+            Unit {
+                hp: 1,
+                ..Unit::new(1, Kind::Explorer, h(0))
+            },
+            Unit::new(2, Kind::Explorer, h(10)),
+            Unit::new(3, Kind::UR_GHUL, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 3, vec![d20(7), d6(6)]);
+        assert!(game.unit(1).is_none(), "explorer 1 is destroyed");
+        let strikes = game
+            .log
+            .iter()
+            .filter(|l| l.starts_with("Ur-Ghul 3 ") && l.contains(" Explorer "))
+            .count();
+        assert_eq!(strikes, 1, "no roll is made with nobody in reach");
+        assert_eq!(hp(&game, 2), EXPLORER_HP);
+    }
+
+    #[test]
+    fn pounce_next_to_an_explorer_is_an_onslaught_that_re_rolls_each_miss() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::UR_GHUL, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        let rolls_and_re_rolls = [(1, 5), (2, 3), (4, 1), (1, 6), (1, 1), (1, 1)];
+        let re_rolled = rolls_and_re_rolls
+            .into_iter()
+            .flat_map(|(a, b)| [d6(a), d6(b)]);
+        let draws = [d20(20)].into_iter().chain(re_rolled).collect();
+        acts(&mut game, 2, draws);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 20 (Engaged): Pounce"));
+        assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (re-rolled 5)"));
+        assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (re-rolled 6)"));
+        assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 0);
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+    }
+
+    #[test]
+    fn pounce_out_of_reach_charges_and_re_rolls_each_miss() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::UR_GHUL, h(3)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(5), d6(5), d6(5)]);
+        assert!(logged(&game, "Ur-Ghul 2 rolls 20 (Close): Pounce"));
+        assert!(logged(&game, "Ur-Ghul 2 charges"));
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (re-rolled 5)"));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
     }
 }

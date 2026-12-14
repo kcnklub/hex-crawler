@@ -1,5 +1,5 @@
-//! The Negavolt Cultist card: its d20 behaviour table, its Electro-Goad and its wound
-//! save, the Voltagheist Field.
+//! The Negavolt Cultist card: its d20 behaviour table, its Recharge and Fury actions, its
+//! Electro-Goad and its wound save, the Voltagheist Field.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
 use crate::enemy::{Card, Column::*, Weapon, WoundSave};
@@ -75,6 +75,8 @@ mod tests {
     use crate::drone::Threat;
     use crate::enemy::Column;
     use crate::enemy_turn::Action;
+    use crate::enemy_turn::testing::*;
+    use crate::game::{Kind, Unit};
 
     #[test]
     fn the_table_matches_the_card() {
@@ -134,5 +136,63 @@ mod tests {
             CARD.rules_line(Threat::default()),
             "Negavolt Cultists: move 3, 1 attack of d8 at 1 hex"
         );
+    }
+
+    #[test]
+    fn recharge_heals_a_wounded_negavolt_cultist_by_1() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            wounded(2, Kind::NEGAVOLT, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(2)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 2 (Engaged): Recharge"
+        ));
+        assert!(logged(&game, "Negavolt Cultist 2 recharges"));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, 2));
+    }
+
+    #[test]
+    fn recharge_at_full_hp_advances_and_attacks() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::NEGAVOLT, h(3)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(1), d6(5)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 1 (Other): Recharge"
+        ));
+        assert!(!logged(&game, "Negavolt Cultist 2 recharges"));
+        assert!(logged(&game, "Negavolt Cultist 2 advances"));
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 hits Explorer 1 (rolled 5)"
+        ));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP - 1, 2));
+    }
+
+    #[test]
+    fn fury_is_an_onslaught_that_re_rolls_each_miss() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::NEGAVOLT, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(5), d6(4), d6(7)]);
+        assert!(logged(&game, "Negavolt Cultist 2 rolls 20 (Engaged): Fury"));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 hits Explorer 1 (re-rolled 5)"
+        ));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 crits Explorer 1 (re-rolled 7)"
+        ));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
     }
 }

@@ -1,6 +1,6 @@
 //! One enemy's turn: it rolls the d20, reads the column of its card for where it stands, and
-//! does the action it rolled. Actions are named lists of steps. The rulebook actions any card
-//! may use live here; an action only one card uses lives in that card's file.
+//! does the action it rolled. Actions are named lists of steps. Actions more than one card uses
+//! live here; an action only one card uses lives in that card's file.
 
 use std::cmp::Reverse;
 
@@ -314,4 +314,255 @@ fn roll_at(
     let label = game.unit(id).unwrap().label();
     game.strike(&label, victim, weapon, dice, reroll_misses, rng);
     true
+}
+
+/// What card tests share: boards, scripted dice, and one enemy turn.
+#[cfg(test)]
+pub(crate) mod testing {
+    use crate::board::{Board, Cell, Terrain};
+    use crate::game::{Game, Kind, Unit, UnitId};
+    use crate::hex::Hex;
+    use crate::rng::doubles::Script;
+
+    pub const EXPLORER_HP: i32 = 4;
+
+    /// A straight corridor of open hexes from q = 0.
+    pub fn line_board(len: i32) -> Board {
+        Board::new(
+            (0..len).map(|q| {
+                (
+                    h(q),
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            }),
+            [],
+        )
+    }
+
+    pub fn h(q: i32) -> Hex {
+        Hex::new(q, 0)
+    }
+
+    /// Two corridors joined at q = 6. The void between them blocks sight.
+    pub fn hook_board() -> Board {
+        let hook = (0..7)
+            .flat_map(|q| [Hex::new(q, 0), Hex::new(q, -2)])
+            .chain([Hex::new(6, -1)]);
+        Board::new(
+            hook.map(|h| {
+                (
+                    h,
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            }),
+            [],
+        )
+    }
+
+    /// The scripted draw that rolls `face` on the d20.
+    pub fn d20(face: u32) -> u32 {
+        face - 1
+    }
+
+    /// The scripted draw that rolls `face` on an attack die of any size.
+    pub fn d6(face: u32) -> u32 {
+        face - 1
+    }
+
+    pub fn table(board: Board, units: Vec<Unit>) -> Game {
+        Game::with_units(board, units, &mut Script(vec![]))
+    }
+
+    /// The enemy `id` takes its turn on exactly these draws.
+    pub fn acts(game: &mut Game, id: UnitId, draws: Vec<u32>) {
+        let mut rng = Script(draws);
+        super::act(game, id, &mut rng);
+        assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
+    }
+
+    pub fn wounded(id: UnitId, kind: Kind, pos: Hex) -> Unit {
+        Unit {
+            hp: 1,
+            ..Unit::new(id, kind, pos)
+        }
+    }
+
+    pub fn hp(game: &Game, id: UnitId) -> i32 {
+        game.unit(id).unwrap().hp
+    }
+
+    pub fn logged(game: &Game, line: &str) -> bool {
+        game.log.iter().any(|l| l == line)
+    }
+
+    pub fn count_logged(game: &Game, line: &str) -> usize {
+        game.log.iter().filter(|l| *l == line).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use crate::board::{Board, Traffic};
+    use crate::drone;
+    use crate::game::{Kind, Unit};
+    use crate::hex::{Edge, Hex};
+
+    #[test]
+    fn advance_steps_toward_the_nearest_explorer_and_shoots_it() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Explorer, h(11)),
+            Unit::new(3, Kind::DRONE, h(6)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 3, vec![d20(16), d6(5)]);
+        assert_eq!(game.unit(3).unwrap().pos, h(8));
+        assert!(logged(&game, "Spindle Drone 3 rolls 16 (Other): Advance"));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, EXPLORER_HP - 1));
+    }
+
+    #[test]
+    fn advance_walks_around_to_an_explorer_it_can_reach() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
+            Unit::new(2, Kind::Explorer, Hex::new(1, 0)),
+            Unit::new(3, Kind::DRONE, Hex::new(0, -2)),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 3, vec![d20(13)]);
+        assert!(logged(&game, "Spindle Drone 3 rolls 13 (Hidden): Advance"));
+        assert_eq!(game.unit(3).unwrap().pos, Hex::new(2, -2));
+    }
+
+    #[test]
+    fn a_hidden_drone_holds_on_a_low_roll() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
+            Unit::new(2, Kind::DRONE, Hex::new(0, -2)),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 2, vec![d20(3)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 3 (Hidden): Hold"));
+        assert_eq!(game.unit(2).unwrap().pos, Hex::new(0, -2));
+    }
+
+    #[test]
+    fn a_sneaking_drone_gets_closer_without_being_seen() {
+        let explorer = Hex::new(6, 0);
+        let start = Hex::new(4, -2);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, explorer),
+            Unit::new(2, Kind::DRONE, start),
+        ];
+        let mut game = table(hook_board(), units);
+        let open_step = game.board.step_toward(
+            start,
+            &[explorer],
+            drone::CARD.max_move_distance,
+            &Traffic::default(),
+        );
+        assert!(
+            game.board.has_line_of_sight(explorer, open_step),
+            "the test needs the open path to end in sight"
+        );
+        acts(&mut game, 2, vec![d20(4)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 4 (Hidden): Sneak"));
+        let end = game.unit(2).unwrap().pos;
+        let walk = game
+            .board
+            .walk_distances(&[explorer], u32::MAX, &Traffic::default());
+        assert!(walk[&end] < walk[&start], "{end:?} is no closer");
+        assert!(
+            !game.board.has_line_of_sight(explorer, end),
+            "{end:?} is seen"
+        );
+    }
+
+    #[test]
+    fn an_engaged_drone_falls_back_out_of_sight_when_it_can() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::new(6, 0)),
+            Unit::new(2, Kind::DRONE, Hex::new(6, -1)),
+        ];
+        let mut game = table(hook_board(), units);
+        acts(&mut game, 2, vec![d20(6)]);
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 rolls 6 (Engaged): Fall back"
+        ));
+        let end = game.unit(2).unwrap().pos;
+        assert!(
+            !game.board.has_line_of_sight(Hex::new(6, 0), end),
+            "{end:?}"
+        );
+        assert!(Hex::new(6, -1).distance(end) <= 2 * drone::CARD.max_move_distance);
+        assert_eq!(hp(&game, 1), EXPLORER_HP);
+    }
+
+    #[test]
+    fn an_engaged_drone_with_nowhere_to_hide_shoots_instead() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(1), d6(6)]);
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 rolls 1 (Engaged): Fall back"
+        ));
+        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 6)"));
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+    }
+
+    #[test]
+    fn a_drone_behind_cover_from_every_explorer_reads_the_in_cover_column() {
+        let board = Board::new(line_board(12).cells(), [Edge::between(h(5), h(4))]);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(5)),
+        ];
+        let mut game = table(board, units);
+        acts(&mut game, 2, vec![d20(1), d6(1)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 1 (In cover): Aim"));
+    }
+
+    #[test]
+    fn onslaught_shoots_the_closest_explorer_twice_without_moving() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Explorer, h(3)),
+            Unit::new(3, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 3, vec![d20(10), d6(5), d6(6)]);
+        assert!(logged(
+            &game,
+            "Spindle Drone 3 rolls 10 (Engaged): Onslaught"
+        ));
+        assert_eq!(game.unit(3).unwrap().pos, h(1));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP - 3, EXPLORER_HP));
+    }
+
+    #[test]
+    fn advancing_drone_joins_a_friend_on_its_way_and_shoots() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(2)),
+            Unit::new(3, Kind::DRONE, h(4)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 3, vec![d20(16), d6(6)]);
+        assert_eq!(game.unit(3).unwrap().pos, h(2));
+        assert_eq!(game.stacks()[&h(2)].len(), 2);
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+    }
 }

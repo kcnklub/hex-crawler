@@ -1,4 +1,5 @@
-//! The Spindle Drone card: its d20 behaviour table, its threat level and its weapon.
+//! The Spindle Drone card: its d20 behaviour table, its Aim and Alert actions, the threat level
+//! and its weapon.
 
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +146,8 @@ impl From<Threat> for u8 {
 mod tests {
     use super::*;
     use crate::enemy_turn::Action;
+    use crate::enemy_turn::testing::*;
+    use crate::game::{Kind, Unit};
 
     #[test]
     fn the_table_matches_the_card() {
@@ -203,5 +206,76 @@ mod tests {
     fn a_threat_above_3_does_not_read_back() {
         assert_eq!(serde_json::to_string(&Threat(2)).unwrap(), "2");
         assert!(serde_json::from_str::<Threat>("4").is_err());
+    }
+
+    #[test]
+    fn a_close_drone_aims_at_the_furthest_explorer_it_sees() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Explorer, h(8)),
+            Unit::new(3, Kind::DRONE, h(3)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 3, vec![d20(4), d6(5)]);
+        assert!(logged(&game, "Spindle Drone 3 rolls 4 (Close): Aim"));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, EXPLORER_HP - 1));
+    }
+
+    #[test]
+    fn alert_raises_the_threat_then_shoots_twice_with_the_bigger_die() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(7)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 20 (Engaged): Alert"));
+        assert!(logged(&game, "Threat level rises to 1"));
+        assert_eq!(game.threat.level(), 1);
+        assert!(
+            logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"),
+            "a d8 crits on 7"
+        );
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+    }
+
+    #[test]
+    fn alert_at_threat_3_re_rolls_each_miss_and_raises_nothing() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        game.threat = Threat::try_from(3).unwrap();
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(9), d6(5)]);
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 misses Explorer 1 (rolled 1)"
+        ));
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 crits Explorer 1 (re-rolled 9)"
+        ));
+        assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(game.threat.level(), 3);
+        assert!(!game.log.iter().any(|l| l.starts_with("Threat level")));
+    }
+
+    #[test]
+    fn at_threat_1_the_pulse_rolls_a_d8_and_a_7_crits_for_2() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        game.threat = Threat::try_from(1).unwrap();
+        acts(&mut game, 2, vec![d20(10), d6(7), d6(4)]);
+        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"));
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 misses Explorer 1 (rolled 4)"
+        ));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
     }
 }
