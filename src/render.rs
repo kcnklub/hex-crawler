@@ -708,25 +708,80 @@ pub fn draw_cursor_label(label: &str, cursor: Vec2, hud: &HudLayout) {
     draw_text(label, x + pad, y + pad + dims.offset_y, size as f32, WHITE);
 }
 
-/// The slot of a die the explorer did not roll: crossed out in grey for a wound, in red for a
-/// grievous wound, and left empty for a wound healed this activation.
+/// The slot of a die the explorer did not roll. A wound shows the board game's wound tile: a
+/// white square with a skull in a dark upside-down triangle. A grievous wound shows the same
+/// tile on red. A wound healed this activation leaves the slot empty.
 fn draw_lost_die(rect: Rect, pip: Pip, s: f32) {
-    let (fill, mark) = match pip {
-        Pip::Wound => (Color::new(0.22, 0.22, 0.22, 1.0), Some(GRAY)),
-        Pip::GrievousWound => (Color::new(0.3, 0.05, 0.05, 1.0), Some(pip_color(pip, 1.0))),
-        Pip::Full | Pip::EnemyWound => (Color::new(0.15, 0.15, 0.15, 1.0), None),
+    let tile = match pip {
+        Pip::Wound => Color::new(0.9, 0.88, 0.84, 1.0),
+        Pip::GrievousWound => Color::new(0.62, 0.1, 0.1, 1.0),
+        Pip::Full | Pip::EnemyWound => {
+            draw_rectangle(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                Color::new(0.15, 0.15, 0.15, 1.0),
+            );
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, DARKGRAY);
+            return;
+        }
     };
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
-    let Some(mark) = mark else {
-        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, DARKGRAY);
-        return;
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, tile);
+    draw_rectangle_lines(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        2.0 * s,
+        Color::new(0.1, 0.1, 0.1, 1.0),
+    );
+    draw_wound_triangle(rect);
+    draw_skull(rect.center() - vec2(0.0, rect.h * 0.1), rect.w * 0.13);
+}
+
+/// The dark upside-down triangle on a wound tile, edged in red.
+fn draw_wound_triangle(rect: Rect) {
+    let corners = |inset: f32| {
+        let top = rect.y + rect.h * 0.14 + inset * 0.5;
+        let half = rect.w * 0.4 - inset * 0.87;
+        let c = rect.center().x;
+        (
+            vec2(c - half, top),
+            vec2(c + half, top),
+            vec2(c, rect.y + rect.h * 0.9 - inset),
+        )
     };
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 3.0 * s, mark);
-    let inset = rect.w * 0.22;
-    let (l, r) = (rect.x + inset, rect.right() - inset);
-    let (t, b) = (rect.y + inset, rect.bottom() - inset);
-    draw_line(l, t, r, b, 6.0 * s, mark);
-    draw_line(l, b, r, t, 6.0 * s, mark);
+    let (a, b, c) = corners(0.0);
+    draw_triangle(a, b, c, Color::new(0.7, 0.08, 0.08, 1.0));
+    let (a, b, c) = corners(rect.w * 0.05);
+    draw_triangle(a, b, c, Color::new(0.08, 0.07, 0.07, 1.0));
+}
+
+/// A small white skull: a round head, a jaw, two dark eyes and a nose.
+fn draw_skull(center: Vec2, r: f32) {
+    let bone = Color::new(0.93, 0.92, 0.88, 1.0);
+    let hole = Color::new(0.08, 0.07, 0.07, 1.0);
+    draw_circle(center.x, center.y, r, bone);
+    draw_rectangle(
+        center.x - r * 0.6,
+        center.y + r * 0.5,
+        r * 1.2,
+        r * 0.8,
+        bone,
+    );
+    draw_circle(center.x - r * 0.42, center.y + r * 0.05, r * 0.3, hole);
+    draw_circle(center.x + r * 0.42, center.y + r * 0.05, r * 0.3, hole);
+    draw_triangle(
+        vec2(center.x, center.y + r * 0.4),
+        vec2(center.x - r * 0.13, center.y + r * 0.65),
+        vec2(center.x + r * 0.13, center.y + r * 0.65),
+        hole,
+    );
+    for dx in [-0.25, 0.25] {
+        let x = center.x + r * dx;
+        draw_line(x, center.y + r * 0.95, x, center.y + r * 1.3, r * 0.1, hole);
+    }
 }
 
 fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {
