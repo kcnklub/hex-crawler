@@ -11,7 +11,7 @@ use macroquad::prelude::*;
 use crate::ability::{Effect, HealReach, Target};
 use crate::assets::{ENEMIES, EXPLORERS};
 use crate::floor::{FLOOR_TOP, FloorModels};
-use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
+use crate::game::{AbilityUse, Game, Kind, Phase, Pip, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::lighting::Lighting;
 use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
@@ -385,7 +385,8 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
         };
         let size = (18.0 * s).round() as u16;
         let dims = measure_text(&label, None, size, 1.0);
-        let max = stats(u.kind).max_hp;
+        let pips = u.pips();
+        let max = pips.len();
         let pip_w = 7.0 * s;
         let w = dims.width.max(max as f32 * pip_w) + 8.0 * s;
         let h = dims.height + 5.0 * s + 8.0 * s;
@@ -400,12 +401,8 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
             WHITE,
         );
         let start = top.x - max as f32 * pip_w / 2.0;
-        for i in 0..max {
-            let color = if i < u.hp {
-                GREEN
-            } else {
-                Color::new(0.3, 0.1, 0.1, 1.0)
-            };
+        for (i, &pip) in pips.iter().enumerate() {
+            let color = pip_color(pip, 1.0);
             draw_rectangle(
                 start + i as f32 * pip_w,
                 y + h - 7.0 * s,
@@ -415,6 +412,18 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
             );
         }
     }
+}
+
+/// Green for a full pip, grey for a normal wound, bright red for a grievous wound, and dark
+/// red for an enemy's lost hp.
+fn pip_color(pip: Pip, alpha: f32) -> Color {
+    let (r, g, b) = match pip {
+        Pip::Full => (0.2, 0.85, 0.3),
+        Pip::Wound => (0.45, 0.45, 0.45),
+        Pip::GrievousWound => (0.95, 0.1, 0.1),
+        Pip::Lost => (0.3, 0.1, 0.1),
+    };
+    Color::new(r, g, b, alpha)
 }
 
 fn short_label(kind: Kind, id: UnitId) -> String {
@@ -476,14 +485,9 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
             Turn::Unit(id) => {
                 let label = short_label(first.kind, id);
                 draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
-                let max = stats(first.kind).max_hp.max(1);
-                for (k, pip) in (0..max).zip(initiative_card_pips(rect, max as usize, s)) {
-                    let c = if k < first.hp {
-                        Color::new(0.2, 0.85, 0.3, fade)
-                    } else {
-                        Color::new(0.3, 0.1, 0.1, fade)
-                    };
-                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
+                let pips = first.pips();
+                for (&pip, r) in pips.iter().zip(initiative_card_pips(rect, pips.len(), s)) {
+                    draw_rectangle(r.x, r.y, r.w, r.h, pip_color(pip, fade));
                 }
             }
             Turn::Group(_) => {

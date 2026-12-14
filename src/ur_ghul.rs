@@ -161,7 +161,7 @@ mod tests {
         assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Hidden): Charge"));
         assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 2);
         assert_eq!(game.unit(2).unwrap().pos, Hex::new(6, -2), "two moves of 3");
-        assert_eq!(hp(&game, 1), EXPLORER_HP);
+        assert_eq!(wounds(&game, 1), (0, 0));
     }
 
     #[test]
@@ -178,7 +178,7 @@ mod tests {
         assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (rolled 5)"));
         assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (rolled 6)"));
         assert!(logged(&game, "Ur-Ghul 2 misses Explorer 1 (rolled 1)"));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(wounds(&game, 1), (1, 1));
     }
 
     #[test]
@@ -198,7 +198,7 @@ mod tests {
             .collect();
         assert_eq!(moves, ["Ur-Ghul 2 rushes", "Ur-Ghul 2 charges"]);
         assert_eq!(game.unit(2).unwrap().pos, h(1));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 1);
+        assert_eq!(wounds(&game, 1), (1, 0));
     }
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
             .board
             .walk_distances(&[start], u32::MAX, &Traffic::default());
         assert!(walk[&end] <= 6, "{end:?} is past twice a move of 3");
-        assert_eq!(hp(&game, 1), EXPLORER_HP);
+        assert_eq!(wounds(&game, 1), (0, 0));
     }
 
     #[test]
@@ -231,16 +231,13 @@ mod tests {
         acts(&mut game, 2, vec![d20(1), d6(6), d6(5), d6(1)]);
         assert!(logged(&game, "Ur-Ghul 2 rolls 1 (Engaged): Fall back"));
         assert_eq!(game.unit(2).unwrap().pos, h(1));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(wounds(&game, 1), (1, 1));
     }
 
     #[test]
     fn onslaught_is_two_frenzied_attacks_and_a_kill_passes_the_rest_to_the_next_explorer() {
         let units = vec![
-            Unit {
-                hp: 1,
-                ..Unit::new(1, Kind::Explorer, h(0))
-            },
+            out_of_wounds(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::Explorer, h(2)),
             Unit::new(3, Kind::UR_GHUL, h(1)),
         ];
@@ -249,32 +246,35 @@ mod tests {
         acts(&mut game, 3, draws);
         assert!(logged(&game, "Ur-Ghul 3 rolls 7 (Engaged): Onslaught"));
         assert!(logged(&game, "Ur-Ghul 3 crits Explorer 1 (rolled 6)"));
-        assert!(game.unit(1).is_none(), "explorer 1 is destroyed");
+        assert!(
+            game.unit(1).is_none(),
+            "explorer 1 is removed from the board"
+        );
         assert!(logged(&game, "Ur-Ghul 3 hits Explorer 2 (rolled 5)"));
         assert!(logged(&game, "Ur-Ghul 3 crits Explorer 2 (rolled 6)"));
-        assert_eq!(hp(&game, 2), EXPLORER_HP - 3);
+        assert_eq!(wounds(&game, 2), (1, 1));
     }
 
     #[test]
     fn frenzied_rolls_stop_when_no_explorer_is_left_in_reach() {
         let units = vec![
-            Unit {
-                hp: 1,
-                ..Unit::new(1, Kind::Explorer, h(0))
-            },
+            out_of_wounds(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::Explorer, h(10)),
             Unit::new(3, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
         acts(&mut game, 3, vec![d20(7), d6(6)]);
-        assert!(game.unit(1).is_none(), "explorer 1 is destroyed");
+        assert!(
+            game.unit(1).is_none(),
+            "explorer 1 is removed from the board"
+        );
         let strikes = game
             .log
             .iter()
             .filter(|l| l.starts_with("Ur-Ghul 3 ") && l.contains(" Explorer "))
             .count();
         assert_eq!(strikes, 1, "no roll is made with nobody in reach");
-        assert_eq!(hp(&game, 2), EXPLORER_HP);
+        assert_eq!(wounds(&game, 2), (0, 0));
     }
 
     #[test]
@@ -294,7 +294,7 @@ mod tests {
         assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (re-rolled 5)"));
         assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (re-rolled 6)"));
         assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 0);
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(wounds(&game, 1), (1, 1));
     }
 
     #[test]
@@ -309,6 +309,6 @@ mod tests {
         assert!(logged(&game, "Ur-Ghul 2 charges"));
         assert_eq!(game.unit(2).unwrap().pos, h(1));
         assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (re-rolled 5)"));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(wounds(&game, 1), (3, 0));
     }
 }

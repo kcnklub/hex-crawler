@@ -151,7 +151,7 @@ mod tests {
             "Negavolt Cultist 2 rolls 2 (Engaged): Recharge"
         ));
         assert!(logged(&game, "Negavolt Cultist 2 recharges"));
-        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, 2));
+        assert_eq!((wounds(&game, 1), hp(&game, 2)), ((0, 0), 2));
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
             &game,
             "Negavolt Cultist 2 hits Explorer 1 (rolled 5)"
         ));
-        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP - 1, 2));
+        assert_eq!((wounds(&game, 1), hp(&game, 2)), ((1, 0), 2));
     }
 
     #[test]
@@ -193,6 +193,10 @@ mod tests {
             &game,
             "Negavolt Cultist 2 crits Explorer 1 (re-rolled 7)"
         ));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(
+            wounds(&game, 1),
+            (1, 1),
+            "its crit for 2 is still one grievous wound"
+        );
     }
 }

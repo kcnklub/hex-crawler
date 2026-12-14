@@ -28,11 +28,11 @@ pub enum Effect {
     Move { max_distance: u32 },
     /// Roll the dice for the target's distance against an enemy in sight.
     Attack(Attack),
-    /// Restore up to `hp` to the user, or to every explorer `reach` covers.
-    Heal { hp: i32, reach: HealReach },
+    /// Remove up to `wounds` normal wounds from the user, or from every explorer `reach` covers.
+    Heal { wounds: usize, reach: HealReach },
 }
 
-/// Who a heal restores: only the user, or every explorer within `max_distance` of the user.
+/// Who a heal reaches: only the user, or every explorer within `max_distance` of the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealReach {
     SelfOnly,
@@ -74,23 +74,31 @@ impl Ability {
                 .chain(attack.rules_lines())
                 .collect(),
             Effect::Heal {
-                hp,
+                wounds,
                 reach: HealReach::SelfOnly,
             } => vec![
                 header("yourself only".into()),
-                format!("  restores {hp} hp"),
+                format!("  removes {}", count_wounds(wounds)),
             ],
             Effect::Heal {
-                hp,
+                wounds,
                 reach: HealReach::Friends { max_distance },
             } => vec![
                 header(format!(
                     "you and explorers up to {} away",
                     hexes(max_distance)
                 )),
-                format!("  restores {hp} hp to each"),
+                format!("  removes {} from each", count_wounds(wounds)),
             ],
         }
+    }
+}
+
+fn count_wounds(n: usize) -> String {
+    if n == 1 {
+        "1 wound".into()
+    } else {
+        format!("{n} wounds")
     }
 }
 
@@ -118,7 +126,9 @@ impl Loadout {
                 Effect::Move { max_distance } => {
                     assert!(max_distance >= 1, "a move must reach at least one hex")
                 }
-                Effect::Heal { hp, .. } => assert!(hp >= 1, "a heal must restore at least 1 hp"),
+                Effect::Heal { wounds, .. } => {
+                    assert!(wounds >= 1, "a heal must remove at least 1 wound")
+                }
                 Effect::Attack(attack) => {
                     let volleys = attack.volleys;
                     assert!(
@@ -242,7 +252,7 @@ pub const HEAL: Ability = Ability {
     name: "Heal",
     min_die: 1,
     effect: Effect::Heal {
-        hp: 1,
+        wounds: 1,
         reach: HealReach::SelfOnly,
     },
 };
@@ -274,7 +284,7 @@ pub const HEAL_FRIENDS: Ability = Ability {
     name: "Heal friends",
     min_die: 6,
     effect: Effect::Heal {
-        hp: 1,
+        wounds: 1,
         reach: HealReach::Friends { max_distance: 1 },
     },
 };
@@ -297,7 +307,7 @@ mod tests {
                 "  2-3 hexes: hit on 3+, crit on 6",
                 "  4-6 hexes: hit on 5+, crit on 6",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );

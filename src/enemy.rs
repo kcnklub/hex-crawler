@@ -49,7 +49,6 @@ impl Card {
     pub fn stats(&'static self) -> Stats {
         Stats {
             name: self.name,
-            max_hp: self.max_hp,
             size: self.size,
             role: Role::Enemy(self),
             color: ENEMY_COLOR,

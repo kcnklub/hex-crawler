@@ -1,6 +1,7 @@
 //! The rules and state of one game: units, rounds and turn order, explorer activations with
-//! action dice, abilities and attacks, how many units fit on a hex, victory and defeat. Also
-//! the real-time delay before each enemy acts; enemy_turn.rs decides what it does.
+//! action dice, abilities and attacks, explorer wounds and enemy hp, how many units fit on a
+//! hex, victory and defeat. Also the real-time delay before each enemy acts; enemy_turn.rs
+//! decides what it does.
 //! Pure and serialisable: the host runs it and joiners receive copies.
 
 use std::collections::BTreeMap;
@@ -127,7 +128,6 @@ pub enum Role {
 
 pub struct Stats {
     pub name: &'static str,
-    pub max_hp: i32,
     pub size: Size,
     pub role: Role,
     pub color: Rgb,
@@ -156,6 +156,23 @@ impl Stats {
             Role::Enemy(card) => Some(card),
         }
     }
+
+    /// The health a fresh unit starts with: no wounds for an explorer, full hp for an enemy.
+    fn fresh_health(&self) -> Health {
+        match self.role {
+            Role::Explorer { .. } => Health::Wounds(Wounds::default()),
+            Role::Enemy(card) => Health::Hp(card.max_hp),
+        }
+    }
+
+    /// How many pips a unit of this kind shows: its action dice for an explorer, its max hp
+    /// for an enemy.
+    pub fn max_pips(&self) -> usize {
+        match self.role {
+            Role::Explorer { action_dice, .. } => action_dice,
+            Role::Enemy(card) => card.max_hp as usize,
+        }
+    }
 }
 
 pub fn stats(kind: Kind) -> Stats {
@@ -167,7 +184,6 @@ pub fn stats(kind: Kind) -> Stats {
         #[cfg(test)]
         Kind::TestExplorer => Stats {
             name: "Test Explorer",
-            max_hp: 4,
             size: Size::Medium,
             role: Role::Explorer {
                 loadout: crate::ability::TEST_ABILITIES,
@@ -182,7 +198,6 @@ pub fn stats(kind: Kind) -> Stats {
 fn character_stats(c: &Character) -> Stats {
     Stats {
         name: c.name,
-        max_hp: c.max_hp,
         size: c.size,
         role: Role::Explorer {
             loadout: c.loadout,
@@ -237,8 +252,47 @@ pub struct Unit {
     pub id: UnitId,
     pub kind: Kind,
     pub pos: Hex,
-    pub hp: i32,
+    pub health: Health,
     pub group: Option<GroupId>,
+}
+
+/// How hurt a unit is. Explorers take wounds; enemies lose hp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Health {
+    Hp(i32),
+    Wounds(Wounds),
+}
+
+/// The wounds an explorer has taken. Each one, of either kind, costs an action die. The
+/// normal Heal removes only normal wounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wounds {
+    pub normal: usize,
+    pub grievous: usize,
+}
+
+impl Wounds {
+    pub fn taken(self) -> usize {
+        self.normal + self.grievous
+    }
+}
+
+/// What an enemy hit gives an explorer: a hit gives a wound, a crit a grievous wound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wound {
+    Normal,
+    Grievous,
+}
+
+/// One pip under a unit's label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pip {
+    /// An unwounded explorer die, or an enemy hp still left.
+    Full,
+    /// An enemy hp it has lost.
+    Lost,
+    Wound,
+    GrievousWound,
 }
 
 impl Unit {
@@ -247,9 +301,49 @@ impl Unit {
             id,
             kind,
             pos,
-            hp: stats(kind).max_hp,
+            health: stats(kind).fresh_health(),
             group: None,
         }
+    }
+
+    /// The enemy's hp, or `None` for an explorer.
+    pub fn hp(&self) -> Option<i32> {
+        match self.health {
+            Health::Hp(hp) => Some(hp),
+            Health::Wounds(_) => None,
+        }
+    }
+
+    /// The explorer's wounds, or `None` for an enemy.
+    pub fn wounds(&self) -> Option<Wounds> {
+        match self.health {
+            Health::Hp(_) => None,
+            Health::Wounds(w) => Some(w),
+        }
+    }
+
+    /// The pips under the unit's label, full ones first, then normal wounds, then grievous.
+    pub fn pips(&self) -> Vec<Pip> {
+        let max = stats(self.kind).max_pips();
+        let (full, wound, grievous, lost) = match self.health {
+            Health::Hp(hp) => (
+                hp.max(0) as usize,
+                0,
+                0,
+                max.saturating_sub(hp.max(0) as usize),
+            ),
+            Health::Wounds(w) => (max.saturating_sub(w.taken()), w.normal, w.grievous, 0),
+        };
+        [
+            (Pip::Full, full),
+            (Pip::Wound, wound),
+            (Pip::GrievousWound, grievous),
+            (Pip::Lost, lost),
+        ]
+        .into_iter()
+        .flat_map(|(pip, n)| std::iter::repeat_n(pip, n))
+        .take(max)
+        .collect()
     }
 
     pub fn in_group(self, group: GroupId) -> Unit {
@@ -495,7 +589,8 @@ impl Game {
         let kind = self.unit(id).expect("activating a living unit").kind;
         self.phase = match stats(kind).role {
             Role::Explorer { action_dice, .. } => {
-                let dice: Vec<Die> = (0..action_dice)
+                let taken = self.unit(id).unwrap().wounds().unwrap_or_default().taken();
+                let dice: Vec<Die> = (0..action_dice.saturating_sub(taken))
                     .map(|_| Die {
                         value: rng.d6(),
                         spent: false,
@@ -503,7 +598,11 @@ impl Game {
                     .collect();
                 let faces: Vec<String> = dice.iter().map(|d| d.value.to_string()).collect();
                 let label = self.unit(id).unwrap().label();
-                self.say(format!("{label} rolls {}", faces.join(" ")));
+                if faces.is_empty() {
+                    self.say(format!("{label} has no dice to roll"));
+                } else {
+                    self.say(format!("{label} rolls {}", faces.join(" ")));
+                }
                 Phase::ExplorerActivation {
                     unit: id,
                     dice,
@@ -647,7 +746,7 @@ impl Game {
         });
         std::iter::once(healer)
             .chain(friends)
-            .filter(|u| u.hp < stats(u.kind).max_hp)
+            .filter(|u| u.wounds().is_some_and(|w| w.normal > 0))
             .map(|u| u.id)
             .collect()
     }
@@ -753,13 +852,18 @@ impl Game {
                 }
                 self.outcome_reached();
             }
-            Effect::Heal { hp, reach } => {
+            Effect::Heal { wounds, reach } => {
                 let label = self.unit(user).unwrap().label();
                 for id in self.wounded_healed_by(user, reach) {
-                    let patient = self.unit(id).unwrap();
-                    let restored = hp.min(stats(patient.kind).max_hp - patient.hp);
-                    self.say(format!("{label} heals {} for {restored}", patient.label()));
-                    self.change_hp(id, hp);
+                    let patient = self.units.iter_mut().find(|u| u.id == id).unwrap();
+                    let Health::Wounds(w) = &mut patient.health else {
+                        unreachable!("only explorers are healed")
+                    };
+                    let removed = wounds.min(w.normal);
+                    w.normal -= removed;
+                    let patient = patient.label();
+                    let noun = if removed == 1 { "wound" } else { "wounds" };
+                    self.say(format!("{label} heals {removed} {noun} on {patient}"));
                 }
             }
         }
@@ -789,10 +893,43 @@ impl Game {
                 reroll.roll
             ));
         }
-        if outcome != Outcome::Miss && self.saves_the_wound(victim, rng) {
+        if outcome == Outcome::Miss || self.saves_the_wound(victim, rng) {
             return;
         }
-        self.change_hp(victim, -attack.damage(outcome));
+        match (self.unit(victim).unwrap().health, outcome) {
+            (Health::Hp(_), _) => self.change_hp(victim, -attack.damage(outcome)),
+            (Health::Wounds(_), Outcome::Crit) => self.wound(victim, Wound::Grievous),
+            (Health::Wounds(_), _) => self.wound(victim, Wound::Normal),
+        }
+    }
+
+    /// Gives an explorer one wound. An explorer who has already taken all their wounds is
+    /// removed from the board instead.
+    pub(crate) fn wound(&mut self, id: UnitId, wound: Wound) {
+        let unit = self.units.iter_mut().find(|u| u.id == id).unwrap();
+        let max = stats(unit.kind).max_pips();
+        let label = unit.label();
+        let Health::Wounds(w) = &mut unit.health else {
+            unreachable!("only explorers take wounds")
+        };
+        if w.taken() >= max {
+            self.units.retain(|u| u.id != id);
+            self.say(format!(
+                "{label} has no wounds left and is removed from the board"
+            ));
+            return;
+        }
+        let kind = match wound {
+            Wound::Normal => {
+                w.normal += 1;
+                "a wound"
+            }
+            Wound::Grievous => {
+                w.grievous += 1;
+                "a grievous wound"
+            }
+        };
+        self.say(format!("{label} takes {kind}"));
     }
 
     /// Rolls the struck unit's wound save when its card has one. True when it negates the wound.
@@ -817,13 +954,17 @@ impl Game {
         negated
     }
 
-    /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.
+    /// Changes an enemy's hp, capped at its max hp; the enemy is destroyed at 0.
     pub(crate) fn change_hp(&mut self, id: UnitId, delta: i32) {
         let Some(unit) = self.units.iter_mut().find(|u| u.id == id) else {
             return;
         };
-        unit.hp = (unit.hp + delta).min(stats(unit.kind).max_hp);
-        if unit.hp <= 0 {
+        let max = stats(unit.kind).max_pips() as i32;
+        let Health::Hp(hp) = &mut unit.health else {
+            unreachable!("explorers take wounds, not hp changes")
+        };
+        *hp = (*hp + delta).min(max);
+        if *hp <= 0 {
             let (label, kind) = (unit.label(), unit.kind);
             self.units.retain(|u| u.id != id);
             self.say(format!("{label} is destroyed"));
@@ -885,7 +1026,9 @@ mod tests {
     use crate::ability::EXPLORER_ATTACK;
     use crate::attack::Reach;
     use crate::board::{Cell, Terrain};
-    use crate::enemy_turn::testing::{EXPLORER_HP, d6, d20, h, hp, line_board, logged, wounded};
+    use crate::enemy_turn::testing::{
+        d6, d20, h, hp, hurt, line_board, logged, out_of_wounds, wounded, wounds,
+    };
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
 
@@ -1072,7 +1215,7 @@ mod tests {
             attack(&mut game, 2, &mut Script(vec![])),
             Err(ActionError::DieCannotPay)
         );
-        assert_eq!(game.unit(2).unwrap().hp, 3);
+        assert_eq!(hp(&game, 2), 3);
     }
 
     fn drone_at(q: i32) -> Game {
@@ -1120,7 +1263,7 @@ mod tests {
             attack(&mut game, 2, &mut roll(6)),
             Err(ActionError::NotATarget)
         );
-        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
+        assert_eq!((hp(&game, 2), spent_count(&game)), (3, 0));
     }
 
     #[test]
@@ -1146,7 +1289,7 @@ mod tests {
             attack(&mut game, 2, &mut attack_roll),
             Err(ActionError::NotATarget)
         );
-        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
+        assert_eq!((hp(&game, 2), spent_count(&game)), (3, 0));
         assert_eq!(attack_roll.0, [5], "no attack roll drawn");
     }
 
@@ -1161,7 +1304,7 @@ mod tests {
         );
         game.select_die(0);
         attack(&mut game, 2, &mut roll(1)).unwrap();
-        assert_eq!(game.unit(2).unwrap().hp, 2);
+        assert_eq!(hp(&game, 2), 2);
     }
 
     #[test]
@@ -1190,7 +1333,7 @@ mod tests {
         let mut game = drone_at(4);
         game.select_die(0);
         attack(&mut game, 2, &mut roll(4)).unwrap();
-        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 1));
+        assert_eq!((hp(&game, 2), spent_count(&game)), (3, 1));
         assert_eq!(
             game.log.last().unwrap(),
             "Explorer 1 misses Spindle Drone 2 (rolled 4)"
@@ -1202,7 +1345,7 @@ mod tests {
         let mut game = drone_at(3);
         game.select_die(0);
         attack(&mut game, 2, &mut roll(3)).unwrap();
-        assert_eq!(game.unit(2).unwrap().hp, 2);
+        assert_eq!(hp(&game, 2), 2);
         assert_eq!(
             game.log.last().unwrap(),
             "Explorer 1 hits Spindle Drone 2 (rolled 3)"
@@ -1243,7 +1386,7 @@ mod tests {
                 target: Target::Unit(2),
             };
             game.use_ability(chosen, &mut roll(3)).unwrap();
-            3 - game.unit(2).unwrap().hp
+            3 - hp(&game, 2)
         };
         assert_eq!(damage_dealt(ATTACK_SLOT), 1);
         assert_eq!(damage_dealt(HEAVY_ATTACK_SLOT), 2);
@@ -1270,7 +1413,7 @@ mod tests {
                 "{why}"
             );
         }
-        assert_eq!((game.unit(2).unwrap().hp, spent_count(&game)), (3, 0));
+        assert_eq!((hp(&game, 2), spent_count(&game)), (3, 0));
         assert_eq!(attack_roll.0, [5], "no attack roll drawn");
         game.end_activation(&mut Script(vec![]));
         assert_eq!(
@@ -1299,53 +1442,41 @@ mod tests {
 
     #[test]
     fn any_die_offers_a_heal_on_yourself_when_wounded() {
-        let mut game = explorer_turn(
-            vec![Unit {
-                hp: 1,
-                ..Unit::new(1, Kind::Explorer, h(0))
-            }],
-            [1, 2, 3, 6],
-        );
-        for die in 0..4 {
+        let mut game = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 2, 6, 6]);
+        for die in 0..3 {
             game.select_die(die);
             assert_eq!(targets(&game, HEAL_SLOT), [Target::Unit(1)], "die {die}");
         }
     }
 
     #[test]
-    fn healing_yourself_spends_the_selected_die_and_stops_at_max_hp() {
-        let mut game = explorer_turn(
-            vec![Unit {
-                hp: 2,
-                ..Unit::new(1, Kind::Explorer, h(0))
-            }],
-            [1, 2, 3, 4],
-        );
-        game.select_die(2);
-        heal(&mut game, 1, &mut Script(vec![])).unwrap();
-        assert_eq!(game.unit(1).unwrap().hp, 3);
-        assert_eq!(
-            game.log.last().unwrap(),
-            "Explorer 1 heals Explorer 1 for 1"
-        );
+    fn healing_yourself_spends_the_selected_die_and_removes_normal_wounds_only() {
+        let mut game = explorer_turn(vec![hurt(1, Kind::Explorer, h(0), (1, 1))], [3, 4, 6, 6]);
         let spent = |game: &Game| -> Vec<bool> {
             match &game.phase {
                 Phase::ExplorerActivation { dice, .. } => dice.iter().map(|d| d.spent).collect(),
                 _ => panic!("not an explorer activation"),
             }
         };
-        assert_eq!(spent(&game), [false, false, true, false]);
-        game.select_die(0);
-        heal(&mut game, 1, &mut Script(vec![])).unwrap();
-        assert_eq!(game.unit(1).unwrap().hp, 4);
-        assert_eq!(spent(&game), [true, false, true, false]);
+        assert_eq!(spent(&game), [false, false], "two wounds leave two dice");
         game.select_die(1);
-        assert!(targets(&game, HEAL_SLOT).is_empty(), "already at max hp");
+        heal(&mut game, 1, &mut Script(vec![])).unwrap();
+        assert_eq!(wounds(&game, 1), (0, 1));
+        assert_eq!(
+            game.log.last().unwrap(),
+            "Explorer 1 heals 1 wound on Explorer 1"
+        );
+        assert_eq!(spent(&game), [false, true]);
+        game.select_die(0);
+        assert!(
+            targets(&game, HEAL_SLOT).is_empty(),
+            "a grievous wound is never offered the normal heal"
+        );
         assert_eq!(
             heal(&mut game, 1, &mut Script(vec![])),
             Err(ActionError::NotATarget)
         );
-        assert_eq!(spent_count(&game), 2);
+        assert_eq!(spent_count(&game), 1);
     }
 
     #[test]
@@ -1353,14 +1484,8 @@ mod tests {
         let mut game = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
-                Unit {
-                    hp: 1,
-                    ..Unit::new(2, Kind::Explorer, h(0))
-                },
-                Unit {
-                    hp: 1,
-                    ..Unit::new(3, Kind::Explorer, h(1))
-                },
+                wounded(2, Kind::Explorer, h(0)),
+                wounded(3, Kind::Explorer, h(1)),
             ],
             [6, 6, 6, 6],
         );
@@ -1378,13 +1503,7 @@ mod tests {
 
     #[test]
     fn heal_rolls_nothing() {
-        let mut game = explorer_turn(
-            vec![Unit {
-                hp: 2,
-                ..Unit::new(1, Kind::Explorer, h(0))
-            }],
-            [1, 1, 1, 1],
-        );
+        let mut game = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 1, 1, 1]);
         game.select_die(0);
         let mut rng = Script(vec![5, 5]);
         heal(&mut game, 1, &mut rng).unwrap();
@@ -1406,13 +1525,16 @@ mod tests {
         );
         game.select_die(0);
         heal_with(&mut game, HEAL_FRIENDS_SLOT, 1, &mut Script(vec![])).unwrap();
-        let hp = |id| game.unit(id).unwrap().hp;
-        assert_eq!([hp(1), hp(2), hp(3), hp(4)], [2, 2, 1, 1]);
+        assert_eq!(
+            [1, 2, 3].map(|id| wounds(&game, id)),
+            [(0, 0), (0, 0), (1, 0)]
+        );
+        assert_eq!(hp(&game, 4), 1, "an enemy is never healed");
         assert_eq!(
             game.log[game.log.len() - 2..],
             [
-                "Test Explorer 1 heals Test Explorer 1 for 1",
-                "Test Explorer 1 heals Explorer 2 for 1",
+                "Test Explorer 1 heals 1 wound on Test Explorer 1",
+                "Test Explorer 1 heals 1 wound on Explorer 2",
             ]
         );
     }
@@ -1435,6 +1557,69 @@ mod tests {
             "the only wounded friend is 2 hexes away"
         );
         assert!(offered(vec![user(), Unit::new(2, Kind::Explorer, h(1))]).is_empty());
+    }
+
+    #[test]
+    fn heal_friends_is_not_offered_for_a_friend_with_only_grievous_wounds() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::TestExplorer, h(1)),
+                hurt(2, Kind::Explorer, h(0), (0, 2)),
+            ],
+            [6, 1, 1, 1],
+        );
+        game.select_die(0);
+        assert!(targets(&game, HEAL_FRIENDS_SLOT).is_empty());
+    }
+
+    #[test]
+    fn each_wound_of_either_kind_costs_a_die_at_the_next_activation() {
+        let rolled = |unit: Unit| {
+            let game = explorer_turn(vec![unit], [1, 3, 5, 6]);
+            let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+                panic!()
+            };
+            dice.iter().map(|d| d.value).collect::<Vec<_>>()
+        };
+        assert_eq!(rolled(hurt(1, Kind::Explorer, h(0), (1, 0))), [1, 3, 5]);
+        assert_eq!(rolled(hurt(1, Kind::Explorer, h(0), (0, 1))), [1, 3, 5]);
+        assert_eq!(rolled(hurt(1, Kind::Explorer, h(0), (1, 1))), [1, 3]);
+        assert_eq!(rolled(hurt(1, UR_025, h(0), (1, 0))), [1, 3]);
+    }
+
+    #[test]
+    fn an_explorer_with_every_wound_taken_activates_with_no_dice_and_ends_their_turn() {
+        let mut game = explorer_turn(
+            vec![
+                out_of_wounds(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Explorer, h(1)),
+                Unit::new(3, Kind::DRONE, h(11)),
+            ],
+            [6, 6, 6, 6],
+        );
+        assert!(matches!(
+            &game.phase,
+            Phase::ExplorerActivation { unit: 1, dice, .. } if dice.is_empty()
+        ));
+        assert!(logged(&game, "Explorer 1 has no dice to roll"));
+        assert!(game.unit(1).is_some(), "still on the board");
+        game.end_activation(&mut Script(vec![6; 4]));
+        assert_ne!(game.active_unit(), Some(1));
+    }
+
+    #[test]
+    fn pips_show_full_dice_then_wounds_then_grievous_wounds() {
+        use Pip::*;
+        assert_eq!(
+            hurt(1, Kind::Explorer, h(0), (1, 1)).pips(),
+            [Full, Full, Wound, GrievousWound]
+        );
+        assert_eq!(Unit::new(1, UR_025, h(0)).pips(), [Full; 3]);
+        assert_eq!(
+            wounded(1, Kind::DRONE, h(0)).pips(),
+            [Full, Lost, Lost],
+            "an enemy shows the hp it has lost"
+        );
     }
 
     #[test]
@@ -1535,10 +1720,7 @@ mod tests {
     #[test]
     fn defeat_mid_group_leaves_later_members_unmoved() {
         let mut game = start_game_with_group_first(vec![
-            Unit {
-                hp: 1,
-                ..Unit::new(1, Kind::Explorer, h(0))
-            },
+            out_of_wounds(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)).in_group(1),
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
@@ -1581,7 +1763,7 @@ mod tests {
             .collect();
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
         for id in 2..=6 {
-            game.change_hp(id, -stats(Kind::DRONE).max_hp);
+            game.change_hp(id, -hp(&game, id));
         }
         let rises: Vec<&str> = game
             .log
@@ -1608,7 +1790,9 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(5)),
         ];
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.change_hp(1, -EXPLORER_HP);
+        game.units[0] = out_of_wounds(1, Kind::Explorer, h(0));
+        game.wound(1, Wound::Normal);
+        assert!(game.unit(1).is_none());
         assert_eq!(game.threat.level(), 0);
     }
 
@@ -1694,7 +1878,7 @@ mod tests {
             Unit::new(3, Kind::UR_GHUL, h(6)),
         ];
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.change_hp(2, -stats(Kind::UR_GHUL).max_hp);
+        game.change_hp(2, -hp(&game, 2));
         assert!(logged(&game, "Ur-Ghul 2 is destroyed"));
         assert_eq!(game.threat.level(), 0);
         assert!(!game.log.iter().any(|l| l.starts_with("Threat level")));
@@ -1893,7 +2077,7 @@ mod tests {
                 "Janus Draik 1 crits Spindle Drone 3 (rolled 7)",
             ]
         );
-        assert_eq!(game.unit(4).unwrap().hp, 3, "a lost attack hits nobody");
+        assert_eq!(hp(&game, 4), 3, "a lost attack hits nobody");
     }
 
     const SCOPED: Kind = Kind::Character(&Character {
@@ -1952,7 +2136,7 @@ mod tests {
                 "Explorer 1 hits Spindle Drone 2 (re-rolled 4)",
             ]
         );
-        assert_eq!(game.unit(2).unwrap().hp, 2);
+        assert_eq!(hp(&game, 2), 2);
     }
 
     #[test]
@@ -1964,7 +2148,7 @@ mod tests {
             roll_lines(&game),
             ["Explorer 1 misses Spindle Drone 2 (rolled 1)"]
         );
-        assert_eq!(game.unit(2).unwrap().hp, 3);
+        assert_eq!(hp(&game, 2), 3);
         assert_eq!(rng.0, [hit], "one attack roll drawn");
     }
 
@@ -2014,11 +2198,7 @@ mod tests {
                 "Pious Vorne 1 misses Spindle Drone 4 (rolled 1)",
             ]
         );
-        assert_eq!(
-            game.unit(5).unwrap().hp,
-            3,
-            "an enemy in another hex is untouched"
-        );
+        assert_eq!(hp(&game, 5), 3, "an enemy in another hex is untouched");
     }
 
     #[test]
