@@ -14,7 +14,7 @@ pub const CARD: Card = Card {
     name: "Spindle Drone",
     plural: "Drones",
     label: "D",
-    max_hp: 3,
+    max_wounds: 3,
     size: Size::Small,
     max_move_distance: 2,
     columns: &[
@@ -218,7 +218,7 @@ mod tests {
         let mut game = table(line_board(12), units);
         acts(&mut game, 3, vec![d20(4), d6(5)]);
         assert!(logged(&game, "Spindle Drone 3 rolls 4 (Close): Aim"));
-        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, EXPLORER_HP - 1));
+        assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((0, 0), (1, 0)));
     }
 
     #[test]
@@ -236,7 +236,7 @@ mod tests {
             logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"),
             "a d8 crits on 7"
         );
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+        assert_eq!(wounds(&game, 1), (0, 1), "a crit is one grievous wound");
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
             "Spindle Drone 2 crits Explorer 1 (re-rolled 9)"
         ));
         assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+        assert_eq!(wounds(&game, 1), (1, 1));
         assert_eq!(game.threat.level(), 3);
         assert!(!game.log.iter().any(|l| l.starts_with("Threat level")));
     }
@@ -276,6 +276,27 @@ mod tests {
             &game,
             "Spindle Drone 2 misses Explorer 1 (rolled 4)"
         ));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+        assert_eq!(wounds(&game, 1), (0, 1));
+    }
+
+    #[test]
+    fn a_hit_on_an_explorer_with_every_wound_taken_removes_them_from_the_board() {
+        let units = vec![
+            hurt(1, Kind::Explorer, h(0), (2, 1)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(&mut game, 2, vec![d20(1), d6(5)]);
+        assert_eq!(
+            wounds(&game, 1),
+            (3, 1),
+            "the last wound leaves them standing"
+        );
+        acts(&mut game, 2, vec![d20(1), d6(5)]);
+        assert!(game.unit(1).is_none());
+        assert!(logged(
+            &game,
+            "Explorer 1 has no wounds left and is removed from the board"
+        ));
     }
 }

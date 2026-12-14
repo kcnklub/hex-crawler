@@ -27,3 +27,15 @@ _Avoid_: enemy activation, enemy AI
 **Threat**:
 How dangerous the enemies are right now, a level from 0 to 3 shared by the whole game. Some enemy weapons get stronger as it rises.
 _Avoid_: alert level, danger
+
+## Wounds
+
+**Wound**:
+One hurt a unit has taken. Every unit can take a set number of wounds: an explorer as many as their action dice, an enemy as many as its card's max wounds. An enemy is destroyed when it has taken them all.
+For an explorer, each wound costs one die when they next activate, and an enemy hit gives exactly one wound. An explorer who has taken every wound stays on the board with no dice; the next hit removes them. The Heal abilities remove an explorer's normal wounds.
+An explorer's attack gives an enemy as many wounds as its damage.
+_Avoid_: hp, health
+
+**Grievous wound**:
+The wound an enemy crit gives: one wound, never more. It costs a die like any wound, but the Heal abilities cannot remove it.
+_Avoid_: crit damage, critical wound

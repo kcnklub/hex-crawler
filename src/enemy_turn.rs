@@ -30,9 +30,9 @@ pub enum Step {
     FallBack,
     /// One attack of the card's weapon, at an explorer in reach and sight.
     Attack(Pick),
-    /// Heals the enemy by `hp`, logged as "<enemy> <verb>".
+    /// Removes up to `wounds` wounds from the enemy, logged as "<enemy> <verb>".
     Heal {
-        hp: i32,
+        wounds: usize,
         verb: &'static str,
     },
     RaiseThreat,
@@ -61,7 +61,7 @@ pub enum Condition {
     /// Next to an explorer it sees.
     Engaged,
     ThreatAtMax,
-    /// Below its card's max hp.
+    /// Has taken at least one wound.
     Wounded,
 }
 
@@ -139,8 +139,8 @@ fn perform(game: &mut Game, id: UnitId, steps: &[Step], reroll_misses: bool, rng
             Step::Sneak => sneak(game, id),
             Step::FallBack => fall_back(game, id, reroll_misses, rng),
             Step::Attack(pick) => attack(game, id, pick, reroll_misses, rng),
-            Step::Heal { hp, verb } => {
-                game.change_hp(id, hp);
+            Step::Heal { wounds, verb } => {
+                game.heal_enemy(id, wounds);
                 let label = game.unit(id).unwrap().label();
                 game.say(format!("{label} {verb}"));
             }
@@ -169,7 +169,7 @@ fn holds(game: &Game, id: UnitId, condition: Condition) -> bool {
     match condition {
         Condition::Engaged => in_situation(game, Column::Engaged, game.unit(id).unwrap().pos),
         Condition::ThreatAtMax => game.threat.is_max(),
-        Condition::Wounded => game.unit(id).unwrap().hp < card(game, id).max_hp,
+        Condition::Wounded => game.unit(id).unwrap().enemy_wounds() > Some(0),
     }
 }
 
@@ -320,11 +320,9 @@ fn roll_at(
 #[cfg(test)]
 pub(crate) mod testing {
     use crate::board::{Board, Cell, Terrain};
-    use crate::game::{Game, Kind, Unit, UnitId};
+    use crate::game::{Game, Health, Kind, Unit, UnitId, Wounds, stats};
     use crate::hex::Hex;
     use crate::rng::doubles::Script;
-
-    pub const EXPLORER_HP: i32 = 4;
 
     /// A straight corridor of open hexes from q = 0.
     pub fn line_board(len: i32) -> Board {
@@ -386,15 +384,40 @@ pub(crate) mod testing {
         assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
     }
 
+    /// An explorer with 1 normal wound, or an enemy one wound from destroyed.
     pub fn wounded(id: UnitId, kind: Kind, pos: Hex) -> Unit {
+        let unit = Unit::new(id, kind, pos);
+        match unit.health {
+            Health::Explorer(_) => hurt(id, kind, pos, (1, 0)),
+            Health::Enemy(_) => Unit {
+                health: Health::Enemy(stats(kind).max_wounds() - 1),
+                ..unit
+            },
+        }
+    }
+
+    /// An explorer who has taken these (normal, grievous) wounds.
+    pub fn hurt(id: UnitId, kind: Kind, pos: Hex, (normal, grievous): (usize, usize)) -> Unit {
         Unit {
-            hp: 1,
+            health: Health::Explorer(Wounds { normal, grievous }),
             ..Unit::new(id, kind, pos)
         }
     }
 
-    pub fn hp(game: &Game, id: UnitId) -> i32 {
-        game.unit(id).unwrap().hp
+    /// An explorer who has taken as many normal wounds as they have action dice.
+    pub fn out_of_wounds(id: UnitId, kind: Kind, pos: Hex) -> Unit {
+        hurt(id, kind, pos, (stats(kind).max_wounds(), 0))
+    }
+
+    /// How many wounds the enemy has taken.
+    pub fn enemy_wounds(game: &Game, id: UnitId) -> usize {
+        game.unit(id).unwrap().enemy_wounds().expect("an enemy")
+    }
+
+    /// The explorer's (normal, grievous) wounds.
+    pub fn wounds(game: &Game, id: UnitId) -> (usize, usize) {
+        let w = game.unit(id).unwrap().wounds().expect("an explorer");
+        (w.normal, w.grievous)
     }
 
     pub fn logged(game: &Game, line: &str) -> bool {
@@ -425,7 +448,7 @@ mod tests {
         acts(&mut game, 3, vec![d20(16), d6(5)]);
         assert_eq!(game.unit(3).unwrap().pos, h(8));
         assert!(logged(&game, "Spindle Drone 3 rolls 16 (Other): Advance"));
-        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, EXPLORER_HP - 1));
+        assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((0, 0), (1, 0)));
     }
 
     #[test]
@@ -503,7 +526,7 @@ mod tests {
             "{end:?}"
         );
         assert!(Hex::new(6, -1).distance(end) <= 2 * drone::CARD.max_move_distance);
-        assert_eq!(hp(&game, 1), EXPLORER_HP);
+        assert_eq!(wounds(&game, 1), (0, 0));
     }
 
     #[test]
@@ -520,7 +543,7 @@ mod tests {
         ));
         assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 6)"));
         assert_eq!(game.unit(2).unwrap().pos, h(1));
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+        assert_eq!(wounds(&game, 1), (0, 1));
     }
 
     #[test]
@@ -549,7 +572,7 @@ mod tests {
             "Spindle Drone 3 rolls 10 (Engaged): Onslaught"
         ));
         assert_eq!(game.unit(3).unwrap().pos, h(1));
-        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP - 3, EXPLORER_HP));
+        assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((1, 1), (0, 0)));
     }
 
     #[test]
@@ -563,6 +586,6 @@ mod tests {
         acts(&mut game, 3, vec![d20(16), d6(6)]);
         assert_eq!(game.unit(3).unwrap().pos, h(2));
         assert_eq!(game.stacks()[&h(2)].len(), 2);
-        assert_eq!(hp(&game, 1), EXPLORER_HP - 2);
+        assert_eq!(wounds(&game, 1), (0, 1));
     }
 }

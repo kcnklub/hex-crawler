@@ -11,7 +11,7 @@ use macroquad::prelude::*;
 use crate::ability::{Effect, HealReach, Target};
 use crate::assets::{ENEMIES, EXPLORERS};
 use crate::floor::{FLOOR_TOP, FloorModels};
-use crate::game::{AbilityUse, Game, Kind, Phase, Turn, UnitId, stats};
+use crate::game::{AbilityUse, Game, Kind, Phase, Pip, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::lighting::Lighting;
 use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
@@ -385,7 +385,8 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
         };
         let size = (18.0 * s).round() as u16;
         let dims = measure_text(&label, None, size, 1.0);
-        let max = stats(u.kind).max_hp;
+        let pips = u.pips();
+        let max = pips.len();
         let pip_w = 7.0 * s;
         let w = dims.width.max(max as f32 * pip_w) + 8.0 * s;
         let h = dims.height + 5.0 * s + 8.0 * s;
@@ -400,12 +401,8 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
             WHITE,
         );
         let start = top.x - max as f32 * pip_w / 2.0;
-        for i in 0..max {
-            let color = if i < u.hp {
-                GREEN
-            } else {
-                Color::new(0.3, 0.1, 0.1, 1.0)
-            };
+        for (i, &pip) in pips.iter().enumerate() {
+            let color = pip_color(pip, 1.0);
             draw_rectangle(
                 start + i as f32 * pip_w,
                 y + h - 7.0 * s,
@@ -415,6 +412,18 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
             );
         }
     }
+}
+
+/// Green for a wound not yet taken, grey for an explorer's normal wound, bright red for a
+/// grievous wound, and dark red for an enemy's wound.
+fn pip_color(pip: Pip, alpha: f32) -> Color {
+    let (r, g, b) = match pip {
+        Pip::Full => (0.2, 0.85, 0.3),
+        Pip::Wound => (0.45, 0.45, 0.45),
+        Pip::GrievousWound => (0.95, 0.1, 0.1),
+        Pip::EnemyWound => (0.3, 0.1, 0.1),
+    };
+    Color::new(r, g, b, alpha)
 }
 
 fn short_label(kind: Kind, id: UnitId) -> String {
@@ -476,14 +485,9 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
             Turn::Unit(id) => {
                 let label = short_label(first.kind, id);
                 draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
-                let max = stats(first.kind).max_hp.max(1);
-                for (k, pip) in (0..max).zip(initiative_card_pips(rect, max as usize, s)) {
-                    let c = if k < first.hp {
-                        Color::new(0.2, 0.85, 0.3, fade)
-                    } else {
-                        Color::new(0.3, 0.1, 0.1, fade)
-                    };
-                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
+                let pips = first.pips();
+                for (&pip, r) in pips.iter().zip(initiative_card_pips(rect, pips.len(), s)) {
+                    draw_rectangle(r.x, r.y, r.w, r.h, pip_color(pip, fade));
                 }
             }
             Turn::Group(_) => {
@@ -564,7 +568,7 @@ fn draw_initiative_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, a
     );
 }
 
-/// `n` equal slots along an initiative card's bottom edge, one per hp point or group member.
+/// `n` equal slots along an initiative card's bottom edge, one per wound or group member.
 fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
     let b = INITIATIVE_CARD_BORDER * s;
     let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
@@ -655,6 +659,10 @@ fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
         for (i, d) in dice.iter().enumerate() {
             draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
         }
+        let pips = game.unit(*unit).map(|u| u.pips()).unwrap_or_default();
+        for (&pip, &rect) in pips.iter().zip(&hud.dice).skip(dice.len()) {
+            draw_lost_die(rect, pip, s);
+        }
         let b = hud.end_button;
         if let Control::Waiting(player) = play.control {
             let label = game.unit(*unit).map(|u| u.label()).unwrap_or_default();
@@ -698,6 +706,27 @@ pub fn draw_cursor_label(label: &str, cursor: Vec2, hud: &HudLayout) {
     let y = cursor.y + 16.0 * s;
     draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.7));
     draw_text(label, x + pad, y + pad + dims.offset_y, size as f32, WHITE);
+}
+
+/// The slot of a die the explorer did not roll: crossed out in grey for a wound, in red for a
+/// grievous wound, and left empty for a wound healed this activation.
+fn draw_lost_die(rect: Rect, pip: Pip, s: f32) {
+    let (fill, mark) = match pip {
+        Pip::Wound => (Color::new(0.22, 0.22, 0.22, 1.0), Some(GRAY)),
+        Pip::GrievousWound => (Color::new(0.3, 0.05, 0.05, 1.0), Some(pip_color(pip, 1.0))),
+        Pip::Full | Pip::EnemyWound => (Color::new(0.15, 0.15, 0.15, 1.0), None),
+    };
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
+    let Some(mark) = mark else {
+        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, DARKGRAY);
+        return;
+    };
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 3.0 * s, mark);
+    let inset = rect.w * 0.22;
+    let (l, r) = (rect.x + inset, rect.right() - inset);
+    let (t, b) = (rect.y + inset, rect.bottom() - inset);
+    draw_line(l, t, r, b, 6.0 * s, mark);
+    draw_line(l, b, r, t, 6.0 * s, mark);
 }
 
 fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {

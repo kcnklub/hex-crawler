@@ -323,7 +323,8 @@ mod tests {
     use super::*;
     use crate::board::Board;
     use crate::drone;
-    use crate::game::{Die, Kind, Phase, Unit, UnitId, stats};
+    use crate::enemy_turn::testing::wounded;
+    use crate::game::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
     use crate::hex::Hex;
     use crate::rng::doubles::Zero;
     use crate::view::{
@@ -596,10 +597,7 @@ mod tests {
         let units = vec![
             Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, home),
-            Unit {
-                hp: 1,
-                ..Unit::new(3, Kind::Explorer, home)
-            },
+            wounded(3, Kind::Explorer, home),
         ];
         let game = explorer_2_holds(units, 6);
         let (_, view) = default_view(&game);
@@ -612,10 +610,7 @@ mod tests {
         let home = Hex::from_offset(1, 1);
         let units = vec![
             Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
-            Unit {
-                hp: 2,
-                ..Unit::new(2, Kind::Explorer, home)
-            },
+            wounded(2, Kind::Explorer, home),
         ];
         let mut game = explorer_2_holds(units, 1);
         let (_, view) = default_view(&game);
@@ -627,7 +622,7 @@ mod tests {
         let cmd = aim_at(&game, card_px(&game, &view, 2), None).click();
         assert_eq!(cmd, heal_self);
         cmd.unwrap().apply(&mut game, &mut Zero);
-        assert_eq!(game.unit(2).unwrap().hp, 3);
+        assert_eq!(game.unit(2).unwrap().wounds(), Some(Wounds::default()));
         assert!(matches!(
             &game.phase,
             Phase::ExplorerActivation { dice, .. } if dice[0].spent
@@ -640,10 +635,7 @@ mod tests {
         let units = vec![
             Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
-            Unit {
-                hp: 1,
-                ..Unit::new(3, Kind::Explorer, friend_hex)
-            },
+            wounded(3, Kind::Explorer, friend_hex),
         ];
         let game = explorer_2_holds(units, 6);
         let (_, view) = default_view(&game);
@@ -830,7 +822,7 @@ mod tests {
         }
         assert!(
             game.unit(1)
-                .is_none_or(|u| u.hp < stats(Kind::DRONE).max_hp),
+                .is_none_or(|u| u.pips().contains(&Pip::EnemyWound)),
             "drone took the hit"
         );
     }

@@ -1,4 +1,4 @@
-//! The playable explorers: name, hp, size, colour, label, action dice and abilities, with each
+//! The playable explorers: name, size, colour, label, action dice and abilities, with each
 //! one's attacks written out in full, and how the party is dealt. Enemies are not here; each
 //! one's stats are on its card (enemy.rs).
 
@@ -16,7 +16,6 @@ pub const MAX_ACTION_DICE: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Character {
     pub name: &'static str,
-    pub max_hp: i32,
     pub size: Size,
     pub loadout: Loadout,
     pub action_dice: usize,
@@ -58,7 +57,6 @@ impl Roster {
         let mut i = 0;
         while i < characters.len() {
             let c = characters[i];
-            assert!(c.max_hp >= 1, "a character has at least 1 max hp");
             assert!(
                 c.action_dice >= 1 && c.action_dice <= MAX_ACTION_DICE,
                 "a character rolls 1 to MAX_ACTION_DICE action dice"
@@ -107,7 +105,6 @@ pub const ROSTER: Roster = Roster::new(&[
 
 pub const JANUS_DRAIK: Character = Character {
     name: "Janus Draik",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(2),
@@ -169,7 +166,6 @@ pub const JANUS_DRAIK: Character = Character {
 
 pub const TADDEUS_THE_PURIFIER: Character = Character {
     name: "Taddeus the Purifier",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(2),
@@ -236,7 +232,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
             name: "Rallying Cry",
             min_die: 6,
             effect: Effect::Heal {
-                hp: 1,
+                wounds: 1,
                 reach: HealReach::Friends { max_distance: 1 },
             },
         },
@@ -249,7 +245,6 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
 
 pub const ESPERN_LOCARNO: Character = Character {
     name: "Espern Locarno",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(2),
@@ -300,7 +295,6 @@ pub const ESPERN_LOCARNO: Character = Character {
 
 pub const PIOUS_VORNE: Character = Character {
     name: "Pious Vorne",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(3),
@@ -371,7 +365,6 @@ pub const PIOUS_VORNE: Character = Character {
 
 pub const UR_025: Character = Character {
     name: "UR-025",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(1),
@@ -443,7 +436,6 @@ pub const UR_025: Character = Character {
 
 pub const DAHYAK_GREKH: Character = Character {
     name: "Dahyak Grekh",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(3),
@@ -494,7 +486,6 @@ pub const DAHYAK_GREKH: Character = Character {
 
 pub const AMALLYN_SHADOWGUIDE: Character = Character {
     name: "Amallyn Shadowguide",
-    max_hp: 4,
     size: Size::Medium,
     loadout: Loadout::new(&[
         ability::move_up_to(3),
@@ -557,7 +548,6 @@ pub const AMALLYN_SHADOWGUIDE: Character = Character {
 #[cfg(test)]
 pub const GENERIC: Character = Character {
     name: "Explorer",
-    max_hp: 4,
     size: Size::Medium,
     loadout: ability::EXPLORER_ABILITIES,
     action_dice: 4,
@@ -609,7 +599,7 @@ mod tests {
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -630,9 +620,9 @@ mod tests {
                 "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4+ hexes: hit on 5+, crit on 6",
                 "Rallying Cry: die 6, you and explorers up to 1 hex away",
-                "  restores 1 hp to each",
+                "  removes 1 wound from each",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -651,7 +641,7 @@ mod tests {
                 "  2-3 hexes: d12, hit on 5+, crit on 9+",
                 "  4+ hexes: d8, hit on 5+, crit on 7+",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -674,7 +664,7 @@ mod tests {
                 "  4+ hexes: hit on 5+, crit on 6",
                 "  also attacks others in the target's hex",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -694,7 +684,7 @@ mod tests {
                 "Power Claw: any die, up to 1 hex in sight",
                 "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -713,7 +703,7 @@ mod tests {
                 "  2-3 hexes: d12, hit on 5+, crit on 9+",
                 "  4+ hexes: d8, hit on 5+, crit on 7+",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -732,7 +722,7 @@ mod tests {
                 "Power Blade: any die, up to 1 hex in sight",
                 "  1 hex: best of 2 d8, hit on 5+, crit on 7+",
                 "Heal: any die, yourself only",
-                "  restores 1 hp",
+                "  removes 1 wound",
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
@@ -811,15 +801,6 @@ mod tests {
     #[should_panic(expected = "1 to MAX_LABEL_LEN")]
     fn a_roster_rejects_a_label_past_max_label_len() {
         Roster::new(Vec::leak(vec![row("A", "ABC", 1)]));
-    }
-
-    #[test]
-    #[should_panic(expected = "at least 1 max hp")]
-    fn a_roster_rejects_a_character_without_hp() {
-        Roster::new(Vec::leak(vec![Character {
-            max_hp: 0,
-            ..GENERIC
-        }]));
     }
 
     #[test]
