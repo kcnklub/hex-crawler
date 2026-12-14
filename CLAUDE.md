@@ -16,11 +16,11 @@ Create worktrees under `./.claude/worktrees/`, and remove each one once its work
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues on kcnklub/hex-crawler, using the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in Linear, in the Hex Crawler project of the DEV team, using the Linear connector. Pull requests stay on GitHub. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-The five default triage labels are used as-is (needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix). See `docs/agents/triage-labels.md`.
+The five default triage labels are used as-is, grouped under a single-select `Triage` label group in DEV. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

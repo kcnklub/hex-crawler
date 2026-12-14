@@ -12,4 +12,6 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
+In Linear these five sit in the DEV team under a single-select `Triage` label group, so an issue carries at most one: when changing it, pass the old label in `removeLabels` and the new one in `addLabels`.
+
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
