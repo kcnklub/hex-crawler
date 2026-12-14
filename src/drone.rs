@@ -38,6 +38,7 @@ pub const CARD: Card = Card {
     weapon: Weapon::ByThreat(&PULSE),
     rolls_per_attack: 1,
     raises_threat_when_destroyed: true,
+    wound_save: None,
 };
 
 /// The drone pulse reaches as far at threat 3 as at threat 0, only its die grows. No source we

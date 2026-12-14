@@ -52,7 +52,11 @@ pub const EXPLORERS: [UnitArt; 7] = [
     unit_art!("explorers", "AS"),
 ];
 
-pub const ENEMIES: [UnitArt; 2] = [unit_art!("enemies", "D"), unit_art!("enemies", "UG")];
+pub const ENEMIES: [UnitArt; 3] = [
+    unit_art!("enemies", "D"),
+    unit_art!("enemies", "UG"),
+    unit_art!("enemies", "NC"),
+];
 
 #[cfg(test)]
 mod tests {

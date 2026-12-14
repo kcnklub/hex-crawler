@@ -39,9 +39,9 @@ one:
 
 ## How enemies act
 
-Each enemy group is all Spindle Drones or all Ur-Ghuls. Each time an enemy acts it rolls a d20
-and looks up its situation on its card, checked in this order. The first that fits picks the
-column.
+Each enemy group is all Spindle Drones, all Ur-Ghuls or all Negavolt Cultists. Each time an
+enemy acts it rolls a d20 and looks up its situation on its card, checked in this order. The
+first that fits picks the column.
 
 - **Hidden**: no explorer is in its line of sight.
 - **Engaged**: it is next to an explorer.
@@ -50,7 +50,7 @@ column.
 - **Other**: anything else.
 
 These actions work the same for every enemy. Its move is 2 hexes for a drone and 3 for an
-Ur-Ghul.
+Ur-Ghul or a Negavolt Cultist.
 
 - **Hold**: does nothing.
 - **Sneak**: moves up to its move closer to an explorer, only through hexes no explorer can see.
@@ -106,6 +106,30 @@ and 3. The side panel shows the current threat level and die.
 An Ur-Ghul claws an explorer it can see next to it, one d6 per roll. A hit deals 1 damage and a
 crit 2. No source gives the card's weapon, so the claws are a house rule. Destroying an Ur-Ghul
 does not raise the threat level.
+
+## How Negavolt Cultists fight
+
+| Roll | Hidden | Engaged | Other |
+|---|---|---|---|
+| 1-3 | Recharge | Recharge | Recharge |
+| 4-6 | Hold | Onslaught | Charge |
+| 7-9 | Charge | Onslaught | Charge |
+| 10-12 | Charge | Onslaught | Charge |
+| 13-15 | Charge | Onslaught | Charge |
+| 16-19 | Charge | Onslaught | Charge |
+| 20 | Rush | Fury | Rush |
+
+- **Recharge**: if it is wounded, it heals 1 hp. If not, it moves up to 3 hexes toward the
+  closest explorer, then attacks the closest one.
+- **Rush**: moves up to 3 hexes toward the closest explorer, then makes a Charge.
+- **Fury**: makes an Onslaught that re-rolls each attack roll that misses.
+- **Voltagheist Field**: each time a hit or crit would damage a Negavolt Cultist, it rolls a
+  d20 and adds 2 for each other Negavolt Cultist next to it. On 20 or more, the hit or crit
+  deals no damage. A miss needs no roll.
+
+A Negavolt Cultist jabs an explorer it can see next to it with its Electro-Goad, one d8 per
+attack. A hit deals 1 damage and a crit 2. It is large, so a hex holds only one. Destroying a
+Negavolt Cultist does not raise the threat level.
 
 ## If the game closes by itself
 

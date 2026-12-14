@@ -46,6 +46,7 @@ pub enum Kind {
 impl Kind {
     pub const DRONE: Kind = Kind::Enemy(&crate::drone::CARD);
     pub const UR_GHUL: Kind = Kind::Enemy(&crate::ur_ghul::CARD);
+    pub const NEGAVOLT: Kind = Kind::Enemy(&crate::negavolt::CARD);
 }
 
 mod character_label {
@@ -86,10 +87,6 @@ mod enemy_label {
 pub enum Size {
     Small,
     Medium,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no Large kind yet; tests cover it")
-    )]
     Large,
 }
 
@@ -799,7 +796,32 @@ impl Game {
                 reroll.roll
             ));
         }
+        if outcome != Outcome::Miss && self.saves_the_wound(victim, rng) {
+            return;
+        }
         self.change_hp(victim, -attack.damage(outcome));
+    }
+
+    /// Rolls the struck unit's wound save when its card has one. True when it negates the wound.
+    fn saves_the_wound(&mut self, victim: UnitId, rng: &mut impl Rng) -> bool {
+        let unit = self.unit(victim).unwrap();
+        let Some(save) = stats(unit.kind).card().and_then(|c| c.wound_save) else {
+            return false;
+        };
+        let (kind, pos, label) = (unit.kind, unit.pos, unit.label());
+        let nearby = self
+            .units
+            .iter()
+            .filter(|u| u.id != victim && u.kind == kind && u.pos.distance(pos) <= 1)
+            .count() as u8;
+        let roll = rng.d20();
+        let bonus = nearby * save.bonus_per_nearby_same_kind;
+        let negated = roll + bonus >= save.min_total;
+        let result = if negated { "negated" } else { "suffers it" };
+        self.say(format!(
+            "{label} rolls {roll} + {bonus} against the wound: {result}"
+        ));
+        negated
     }
 
     /// Changes a unit's hp, capped at its max hp; the unit is destroyed at 0.
@@ -955,6 +977,13 @@ impl Game {
                 self.raise_threat();
                 self.onslaught(id, false, rng);
             }
+            Action::Recharge if self.unit(id).unwrap().hp < self.card(id).max_hp => {
+                self.change_hp(id, 1);
+                let label = self.unit(id).unwrap().label();
+                self.say(format!("{label} recharges"));
+            }
+            Action::Recharge => self.take_action(id, Action::Advance, rng),
+            Action::Fury => self.onslaught(id, true, rng),
         }
     }
 
@@ -1149,7 +1178,7 @@ mod tests {
     }
 
     #[test]
-    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_drones_or_ur_ghuls() {
+    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_of_one_enemy_kind() {
         let games = (0..50)
             .map(|s| Game::new(&mut Lcg(s)))
             .chain([Game::new(&mut Script(vec![]))]);
@@ -1192,7 +1221,10 @@ mod tests {
             seen.insert(n);
         }
         assert_eq!(seen, HashSet::from([2, 3, 4]));
-        assert_eq!(kinds, HashSet::from(["Spindle Drone", "Ur-Ghul"]));
+        assert_eq!(
+            kinds,
+            HashSet::from(["Spindle Drone", "Ur-Ghul", "Negavolt Cultist"])
+        );
     }
 
     fn activation_roll(kind: Kind) -> Vec<u8> {
@@ -2267,6 +2299,138 @@ mod tests {
             .count();
         assert_eq!(strikes, 1, "no roll is made with nobody in reach");
         assert_eq!(hp(&game, 2), EXPLORER_HP);
+    }
+
+    #[test]
+    fn recharge_heals_a_wounded_negavolt_cultist_by_1() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            wounded(2, Kind::NEGAVOLT, h(1)),
+        ];
+        let mut game = enemy_turn(line_board(12), units, 2);
+        enemy_acts(&mut game, vec![d20(2)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 2 (Engaged): Recharge"
+        ));
+        assert!(logged(&game, "Negavolt Cultist 2 recharges"));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP, 2));
+    }
+
+    #[test]
+    fn recharge_at_full_hp_advances_and_attacks() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::NEGAVOLT, h(3)),
+        ];
+        let mut game = enemy_turn(line_board(12), units, 2);
+        enemy_acts(&mut game, vec![d20(1), d6(5)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 1 (Other): Recharge"
+        ));
+        assert!(!logged(&game, "Negavolt Cultist 2 recharges"));
+        assert!(logged(&game, "Negavolt Cultist 2 advances"));
+        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 hits Explorer 1 (rolled 5)"
+        ));
+        assert_eq!((hp(&game, 1), hp(&game, 2)), (EXPLORER_HP - 1, 2));
+    }
+
+    #[test]
+    fn fury_is_an_onslaught_that_re_rolls_each_miss() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::NEGAVOLT, h(1)),
+        ];
+        let mut game = enemy_turn(line_board(12), units, 2);
+        enemy_acts(&mut game, vec![d20(20), d6(1), d6(5), d6(4), d6(7)]);
+        assert!(logged(&game, "Negavolt Cultist 2 rolls 20 (Engaged): Fury"));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 hits Explorer 1 (re-rolled 5)"
+        ));
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 crits Explorer 1 (re-rolled 7)"
+        ));
+        assert_eq!(hp(&game, 1), EXPLORER_HP - 3);
+    }
+
+    fn explorer_attacking_cultists_at(cultists: &[i32]) -> Game {
+        let units = std::iter::once(Unit::new(1, Kind::Explorer, h(0)))
+            .chain(
+                cultists
+                    .iter()
+                    .zip(2..)
+                    .map(|(&q, id)| Unit::new(id, Kind::NEGAVOLT, h(q))),
+            )
+            .collect();
+        let mut game = explorer_turn(units, [3, 3, 4, 5]);
+        game.select_die(0);
+        game
+    }
+
+    fn attack_with(game: &mut Game, target: UnitId, draws: Vec<u32>) {
+        let mut rng = Script(draws);
+        attack(game, target, &mut rng).unwrap();
+        assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
+    }
+
+    #[test]
+    fn a_lone_negavolt_cultist_negates_a_hit_on_a_save_of_20_only() {
+        let mut game = explorer_attacking_cultists_at(&[1]);
+        attack_with(&mut game, 2, vec![d6(3), d20(20)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 20 + 0 against the wound: negated"
+        ));
+        assert_eq!(hp(&game, 2), 2);
+
+        let mut game = explorer_attacking_cultists_at(&[1]);
+        attack_with(&mut game, 2, vec![d6(3), d20(19)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
+        ));
+        assert_eq!(hp(&game, 2), 1);
+    }
+
+    #[test]
+    fn each_other_negavolt_cultist_next_to_the_target_adds_2_to_its_save() {
+        let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
+        attack_with(&mut game, 2, vec![d6(4), d20(16)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 16 + 4 against the wound: negated"
+        ));
+        assert_eq!(hp(&game, 2), 2);
+    }
+
+    #[test]
+    fn a_crit_that_fails_the_save_deals_its_full_damage() {
+        let mut game = explorer_attacking_cultists_at(&[1]);
+        attack_with(&mut game, 2, vec![d6(6), d20(19)]);
+        assert!(logged(
+            &game,
+            "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
+        ));
+        assert!(
+            game.unit(2).is_none(),
+            "a crit of 3 destroys a 2 hp cultist"
+        );
+    }
+
+    #[test]
+    fn a_miss_on_a_negavolt_cultist_rolls_no_save() {
+        let mut game = explorer_attacking_cultists_at(&[2]);
+        let mut rng = Script(vec![d6(1), d20(20)]);
+        attack(&mut game, 2, &mut rng).unwrap();
+        assert_eq!(rng.0, [d20(20)], "the save die is not drawn");
+        assert!(!game.log.iter().any(|l| l.contains("against the wound")));
+        assert_eq!(hp(&game, 2), 2);
     }
 
     #[test]

@@ -3,12 +3,13 @@
 use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
 use crate::game::{Role, Size, Stats};
+use crate::negavolt;
 use crate::rng::Rng;
 use crate::roster::{MAX_LABEL_LEN, Rgb, same_str};
 use crate::ur_ghul;
 
 /// Every enemy card. Each group in a new game is all one of these.
-pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD]);
+pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD, negavolt::CARD]);
 
 const ENEMY_COLOR: Rgb = Rgb(230, 89, 77);
 
@@ -31,6 +32,16 @@ pub struct Card {
     pub weapon: Weapon,
     pub rolls_per_attack: u32,
     pub raises_threat_when_destroyed: bool,
+    pub wound_save: Option<WoundSave>,
+}
+
+/// A d20 rolled each time a hit or crit would deal damage to a unit of this card. The whole
+/// damage is negated when the roll plus its bonus reaches `min_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WoundSave {
+    pub min_total: u8,
+    /// Added for each other unit of the same card within 1 hex of the struck one.
+    pub bonus_per_nearby_same_kind: u8,
 }
 
 impl Card {
@@ -59,23 +70,21 @@ impl Card {
             .expect("the bands of every column reach 20")
     }
 
-    /// The side panel line, as in "Drones: move 2, threat 0 (d6), d20 behaviour" or
-    /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex, d20 behaviour".
+    /// The side panel line, as in "Drones: move 2, threat 0 (d6)" or
+    /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex".
     pub fn rules_line(&self, threat: Threat) -> String {
         let faces = self.weapon.faces(threat);
         let attack = match self.weapon {
             Weapon::Fixed(_) => {
                 let reach = self.weapon.max_reach();
                 let hexes = if reach == 1 { "hex" } else { "hexes" };
-                let attacks = self.rolls_per_attack;
-                format!("{attacks} attacks of d{faces} at {reach} {hexes}")
+                let rolls = self.rolls_per_attack;
+                let attacks = if rolls == 1 { "attack" } else { "attacks" };
+                format!("{rolls} {attacks} of d{faces} at {reach} {hexes}")
             }
             Weapon::ByThreat(_) => format!("threat {} (d{faces})", threat.level()),
         };
-        format!(
-            "{}: move {}, {attack}, d20 behaviour",
-            self.plural, self.max_move_distance
-        )
+        format!("{}: move {}, {attack}", self.plural, self.max_move_distance)
     }
 }
 
@@ -188,7 +197,8 @@ impl Column {
 }
 
 /// Every action on any card. Hold, Sneak, Charge, Fall back and Onslaught follow the rulebook.
-/// Advance, Aim and Alert are the drone's. Rush and Pounce are the Ur-Ghul's.
+/// Advance, Aim and Alert are the drone's. Rush and Pounce are the Ur-Ghul's. Recharge and Fury
+/// are the Negavolt Cultist's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Hold,
@@ -201,6 +211,8 @@ pub enum Action {
     Aim,
     Onslaught,
     Alert,
+    Recharge,
+    Fury,
 }
 
 impl Action {
@@ -216,6 +228,8 @@ impl Action {
             Action::Aim => "Aim",
             Action::Onslaught => "Onslaught",
             Action::Alert => "Alert",
+            Action::Recharge => "Recharge",
+            Action::Fury => "Fury",
         }
     }
 }
@@ -341,6 +355,18 @@ mod tests {
             assert!(ROSTER.by_label(card.label).is_none(), "{}", card.label);
             assert_ne!(card.label, GENERIC.label);
         }
+    }
+
+    #[test]
+    fn a_weapon_with_one_roll_reads_as_one_attack() {
+        let card = Card {
+            rolls_per_attack: 1,
+            ..ur_ghul::CARD
+        };
+        assert_eq!(
+            card.rules_line(Threat::default()),
+            "Ur-Ghuls: move 3, 1 attack of d6 at 1 hex"
+        );
     }
 
     #[test]

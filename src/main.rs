@@ -20,6 +20,7 @@ mod hud;
 mod lighting;
 mod map;
 mod menu;
+mod negavolt;
 mod net;
 mod render;
 mod rng;
