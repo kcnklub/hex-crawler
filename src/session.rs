@@ -111,7 +111,8 @@ enum ToJoiner<T> {
     Refused(String),
 }
 
-struct MacroRng;
+/// The live generator, macroquad's, seeded by `Session::local` and `Session::host`.
+pub struct MacroRng;
 
 impl Rng for MacroRng {
     fn below(&mut self, n: u32) -> u32 {

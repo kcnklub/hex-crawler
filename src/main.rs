@@ -38,15 +38,16 @@ use game::{DESTINY_DICE, DieRef, Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout, LogScroll};
 use macroquad::prelude::*;
 use menu::{
-    Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, Start, default_name, parse_args,
+    Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
+    SelectLayout, Start, default_name, parse_args,
 };
 use net::DEFAULT_PORT;
 use render::{
-    Art, SKY, Scenery, draw_connecting, draw_cursor_label, draw_hud, draw_lobby, draw_menu,
-    draw_nameplates, draw_world,
+    Art, Fonts, SKY, Scenery, draw_connecting, draw_cursor_label, draw_hud, draw_lobby, draw_menu,
+    draw_nameplates, draw_select, draw_world,
 };
-use roster::{MAX_ACTION_DICE, Party};
-use session::{Ended, Screen, Session};
+use roster::{MAX_ACTION_DICE, Party, ROSTER};
+use session::{Ended, MacroRng, Screen, Session};
 use table::Control;
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -163,6 +164,9 @@ fn main() {
 async fn play() {
     let scenery = Scenery::load();
     let art = Art::load();
+    let fonts = Fonts::load();
+    // Seeds the select screen's random fill; a table reseeds when it opens.
+    macroquad::rand::srand(clock());
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -188,22 +192,39 @@ async fn play() {
     ]
     .iter()
     .any(|key| std::env::var_os(key).is_some());
-    let mut start = match args.start {
-        Some(Start::Host) => Some(Choice::Host(me)),
-        Some(Start::Join(address)) => Some(Choice::Join(me, address)),
-        None => solo_hooks.then_some(Choice::Alone(me)),
+    let screen_hook = std::env::var("HEX_CRAWLER_SCREEN").ok();
+    let mut start = match (args.start, screen_hook.as_deref()) {
+        (Some(Start::Host), _) => Some(Choice::Host(me, Party::Random)),
+        (Some(Start::Join(address)), _) => Some(Choice::Join(me, address)),
+        (None, Some("menu")) => None,
+        (None, Some("select")) => {
+            menu.open_select(sample_pick(), PickFor::Alone);
+            None
+        }
+        (None, Some("lobby")) => Some(Choice::Host(me, Party::Random)),
+        (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|select|lobby"),
+        (None, None) => solo_hooks.then_some(Choice::Alone(me, Party::Random)),
     };
+    // The lobby shot hosts on a free port, so it never fails on a port in use.
+    let port = match screen_hook.as_deref() {
+        Some("lobby") => 0,
+        _ => DEFAULT_PORT,
+    };
+    let menu_shot = screen_hook
+        .is_some()
+        .then(|| std::env::var("HEX_CRAWLER_SHOT").ok())
+        .flatten();
     loop {
         let choice = match start.take() {
             Some(choice) => choice,
-            None => run_menu(&mut menu).await,
+            None => run_menu(&mut menu, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
-            Choice::Alone(me) => Session::local(me, Party::Random, seed()),
-            Choice::Host(me) => match Session::host(me, Party::Random, seed(), DEFAULT_PORT) {
+            Choice::Alone(me, party) => Session::local(me, party, seed()),
+            Choice::Host(me, party) => match Session::host(me, party, seed(), port) {
                 Ok(session) => session,
                 Err(error) => {
-                    menu.set_notice(format!("Could not host on port {DEFAULT_PORT}: {error}"));
+                    menu.set_notice(format!("Could not host on port {port}: {error}"));
                     continue;
                 }
             },
@@ -220,14 +241,25 @@ async fn play() {
     }
 }
 
+fn clock() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// `HEX_CRAWLER_SCREEN=select`: two explorers picked and the second shown, so the seats, the
+/// numbers and the detail all show.
+fn sample_pick() -> PartyPick {
+    let mut pick = PartyPick::default();
+    for c in &ROSTER.characters()[..2] {
+        pick.toggle(c);
+    }
+    pick
+}
+
 /// `HEX_CRAWLER_SEED`, else the clock. Only a host rolls dice, so only a host uses it.
 fn seed() -> u64 {
-    let clock = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-    };
     let seed = std::env::var("HEX_CRAWLER_SEED")
         .ok()
         .map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>"))
@@ -280,48 +312,105 @@ fn save_shot(path: &str) -> ! {
     std::process::exit(0);
 }
 
-/// The menu until the player picks Play alone, Host or Join. Device reads only; `Menu` decides.
-async fn run_menu(menu: &mut Menu) -> Choice {
+/// The menu until the player opens a table. Device reads only; `Menu` decides. `shot` saves
+/// the screen after `SHOT_FRAME` frames and quits.
+async fn run_menu(menu: &mut Menu, art: &Art, fonts: &Fonts, shot: Option<&str>) -> Choice {
+    let mut frames = 0;
     loop {
-        let layout = MenuLayout::new(vec2(screen_width(), screen_height()));
-        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-        while let Some(c) = get_char_pressed() {
-            if !ctrl {
-                menu.type_char(c);
-            }
-        }
-        if ctrl
-            && is_key_pressed(KeyCode::V)
-            && let Some(text) = macroquad::miniquad::window::clipboard_get()
-        {
-            menu.paste(&text);
-        }
-        if is_key_pressed(KeyCode::Backspace) {
-            menu.backspace();
-        }
-        if is_key_pressed(KeyCode::Tab) {
-            let other = match menu.focus() {
-                Field::Name => Field::Address,
-                Field::Address => Field::Name,
-            };
-            menu.click(MenuHit::Field(other));
-        }
+        let screen = vec2(screen_width(), screen_height());
         let cursor: Vec2 = mouse_position().into();
-        let hover = layout.hit(cursor);
-        let choice = if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-            menu.enter()
-        } else if is_mouse_button_pressed(MouseButton::Left) {
-            hover.and_then(|hit| menu.click(hit))
-        } else {
-            None
-        };
+        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        let clicked = is_mouse_button_pressed(MouseButton::Left);
         clear_background(SKY);
-        draw_menu(menu, &layout, hover);
+        let choice = match menu.screen() {
+            MenuScreen::Title => title_frame(menu, screen, cursor, enter, clicked),
+            MenuScreen::Select { .. } => {
+                select_frame(menu, screen, cursor, enter, clicked, art, fonts)
+            }
+        };
+        frames += 1;
+        if let Some(path) = shot
+            && frames == SHOT_FRAME
+        {
+            save_shot(path);
+        }
         next_frame().await;
         if let Some(choice) = choice {
             return choice;
         }
     }
+}
+
+fn title_frame(
+    menu: &mut Menu,
+    screen: Vec2,
+    cursor: Vec2,
+    enter: bool,
+    clicked: bool,
+) -> Option<Choice> {
+    let layout = MenuLayout::new(screen);
+    let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+    while let Some(c) = get_char_pressed() {
+        if !ctrl {
+            menu.type_char(c);
+        }
+    }
+    if ctrl
+        && is_key_pressed(KeyCode::V)
+        && let Some(text) = macroquad::miniquad::window::clipboard_get()
+    {
+        menu.paste(&text);
+    }
+    if is_key_pressed(KeyCode::Backspace) {
+        menu.backspace();
+    }
+    if is_key_pressed(KeyCode::Tab) {
+        let other = match menu.focus() {
+            Field::Name => Field::Address,
+            Field::Address => Field::Name,
+        };
+        menu.click(MenuHit::Field(other));
+    }
+    let hover = layout.hit(cursor);
+    let choice = if enter {
+        menu.enter()
+    } else if clicked {
+        hover.and_then(|hit| menu.click(hit))
+    } else {
+        None
+    };
+    if matches!(menu.screen(), MenuScreen::Title) {
+        draw_menu(menu, &layout, hover);
+    }
+    choice
+}
+
+fn select_frame(
+    menu: &mut Menu,
+    screen: Vec2,
+    cursor: Vec2,
+    enter: bool,
+    clicked: bool,
+    art: &Art,
+    fonts: &Fonts,
+) -> Option<Choice> {
+    let layout = SelectLayout::new(screen);
+    while get_char_pressed().is_some() {}
+    let hover = layout.hit(cursor);
+    let choice = if is_key_pressed(KeyCode::Escape) {
+        menu.back();
+        None
+    } else if enter {
+        menu.select_click(menu::SelectHit::Begin, &mut MacroRng)
+    } else if clicked {
+        hover.and_then(|hit| menu.select_click(hit, &mut MacroRng))
+    } else {
+        None
+    };
+    if let MenuScreen::Select { pick, .. } = menu.screen() {
+        draw_select(pick, menu.notice(), &layout, hover, art, fonts);
+    }
+    choice
 }
 
 /// One table, from its first frame until Esc (`None`) or the host's table ending for this
@@ -347,6 +436,7 @@ async fn run_table(
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
     let mut play_frames = 0;
+    let mut lobby_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
@@ -373,6 +463,12 @@ async fn run_table(
                 let start = start || is_key_pressed(KeyCode::Enter);
                 deal = lobby.control == Control::You && start;
                 draw_lobby(&lobby, &layout, on_start);
+                lobby_frames += 1;
+                if let Some(path) = &shot
+                    && lobby_frames == SHOT_FRAME
+                {
+                    save_shot(path);
+                }
             }
             Screen::Play(play) => {
                 let game = &play.deal.game;
