@@ -45,7 +45,7 @@ use render::{
     Art, SKY, Scenery, draw_connecting, draw_cursor_label, draw_hud, draw_lobby, draw_menu,
     draw_nameplates, draw_world,
 };
-use roster::MAX_ACTION_DICE;
+use roster::{MAX_ACTION_DICE, Party};
 use session::{Ended, Screen, Session};
 use table::Control;
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
@@ -197,8 +197,8 @@ async fn play() {
             None => run_menu(&mut menu).await,
         };
         let mut session = match choice {
-            Choice::Alone(me) => Session::local(me, seed()),
-            Choice::Host(me) => match Session::host(me, seed(), DEFAULT_PORT) {
+            Choice::Alone(me) => Session::local(me, Party::Random, seed()),
+            Choice::Host(me) => match Session::host(me, Party::Random, seed(), DEFAULT_PORT) {
                 Ok(session) => session,
                 Err(error) => {
                     menu.set_notice(format!("Could not host on port {DEFAULT_PORT}: {error}"));

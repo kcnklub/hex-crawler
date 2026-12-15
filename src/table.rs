@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::{Game, Phase, Side, UnitId, stats};
 use crate::rng::Rng;
+use crate::roster::Party;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
@@ -131,10 +132,10 @@ impl Table {
     }
 
     /// Starts a game, from the lobby or after one ends. Drops disconnected players, then deals
-    /// the explorers in id order to the players in join order, round-robin.
-    pub fn deal_new_game(&mut self, rng: &mut impl Rng) {
+    /// `party`'s explorers, in id order, to the players in join order, round-robin.
+    pub fn deal_new_game(&mut self, party: Party, rng: &mut impl Rng) {
         self.players.retain(|p| p.connected);
-        let game = Game::new(rng);
+        let game = Game::new(party, rng);
         let mut explorers: Vec<UnitId> = game
             .units
             .iter()
@@ -249,7 +250,7 @@ mod tests {
         ];
         for (names, expected) in cases {
             let mut table = table_of(names);
-            table.deal_new_game(&mut Lcg(1));
+            table.deal_new_game(Party::Random, &mut Lcg(1));
             assert_eq!(seats(&table), expected, "{} players", names.len());
             let explorer_ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
             let mut alive: Vec<UnitId> = table
@@ -271,7 +272,7 @@ mod tests {
         let mut table = table_of(&["host", "a"]);
         assert_eq!(table.controller(), Some("host"));
         assert_eq!(table.control_for("a"), Control::Waiting("host"));
-        table.deal_new_game(&mut Lcg(1));
+        table.deal_new_game(Party::Random, &mut Lcg(1));
 
         let a_explorer = *table.deal().unwrap().seats.keys().nth(1).unwrap();
         activate(&mut table, a_explorer);
@@ -297,7 +298,7 @@ mod tests {
     #[test]
     fn a_dropped_player_is_covered_by_the_host_and_rejoins_with_their_seats() {
         let mut table = table_of(&["host", "a"]);
-        table.deal_new_game(&mut Lcg(1));
+        table.deal_new_game(Party::Random, &mut Lcg(1));
         let before = seats(&table).join(",");
         let a_explorer = *table.deal().unwrap().seats.keys().nth(1).unwrap();
         activate(&mut table, a_explorer);
@@ -322,19 +323,19 @@ mod tests {
     #[test]
     fn a_latecomer_watches_until_the_next_deal() {
         let mut table = table_of(&["host"]);
-        table.deal_new_game(&mut Lcg(1));
+        table.deal_new_game(Party::Random, &mut Lcg(1));
         table.seat("late").unwrap();
         assert!(!seats(&table).contains(&"late"));
-        table.deal_new_game(&mut Lcg(2));
+        table.deal_new_game(Party::Random, &mut Lcg(2));
         assert!(seats(&table).contains(&"late"));
     }
 
     #[test]
     fn a_new_deal_drops_absent_players_and_counts_up() {
         let mut table = table_of(&["host", "a", "b"]);
-        table.deal_new_game(&mut Lcg(1));
+        table.deal_new_game(Party::Random, &mut Lcg(1));
         table.drop_player("a");
-        table.deal_new_game(&mut Lcg(2));
+        table.deal_new_game(Party::Random, &mut Lcg(2));
         let names: Vec<&str> = table.players().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["host", "b"]);
         assert_eq!(seats(&table), ["host", "b", "host", "b"]);
@@ -344,7 +345,7 @@ mod tests {
     #[test]
     fn the_host_accepts_only_the_controller_for_the_current_activation() {
         let mut table = table_of(&["host", "a"]);
-        table.deal_new_game(&mut Lcg(1));
+        table.deal_new_game(Party::Random, &mut Lcg(1));
         let ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
         activate(&mut table, ids[1]);
         let now = table.stamp().unwrap();
@@ -366,7 +367,7 @@ mod tests {
     #[test]
     fn a_table_reads_back_whole_and_refuses_one_without_a_host() {
         let mut table = table_of(&["host", "a"]);
-        table.deal_new_game(&mut Lcg(4));
+        table.deal_new_game(Party::Random, &mut Lcg(4));
         table.drop_player("a");
         let json = serde_json::to_string(&table).unwrap();
         let back: Table = serde_json::from_str(&json).unwrap();
