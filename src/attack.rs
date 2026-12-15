@@ -16,6 +16,29 @@ pub use ActionDie::{D6, D8, D12};
 
 const MIN_HIT_FACE: u8 = 5;
 
+/// An exact chance: `ways` of `out_of` equally likely rolls.
+#[derive(Clone, Copy, Debug)]
+pub struct Chance {
+    pub ways: u32,
+    pub out_of: u32,
+}
+
+impl Chance {
+    /// Rounded to the nearest whole percent.
+    pub fn percent(self) -> u32 {
+        (200 * self.ways + self.out_of) / (2 * self.out_of)
+    }
+}
+
+/// Equal when the fractions are, so 2 of 6 equals 1 of 3.
+impl PartialEq for Chance {
+    fn eq(&self, other: &Chance) -> bool {
+        self.ways * other.out_of == other.ways * self.out_of
+    }
+}
+
+impl Eq for Chance {}
+
 impl ActionDie {
     pub const fn faces(self) -> u8 {
         match self {
@@ -31,6 +54,16 @@ impl ActionDie {
             D8 => 7,
             D12 => 9,
         }
+    }
+
+    /// How many faces roll `outcome` or better.
+    fn faces_at_least(self, outcome: Outcome) -> u32 {
+        let min_face = match outcome {
+            Outcome::Miss => 1,
+            Outcome::Hit => MIN_HIT_FACE,
+            Outcome::Crit => self.min_crit_face(),
+        };
+        (self.faces() + 1 - min_face) as u32
     }
 
     pub fn outcome(self, face: u8) -> Outcome {
@@ -90,6 +123,31 @@ impl Dice {
             Dice::One(die) => format!("d{}, {}", die.faces(), die.rules()),
             Dice::BestOfTwo(die) => format!("best of 2 d{}, {}", die.faces(), die.rules()),
         }
+    }
+
+    /// The chance of `outcome` or better. Best of two misses that only when both rolls do.
+    fn chance_at_least(self, outcome: Outcome) -> Chance {
+        let die = self.die();
+        let (faces, ways) = (die.faces() as u32, die.faces_at_least(outcome));
+        match self {
+            Dice::One(_) => Chance {
+                ways,
+                out_of: faces,
+            },
+            Dice::BestOfTwo(_) => Chance {
+                ways: faces * faces - (faces - ways) * (faces - ways),
+                out_of: faces * faces,
+            },
+        }
+    }
+
+    /// The chance of a hit or a crit.
+    pub fn hit_chance(self) -> Chance {
+        self.chance_at_least(Outcome::Hit)
+    }
+
+    pub fn crit_chance(self) -> Chance {
+        self.chance_at_least(Outcome::Crit)
     }
 
     /// The dice as a table cell names them, as in "d6" or "best of 2 d8".
@@ -194,6 +252,14 @@ impl AttackTable {
         self.bands.iter().map(|band| band.max_distance)
     }
 
+    /// Each band from the first one that rolls, with its distance label such as "2-3 hexes".
+    /// A band past it with no dice still shows, as `None`.
+    pub fn labelled_bands(self) -> impl Iterator<Item = (String, Option<Dice>)> {
+        self.bands_with_min_distance()
+            .skip_while(|(_, band)| band.dice.is_none())
+            .map(|(from, band)| (distance_label(from, band.max_distance), band.dice))
+    }
+
     fn bands_with_min_distance(self) -> impl Iterator<Item = (u32, AttackBand)> {
         self.bands.iter().scan(1, |min_distance, &band| {
             let from = *min_distance;
@@ -223,11 +289,10 @@ impl AttackTable {
     }
 
     pub fn rules_lines(self) -> Vec<String> {
-        self.bands_with_min_distance()
-            .skip_while(|(_, band)| band.dice.is_none())
-            .map(|(from, band)| {
-                let rules = band.dice.map_or("no attack".to_string(), Dice::rules);
-                format!("  {}: {rules}", distance_label(from, band.max_distance))
+        self.labelled_bands()
+            .map(|(label, dice)| {
+                let rules = dice.map_or("no attack".to_string(), Dice::rules);
+                format!("  {label}: {rules}")
             })
             .collect()
     }
@@ -265,20 +330,23 @@ impl Attack {
             })
     }
 
-    fn volley_line(self) -> Option<String> {
-        if self.volleys.is_empty() {
-            return None;
-        }
+    /// Each volley with the highest die that buys it, cheapest first.
+    pub fn volley_ranges(self) -> impl Iterator<Item = (Volley, u8)> {
         let max_dies = self
             .volleys
             .iter()
             .skip(1)
             .map(|v| v.min_die - 1)
             .chain([6]);
+        self.volleys.iter().copied().zip(max_dies)
+    }
+
+    fn volley_line(self) -> Option<String> {
+        if self.volleys.is_empty() {
+            return None;
+        }
         let parts: Vec<String> = self
-            .volleys
-            .iter()
-            .zip(max_dies)
+            .volley_ranges()
             .map(|(v, max_die)| {
                 let dies = if v.min_die == max_die {
                     max_die.to_string()
@@ -364,6 +432,49 @@ mod tests {
                 .map(|f| dice.roll(&mut Script(vec![f])).outcome)
                 .collect(),
         )
+    }
+
+    /// The chance of at least `outcome`, counted over every roll `dice` can make.
+    fn counted(dice: Dice, outcome: Outcome) -> Chance {
+        let faces = dice.die().faces() as u32;
+        let rolls: Vec<Vec<u32>> = match dice {
+            Dice::One(_) => (0..faces).map(|a| vec![a]).collect(),
+            Dice::BestOfTwo(_) => (0..faces)
+                .flat_map(|a| (0..faces).map(move |b| vec![a, b]))
+                .collect(),
+        };
+        let ways = rolls
+            .iter()
+            .filter(|r| dice.roll(&mut Script(r.to_vec())).outcome >= outcome)
+            .count();
+        Chance {
+            ways: ways as u32,
+            out_of: rolls.len() as u32,
+        }
+    }
+
+    #[test]
+    fn hit_and_crit_chances_match_every_roll_the_dice_can_make() {
+        for die in [D6, D8, D12] {
+            for dice in [Dice::One(die), Dice::BestOfTwo(die)] {
+                assert_eq!(dice.hit_chance(), counted(dice, Hit), "{dice:?} hit");
+                assert_eq!(dice.crit_chance(), counted(dice, Crit), "{dice:?} crit");
+            }
+        }
+    }
+
+    #[test]
+    fn chances_read_as_the_faces_say() {
+        let pair = |c: Chance| (c.ways, c.out_of);
+        assert_eq!(pair(Dice::One(D6).hit_chance()), (2, 6));
+        assert_eq!(pair(Dice::One(D6).crit_chance()), (1, 6));
+        assert_eq!(pair(Dice::One(D12).hit_chance()), (8, 12));
+        assert_eq!(pair(Dice::BestOfTwo(D8).hit_chance()), (64 - 16, 64));
+        assert_eq!(pair(Dice::BestOfTwo(D8).crit_chance()), (64 - 36, 64));
+        assert_eq!(Dice::One(D6).hit_chance().percent(), 33);
+        assert_eq!(Dice::One(D12).crit_chance().percent(), 33);
+        assert_eq!(Dice::BestOfTwo(D8).hit_chance().percent(), 75);
+        assert_eq!(Dice::One(D8).crit_chance().percent(), 25);
     }
 
     #[test]
