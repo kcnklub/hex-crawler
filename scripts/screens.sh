@@ -77,6 +77,8 @@ if [[ -n $all_screens ]]; then
   for screen in menu select lobby; do
     shoot "screen-$screen" "$screen screen" "${common[@]}" HEX_CRAWLER_SCREEN="$screen"
   done
+  shoot screen-menu-hover "menu, Host a table hovered" "${common[@]}" \
+    HEX_CRAWLER_SCREEN=menu HEX_CRAWLER_CURSOR=256,331
   shoot screen-play-die "play, die 1 selected" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
   shoot screen-play-log "play after 2 rounds, log scrolled up 4 rows" "${common[@]}" \
