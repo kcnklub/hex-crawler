@@ -12,6 +12,8 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub const MAX_LABEL_LEN: usize = 2;
 pub const MAX_ACTION_DICE: usize = 4;
+/// How many explorers every game has.
+pub const PARTY_SIZE: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Character {
@@ -85,6 +87,10 @@ impl Roster {
         self.characters.iter().find(|c| c.label == label)
     }
 
+    pub fn characters(self) -> &'static [Character] {
+        self.characters
+    }
+
     /// Shuffles the roster and fills `count` seats, starting over when the roster runs out.
     pub fn deal(self, count: usize, rng: &mut impl Rng) -> Vec<&'static Character> {
         let mut all: Vec<&'static Character> = self.characters.iter().collect();
@@ -102,6 +108,24 @@ pub const ROSTER: Roster = Roster::new(&[
     DAHYAK_GREKH,
     AMALLYN_SHADOWGUIDE,
 ]);
+
+/// Who plays a new game: a random deal from `ROSTER`, or the explorers the host picked, in
+/// pick order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Party {
+    Random,
+    Picked([&'static Character; PARTY_SIZE]),
+}
+
+impl Party {
+    /// The explorers for one game. `Random` deals afresh each time it is called.
+    pub fn deal(self, rng: &mut impl Rng) -> Vec<&'static Character> {
+        match self {
+            Party::Random => ROSTER.deal(PARTY_SIZE, rng),
+            Party::Picked(picked) => picked.to_vec(),
+        }
+    }
+}
 
 pub const JANUS_DRAIK: Character = Character {
     name: "Janus Draik",

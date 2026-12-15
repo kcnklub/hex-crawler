@@ -1,10 +1,14 @@
-//! HUD geometry and click resolution. Pure: no drawing, no device reads.
+//! HUD geometry, click and wheel resolution, the log's scroll, and whether each of the active
+//! explorer's abilities is usable now. Pure: no drawing, no device reads.
+
+use std::ops::Range;
 
 use macroquad::input::KeyCode;
 use macroquad::math::{Rect, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::ability::{MAX_ABILITIES, Target};
+use crate::ability::{Effect, MAX_ABILITIES, Target};
+use crate::attack::Chance;
 use crate::drone::Threat;
 use crate::enemy::Card;
 use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Stats, Turn, stats};
@@ -30,12 +34,16 @@ pub struct HudLayout {
     pub destiny_label: [Vec2; 2],
     /// Baselines of the two help lines (game controls, camera controls), under the dice.
     pub help: [Vec2; 2],
+    /// Where the mouse wheel scrolls the log instead of zooming. For now the whole side panel.
+    pub log: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
     Die(DieRef),
     EndButton,
+    /// The log: the wheel scrolls it, and a click does nothing.
+    Log,
     /// Bars and panel: swallow the click so it never reaches the board.
     Chrome,
 }
@@ -65,16 +73,18 @@ impl HudLayout {
                 small_die,
             )
         });
+        let side_panel = Rect::new(
+            screen.x - panel_w - m,
+            panel_top,
+            panel_w,
+            tray.y - m - panel_top,
+        );
         HudLayout {
             screen,
             scale: s,
             top_bar,
-            side_panel: Rect::new(
-                screen.x - panel_w - m,
-                panel_top,
-                panel_w,
-                tray.y - m - panel_top,
-            ),
+            side_panel,
+            log: side_panel,
             tray,
             dice,
             end_button,
@@ -110,10 +120,23 @@ impl HudLayout {
         if self.end_button.contains(mouse) {
             return Some(HudHit::EndButton);
         }
+        if self.log.contains(mouse) {
+            return Some(HudHit::Log);
+        }
         [self.top_bar, self.side_panel, self.tray]
             .iter()
             .any(|r| r.contains(mouse))
             .then_some(HudHit::Chrome)
+    }
+
+    /// Splits this frame's wheel between the log and the camera: over the log it scrolls the
+    /// log by whole rows (positive is toward older lines) and the camera gets none of it.
+    pub fn split_wheel(&self, cursor: Vec2, wheel: f32) -> (i32, f32) {
+        if self.hit(cursor) == Some(HudHit::Log) {
+            ((wheel * LOG_ROWS_PER_NOTCH).round() as i32, 0.0)
+        } else {
+            (0, wheel)
+        }
     }
 
     /// The turns the initiative bar shows, in round order, each with its index in the round
@@ -200,6 +223,45 @@ impl PanelText {
     }
 }
 
+const LOG_ROWS_PER_NOTCH: f32 = 3.0;
+
+/// How far the log is scrolled, counted in wrapped rows up from the newest. At 0 it follows new
+/// lines; scrolled up, it keeps showing the same lines as new ones arrive below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogScroll {
+    rows_up: usize,
+    /// The log's wrapped row count when `update` last saw it.
+    total_rows: usize,
+}
+
+impl LogScroll {
+    /// Once per frame, before drawing, with the log's wrapped row count and how many rows the
+    /// log window shows.
+    pub fn update(&mut self, total_rows: usize, window_rows: usize) {
+        if self.rows_up > 0 && total_rows > self.total_rows {
+            self.rows_up += total_rows - self.total_rows;
+        }
+        self.total_rows = total_rows;
+        self.rows_up = self.rows_up.min(total_rows.saturating_sub(window_rows));
+    }
+
+    /// Positive scrolls toward older lines. `update` keeps it inside the log.
+    pub fn scroll(&mut self, rows: i32) {
+        self.rows_up = self.rows_up.saturating_add_signed(rows as isize);
+    }
+
+    pub fn rows_up(&self) -> usize {
+        self.rows_up
+    }
+}
+
+/// The wrapped rows the log window shows: `window_rows` of them ending `rows_up` above the
+/// newest, kept inside the log.
+pub fn visible_log_rows(total_rows: usize, window_rows: usize, rows_up: usize) -> Range<usize> {
+    let end = total_rows - rows_up.min(total_rows.saturating_sub(window_rows));
+    end.saturating_sub(window_rows)..end
+}
+
 /// The shown explorer's rules, then one line per enemy kind in `enemies`.
 pub fn panel_rules(explorer: Option<Stats>, enemies: &[&Card], threat: Threat) -> Vec<String> {
     explorer
@@ -209,6 +271,34 @@ pub fn panel_rules(explorer: Option<Stats>, enemies: &[&Card], threat: Threat) -
                 .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
         })
         .chain(enemies.iter().map(|card| card.rules_line(threat)))
+        .collect()
+}
+
+/// Whether one of the active explorer's abilities can be used with the selected die right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbilityState {
+    NoDieSelected,
+    /// The selected die is below the ability's cost.
+    TooLow,
+    /// The die pays, but nothing is in reach.
+    NoTarget,
+    Ready,
+}
+
+/// One state per loadout slot of the active explorer, in loadout order. Empty outside an
+/// explorer's activation. `uses` is `game.uses()`.
+pub fn ability_states(game: &Game, uses: &[AbilityUse]) -> Vec<AbilityState> {
+    let Some(loadout) = game.active_loadout() else {
+        return Vec::new();
+    };
+    let die = game.selected_value();
+    (loadout.abilities().iter().enumerate())
+        .map(|(slot, ability)| match die {
+            None => AbilityState::NoDieSelected,
+            Some(value) if !ability.can_pay(value) => AbilityState::TooLow,
+            Some(_) if uses.iter().any(|u| u.ability == slot) => AbilityState::Ready,
+            Some(_) => AbilityState::NoTarget,
+        })
         .collect()
 }
 
@@ -237,6 +327,24 @@ impl Command {
             Command::EndActivation => game.end_activation(rng),
             Command::Use(chosen) => drop(game.use_ability(chosen, rng)),
         }
+    }
+}
+
+/// The chances of the attack a click would make, for the target's distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetOdds {
+    /// The loadout slot of the chosen attack.
+    pub ability: usize,
+    pub distance: u32,
+    pub hit: Chance,
+    pub crit: Chance,
+}
+
+fn hexes(n: u32) -> String {
+    if n == 1 {
+        "1 hex".to_string()
+    } else {
+        format!("{n} hexes")
     }
 }
 
@@ -319,7 +427,9 @@ impl Aim {
             Aim::Board {
                 chosen: Some(u), ..
             } => Some(Command::Use(u)),
-            Aim::Board { chosen: None, .. } | Aim::Hud(HudHit::Chrome) | Aim::Nothing => None,
+            Aim::Board { chosen: None, .. }
+            | Aim::Hud(HudHit::Chrome | HudHit::Log)
+            | Aim::Nothing => None,
         }
     }
 
@@ -339,6 +449,34 @@ impl Aim {
 
     /// The cursor label: the ability a click will use, then each other ability that fits the same
     /// target with the key to hold for it, such as "Attack, hold C: Heavy attack".
+    /// The roll a click here would make: the attack chosen against the unit under the cursor,
+    /// its distance from the active explorer, and the chances for that distance.
+    pub fn odds(self, game: &Game) -> Option<TargetOdds> {
+        let Aim::Board {
+            chosen: Some(chosen),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let Target::Unit(id) = chosen.target else {
+            return None;
+        };
+        let ability = game.active_loadout()?.get(chosen.ability)?;
+        let Effect::Attack(attack) = ability.effect else {
+            return None;
+        };
+        let from = game.unit(game.active_unit()?)?.pos;
+        let distance = from.distance(game.unit(id)?.pos);
+        let dice = attack.table.dice_at(distance)?;
+        Some(TargetOdds {
+            ability: chosen.ability,
+            distance,
+            hit: dice.hit_chance(),
+            crit: dice.crit_chance(),
+        })
+    }
+
     pub fn label(self, uses: &[AbilityUse], game: &Game) -> Option<String> {
         let Aim::Board {
             chosen: Some(chosen),
@@ -355,9 +493,17 @@ impl Aim {
                 let key = ABILITY_KEYS[u.ability].1;
                 format!("hold {key}: {}", abilities[u.ability].name)
             });
-        let parts: Vec<String> = std::iter::once(abilities[chosen.ability].name.to_string())
-            .chain(others)
-            .collect();
+        let name = abilities[chosen.ability].name;
+        let first = match self.odds(game) {
+            Some(o) => format!(
+                "{name} ({}: {}% hit, {}% crit)",
+                hexes(o.distance),
+                o.hit.percent(),
+                o.crit.percent()
+            ),
+            None => name.to_string(),
+        };
+        let parts: Vec<String> = std::iter::once(first).chain(others).collect();
         Some(parts.join(", "))
     }
 }
@@ -599,6 +745,107 @@ mod tests {
     }
 
     #[test]
+    fn ability_states_follow_the_selected_die_and_what_is_in_reach() {
+        use AbilityState::{NoDieSelected, NoTarget, Ready, TooLow};
+        // Test explorer: Move any, Attack 3+, Heavy attack 3+ (1 hex), Heal any, Heal friends 6.
+        let units = |drone: Hex| {
+            vec![
+                Unit::new(1, Kind::DRONE, drone),
+                Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
+            ]
+        };
+        let states = |game: &Game| ability_states(game, &game.uses());
+
+        let mut game = explorer_2_holds(units(Hex::from_offset(2, 1)), 2);
+        assert_eq!(
+            states(&game),
+            [Ready, TooLow, TooLow, NoTarget, TooLow],
+            "a 2 moves; nobody is wounded"
+        );
+        if let Phase::ExplorerActivation { selected_die, .. } = &mut game.phase {
+            *selected_die = None;
+        }
+        assert_eq!(states(&game), [NoDieSelected; 5]);
+
+        let far = explorer_2_holds(units(Hex::from_offset(4, 1)), 6);
+        assert_eq!(
+            states(&far),
+            [Ready, Ready, NoTarget, NoTarget, NoTarget],
+            "the drone is out of the heavy attack's 1 hex"
+        );
+        assert_eq!(states(&explorer_turn()).len(), 3, "one per slot");
+        game.phase = Phase::Victory;
+        assert_eq!(states(&game), []);
+    }
+
+    #[test]
+    fn the_log_window_shows_the_newest_rows_or_those_scrolled_to() {
+        assert_eq!(visible_log_rows(3, 10, 0), 0..3, "a short log shows whole");
+        assert_eq!(visible_log_rows(30, 10, 0), 20..30);
+        assert_eq!(visible_log_rows(30, 10, 5), 15..25);
+        assert_eq!(
+            visible_log_rows(30, 10, 99),
+            0..10,
+            "stops at the oldest row"
+        );
+        assert_eq!(visible_log_rows(0, 10, 4), 0..0);
+    }
+
+    #[test]
+    fn a_scrolled_log_keeps_its_lines_as_new_ones_arrive_and_a_followed_one_moves_on() {
+        let shown = |s: &LogScroll, total| visible_log_rows(total, 10, s.rows_up());
+        let mut log = LogScroll::default();
+        log.update(30, 10);
+        assert_eq!(shown(&log, 30), 20..30);
+        log.update(34, 10);
+        assert_eq!(shown(&log, 34), 24..34, "at 0 it follows");
+
+        log.scroll(6);
+        log.update(34, 10);
+        assert_eq!(shown(&log, 34), 18..28);
+        log.update(40, 10);
+        assert_eq!(shown(&log, 40), 18..28, "the same rows after 6 more arrive");
+
+        log.scroll(100);
+        log.update(40, 10);
+        assert_eq!(log.rows_up(), 30, "kept inside the log");
+        log.scroll(-100);
+        log.update(40, 10);
+        assert_eq!(shown(&log, 40), 30..40, "back to following");
+        log.scroll(5);
+        log.update(4, 10);
+        assert_eq!(shown(&log, 4), 0..4, "a new game's short log");
+    }
+
+    #[test]
+    fn the_wheel_over_the_log_scrolls_it_and_never_zooms_the_camera() {
+        let board = Board::dungeon();
+        let f = Framing::of(&board);
+        for (w, h) in SIZES {
+            let hud = HudLayout::new(vec2(w, h));
+            let c = hud.canvas();
+            let zoom = |cursor: Vec2| {
+                let mut cam = OrbitCamera::framed(&f, &board, c);
+                let before = cam;
+                let (rows, wheel) = hud.split_wheel(cursor, 1.0);
+                cam.apply(
+                    &CameraInput {
+                        cursor,
+                        wheel,
+                        ..Default::default()
+                    },
+                    0.016,
+                    &f,
+                    c,
+                );
+                (rows, cam != before)
+            };
+            assert_eq!(zoom(hud.log.center()), (3, false), "{w}x{h} over the log");
+            assert_eq!(zoom(c.stage.center()), (0, true), "{w}x{h} over the board");
+        }
+    }
+
+    #[test]
     fn clicking_a_full_friend_tile_changes_nothing() {
         let dest = Hex::from_offset(3, 1);
         let units = vec![
@@ -679,13 +926,13 @@ mod tests {
         let uses = game.uses();
         assert_eq!(
             aim_at(&game, drone, None).label(&uses, &game).as_deref(),
-            Some("Attack, hold C: Heavy attack")
+            Some("Attack (1 hex: 67% hit, 33% crit), hold C: Heavy attack")
         );
         assert_eq!(
             aim_at(&game, drone, Some(HEAVY_ATTACK_SLOT))
                 .label(&uses, &game)
                 .as_deref(),
-            Some("Heavy attack, hold X: Attack")
+            Some("Heavy attack (1 hex: 67% hit, 33% crit), hold X: Attack")
         );
         let (_, view) = default_view(&game);
         let open_hex = ground_px(&game, &view, Hex::from_offset(1, 2));

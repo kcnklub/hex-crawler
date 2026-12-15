@@ -18,7 +18,7 @@ use crate::enemy_turn;
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
-use crate::roster::{Character, ROSTER, Rgb};
+use crate::roster::{Character, Party, Rgb};
 
 pub type UnitId = u32;
 pub type GroupId = u32;
@@ -240,7 +240,6 @@ pub fn spawn_gap(party: &[Kind], enemies: &[Kind]) -> SpawnGap {
     }
 }
 
-const EXPLORERS: usize = 4;
 const GROUP_SIZE: usize = 4;
 const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
@@ -446,14 +445,10 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(rng: &mut impl Rng) -> Game {
+    pub fn new(party: Party, rng: &mut impl Rng) -> Game {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
-        let party: Vec<Kind> = ROSTER
-            .deal(EXPLORERS, rng)
-            .into_iter()
-            .map(Kind::Character)
-            .collect();
+        let party: Vec<Kind> = party.deal(rng).into_iter().map(Kind::Character).collect();
         let enemies: Vec<Kind> = (0..count)
             .map(|_| Kind::Enemy(enemy::CARDS.pick(rng)))
             .collect();
@@ -739,6 +734,11 @@ impl Game {
             return None;
         };
         stats(self.unit(unit)?.kind).loadout()
+    }
+
+    /// The face of the active explorer's selected die, own or Destiny.
+    pub fn selected_value(&self) -> Option<u8> {
+        self.selected_die().map(|(_, die)| die.value)
     }
 
     fn selected_die(&self) -> Option<(UnitId, Die)> {
@@ -1181,8 +1181,8 @@ mod tests {
     #[test]
     fn new_game_places_four_explorers_and_two_to_four_groups_of_four_of_one_enemy_kind() {
         let games = (0..50)
-            .map(|s| Game::new(&mut Lcg(s)))
-            .chain([Game::new(&mut Script(vec![]))]);
+            .map(|s| Game::new(Party::Random, &mut Lcg(s)))
+            .chain([Game::new(Party::Random, &mut Script(vec![]))]);
         let (mut seen, mut kinds) = (HashSet::new(), HashSet::new());
         for game in games {
             let enemies: Vec<&Unit> = game
@@ -2594,7 +2594,7 @@ mod tests {
         let (mut saw_explorer, mut saw_enemy) = (false, false);
         for seed in 0..200 {
             let mut rng = Lcg(seed);
-            let mut game = Game::new(&mut rng);
+            let mut game = Game::new(Party::Random, &mut rng);
             for _ in 0..80 {
                 game = read_back(&game);
                 let uses = game.uses();
@@ -2642,7 +2642,7 @@ mod tests {
 
     #[test]
     fn every_character_travels_as_its_label() {
-        for character in ROSTER.deal(64, &mut Lcg(0)) {
+        for character in crate::roster::ROSTER.deal(64, &mut Lcg(0)) {
             let kind = Kind::Character(character);
             let json = serde_json::to_string(&kind).unwrap();
             assert_eq!(json, format!(r#"{{"Character":"{}"}}"#, character.label));
@@ -2665,7 +2665,7 @@ mod tests {
 
     #[test]
     fn malformed_snapshots_are_errors() {
-        let json = serde_json::to_string(&Game::new(&mut Lcg(5))).unwrap();
+        let json = serde_json::to_string(&Game::new(Party::Random, &mut Lcg(5))).unwrap();
         assert!(serde_json::from_str::<Game>(&json[..json.len() / 2]).is_err());
         assert!(serde_json::from_str::<Game>("{}").is_err());
         let unknown = json.replacen(r#""Character":""#, r#""Character":"Z"#, 1);

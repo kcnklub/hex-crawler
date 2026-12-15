@@ -12,6 +12,7 @@ use crate::game::{Game, Phase};
 use crate::hud::Command;
 use crate::net::{Dial, Link, Listener, lan_address};
 use crate::rng::Rng;
+use crate::roster::Party;
 use crate::table::{Control, Deal, NameTaken, Player, Stamp, Table};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -58,6 +59,8 @@ enum Role {
 
 struct Host {
     table: Table,
+    /// Who every game at this table deals. Joiners never see it.
+    party: Party,
     rng: MacroRng,
     /// `None` when playing alone.
     listener: Option<Listener>,
@@ -108,7 +111,8 @@ enum ToJoiner<T> {
     Refused(String),
 }
 
-struct MacroRng;
+/// The live generator, macroquad's, seeded by `Session::local` and `Session::host`.
+pub struct MacroRng;
 
 impl Rng for MacroRng {
     fn below(&mut self, n: u32) -> u32 {
@@ -122,25 +126,32 @@ fn encode(message: &impl Serialize) -> String {
 
 impl Session {
     /// A table of one, dealt at once, with no socket.
-    pub fn local(me: String, seed: u64) -> Session {
-        let mut session = Session::hosting(me, seed, None, None);
+    pub fn local(me: String, party: Party, seed: u64) -> Session {
+        let mut session = Session::hosting(me, party, seed, None, None);
         session.deal();
         session
     }
 
     /// Opens a lobby listening on every interface. Port 0 picks a free port.
-    pub fn host(me: String, seed: u64, port: u16) -> io::Result<Session> {
+    pub fn host(me: String, party: Party, seed: u64, port: u16) -> io::Result<Session> {
         let listener = Listener::bind(port)?;
         let port = listener.port();
         let address = match lan_address() {
             Some(ip) => format!("{ip}:{port}"),
             None => format!("this computer's IP, port {port}"),
         };
-        Ok(Session::hosting(me, seed, Some(listener), Some(address)))
+        Ok(Session::hosting(
+            me,
+            party,
+            seed,
+            Some(listener),
+            Some(address),
+        ))
     }
 
     fn hosting(
         me: String,
+        party: Party,
         seed: u64,
         listener: Option<Listener>,
         address: Option<String>,
@@ -149,6 +160,7 @@ impl Session {
         Session {
             role: Role::Host(Host {
                 table: Table::new(me.clone()),
+                party,
                 rng: MacroRng,
                 listener,
                 address,
@@ -253,7 +265,7 @@ impl Session {
             .deal()
             .is_none_or(|d| matches!(d.game.phase, Phase::Victory | Phase::Defeat));
         if between_games {
-            host.table.deal_new_game(&mut host.rng);
+            host.table.deal_new_game(host.party, &mut host.rng);
         }
     }
 
@@ -558,7 +570,7 @@ mod tests {
     }
 
     fn hosted_by_kyle() -> Session {
-        Session::host("Kyle".to_string(), 1, 0).unwrap()
+        Session::host("Kyle".to_string(), Party::Random, 1, 0).unwrap()
     }
 
     /// Kyle hosts, Alice joins, Kyle deals. Kyle plays explorers 0 and 2, Alice 1 and 3.
@@ -574,13 +586,35 @@ mod tests {
 
     #[test]
     fn playing_alone_deals_at_once_and_every_explorer_is_yours() {
-        let mut solo = Session::local("Kyle".to_string(), 3);
+        let mut solo = Session::local("Kyle".to_string(), Party::Random, 3);
         solo.tick(0.0).unwrap();
         for unit in explorers(&mut solo) {
             activate(&mut solo, unit);
             assert_eq!(control(&solo), "You");
         }
         assert!(solo.solo_game_mut().is_some());
+    }
+
+    #[test]
+    fn a_picked_party_plays_exactly_those_explorers_in_pick_order_every_game() {
+        use crate::game::{Kind, Phase};
+        use crate::roster::{AMALLYN_SHADOWGUIDE, ESPERN_LOCARNO, JANUS_DRAIK, UR_025};
+        let picked = [&UR_025, &JANUS_DRAIK, &AMALLYN_SHADOWGUIDE, &ESPERN_LOCARNO];
+        let mut solo = Session::local("Kyle".to_string(), Party::Picked(picked), 3);
+        for _ in 0..2 {
+            let deal = host_table(&mut solo).deal().unwrap();
+            let names: Vec<&str> = deal
+                .seats
+                .keys()
+                .map(|&id| match deal.game.unit(id).unwrap().kind {
+                    Kind::Character(c) => c.name,
+                    other => panic!("{other:?} is not a roster explorer"),
+                })
+                .collect();
+            assert_eq!(names, picked.map(|c| c.name));
+            solo.solo_game_mut().unwrap().phase = Phase::Defeat;
+            solo.deal();
+        }
     }
 
     #[test]

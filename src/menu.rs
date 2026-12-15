@@ -1,7 +1,11 @@
-//! The menu before a table, and the lobby's layout. Pure, like hud.rs: render.rs draws from
+//! The menu before a table: the title screen, then, when the player chooses their party, the
+//! character select screen. Also the lobby's layout. Pure, like hud.rs: render.rs draws from
 //! these rects and main.rs feeds keys and clicks in, so drawing and clicking agree.
 
 use macroquad::math::{Rect, Vec2, vec2};
+
+use crate::rng::Rng;
+use crate::roster::{Character, PARTY_SIZE, Party, ROSTER};
 
 pub const MAX_NAME_LEN: usize = 16;
 pub const MAX_ADDRESS_LEN: usize = 64;
@@ -9,10 +13,90 @@ pub const MAX_ADDRESS_LEN: usize = 64;
 /// What the menu hands main.rs, which turns it into a `Session`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    Alone(String),
-    Host(String),
+    Alone(String, Party),
+    Host(String, Party),
     /// The name, then the address as typed.
     Join(String, String),
+}
+
+/// The title screen's party toggle: deal a random party, or pick one on the select screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PartyMode {
+    #[default]
+    Random,
+    Choose,
+}
+
+/// The table the select screen opens once the party is picked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickFor {
+    Alone,
+    Host,
+}
+
+/// Which menu screen shows.
+pub enum MenuScreen {
+    Title,
+    Select { pick: PartyPick, pick_for: PickFor },
+}
+
+/// The explorers picked so far on the select screen: distinct, at most `PARTY_SIZE`, in pick
+/// order, and the one whose details show when no tile is hovered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartyPick {
+    picked: Vec<&'static Character>,
+    shown: &'static Character,
+}
+
+impl Default for PartyPick {
+    fn default() -> PartyPick {
+        PartyPick {
+            picked: Vec::new(),
+            shown: &ROSTER.characters()[0],
+        }
+    }
+}
+
+impl PartyPick {
+    pub fn picked(&self) -> &[&'static Character] {
+        &self.picked
+    }
+
+    /// The explorer to show in detail: the hovered one, else the last one clicked.
+    pub fn detail(&self, hovered: Option<&'static Character>) -> &'static Character {
+        hovered.unwrap_or(self.shown)
+    }
+
+    /// Picks `c`, or drops it when already picked. A full party picks nobody more. Either way
+    /// `c` is the one shown.
+    pub fn toggle(&mut self, c: &'static Character) {
+        self.shown = c;
+        if let Some(i) = self.picked.iter().position(|p| *p == c) {
+            self.picked.remove(i);
+        } else if self.picked.len() < PARTY_SIZE {
+            self.picked.push(c);
+        }
+    }
+
+    /// Fills the empty seats with random explorers not picked yet.
+    pub fn fill_random(&mut self, rng: &mut impl Rng) {
+        let mut rest: Vec<&'static Character> = (ROSTER.characters().iter())
+            .filter(|c| !self.picked.contains(c))
+            .collect();
+        rng.shuffle(&mut rest);
+        let empty = PARTY_SIZE - self.picked.len();
+        self.picked.extend(rest.into_iter().take(empty));
+    }
+
+    pub fn clear(&mut self) {
+        self.picked.clear();
+    }
+
+    /// The party, once every seat is picked.
+    pub fn party(&self) -> Option<Party> {
+        let picked: [&'static Character; PARTY_SIZE] = self.picked.clone().try_into().ok()?;
+        Some(Party::Picked(picked))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,9 +108,20 @@ pub enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuHit {
     Field(Field),
+    Party(PartyMode),
     Alone,
     Host,
     Join,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectHit {
+    /// The explorer at this index of `ROSTER`.
+    Explorer(usize),
+    RandomFill,
+    Clear,
+    Back,
+    Begin,
 }
 
 /// Kept for the whole run, so the name and the last address survive a return to the menu.
@@ -36,6 +131,8 @@ pub struct Menu {
     focus: Field,
     /// Why we came back to the menu, or what is missing.
     notice: Option<String>,
+    party_mode: PartyMode,
+    screen: MenuScreen,
 }
 
 /// The name a fresh menu offers: the login name, else "Player".
@@ -54,6 +151,8 @@ impl Menu {
             address: String::new(),
             focus: Field::Name,
             notice: None,
+            party_mode: PartyMode::default(),
+            screen: MenuScreen::Title,
         };
         menu.paste(name);
         menu.focus = Field::Address;
@@ -78,6 +177,55 @@ impl Menu {
 
     pub fn set_notice(&mut self, text: String) {
         self.notice = Some(text);
+    }
+
+    pub fn party_mode(&self) -> PartyMode {
+        self.party_mode
+    }
+
+    pub fn screen(&self) -> &MenuScreen {
+        &self.screen
+    }
+
+    /// Opens the select screen with `pick` already made, for the screenshot hooks.
+    pub fn open_select(&mut self, pick: PartyPick, pick_for: PickFor) {
+        self.screen = MenuScreen::Select { pick, pick_for };
+    }
+
+    /// Esc: the select screen goes back to the title screen.
+    pub fn back(&mut self) {
+        self.screen = MenuScreen::Title;
+        self.notice = None;
+    }
+
+    /// A click on the select screen. Begin hands back the table to open once the party is
+    /// full, and the menu returns to the title screen for next time.
+    pub fn select_click(&mut self, hit: SelectHit, rng: &mut impl Rng) -> Option<Choice> {
+        let MenuScreen::Select { pick, pick_for } = &mut self.screen else {
+            return None;
+        };
+        match hit {
+            SelectHit::Explorer(i) => pick.toggle(ROSTER.characters().get(i)?),
+            SelectHit::RandomFill => pick.fill_random(rng),
+            SelectHit::Clear => pick.clear(),
+            SelectHit::Back => self.back(),
+            SelectHit::Begin => {
+                let Some(party) = pick.party() else {
+                    let notice = format!("Pick {PARTY_SIZE} explorers first.");
+                    self.notice = Some(notice);
+                    return None;
+                };
+                let name = self.name.trim().to_string();
+                let choice = match pick_for {
+                    PickFor::Alone => Choice::Alone(name, party),
+                    PickFor::Host => Choice::Host(name, party),
+                };
+                self.back();
+                return Some(choice);
+            }
+        }
+        self.notice = None;
+        None
     }
 
     fn focused(&mut self) -> (&mut String, usize) {
@@ -119,10 +267,19 @@ impl Menu {
         }
     }
 
+    /// A click on the title screen. Play alone and Host with a chosen party open the select
+    /// screen instead of a table.
     pub fn click(&mut self, hit: MenuHit) -> Option<Choice> {
-        if let MenuHit::Field(field) = hit {
-            self.focus = field;
-            return None;
+        match hit {
+            MenuHit::Field(field) => {
+                self.focus = field;
+                return None;
+            }
+            MenuHit::Party(mode) => {
+                self.party_mode = mode;
+                return None;
+            }
+            _ => {}
         }
         let name = self.name.trim().to_string();
         if name.is_empty() {
@@ -131,16 +288,26 @@ impl Menu {
             return None;
         }
         let address = self.address.trim().to_string();
+        let pick_for = match hit {
+            MenuHit::Alone => Some(PickFor::Alone),
+            MenuHit::Host => Some(PickFor::Host),
+            _ => None,
+        };
+        if let (Some(pick_for), PartyMode::Choose) = (pick_for, self.party_mode) {
+            self.notice = None;
+            self.open_select(PartyPick::default(), pick_for);
+            return None;
+        }
         let choice = match hit {
-            MenuHit::Alone => Choice::Alone(name),
-            MenuHit::Host => Choice::Host(name),
+            MenuHit::Alone => Choice::Alone(name, Party::Random),
+            MenuHit::Host => Choice::Host(name, Party::Random),
             MenuHit::Join if address.is_empty() => {
                 self.notice = Some("Type the host's address, such as 192.168.1.20.".to_string());
                 self.focus = Field::Address;
                 return None;
             }
             MenuHit::Join => Choice::Join(name, address),
-            MenuHit::Field(_) => return None,
+            MenuHit::Field(_) | MenuHit::Party(_) => return None,
         };
         self.notice = None;
         Some(choice)
@@ -165,6 +332,9 @@ pub struct MenuLayout {
     pub host: Rect,
     pub address_box: Rect,
     pub join: Rect,
+    /// The party toggle's two halves.
+    pub random_party: Rect,
+    pub choose_party: Rect,
 }
 
 impl MenuLayout {
@@ -180,13 +350,15 @@ impl MenuLayout {
             title: at(0.0, 0.0),
             name_label: at(0.0, 70.0),
             name_box: rect(0.0, 84.0, 520.0, 44.0),
-            alone: rect(0.0, 150.0, 250.0, 50.0),
-            host: rect(270.0, 150.0, 250.0, 50.0),
-            address_label: at(0.0, 250.0),
-            address_box: rect(0.0, 264.0, 380.0, 44.0),
-            join: rect(400.0, 264.0, 120.0, 44.0),
-            notice: at(0.0, 350.0),
-            help: at(0.0, 390.0),
+            random_party: rect(0.0, 140.0, 250.0, 34.0),
+            choose_party: rect(270.0, 140.0, 250.0, 34.0),
+            alone: rect(0.0, 184.0, 250.0, 50.0),
+            host: rect(270.0, 184.0, 250.0, 50.0),
+            address_label: at(0.0, 280.0),
+            address_box: rect(0.0, 294.0, 380.0, 44.0),
+            join: rect(400.0, 294.0, 120.0, 44.0),
+            notice: at(0.0, 380.0),
+            help: at(0.0, 420.0),
         }
     }
 
@@ -194,9 +366,72 @@ impl MenuLayout {
         [
             (self.name_box, MenuHit::Field(Field::Name)),
             (self.address_box, MenuHit::Field(Field::Address)),
+            (self.random_party, MenuHit::Party(PartyMode::Random)),
+            (self.choose_party, MenuHit::Party(PartyMode::Choose)),
             (self.alone, MenuHit::Alone),
             (self.host, MenuHit::Host),
             (self.join, MenuHit::Join),
+        ]
+        .into_iter()
+        .find(|(rect, _)| rect.contains(mouse))
+        .map(|(_, hit)| hit)
+    }
+}
+
+/// The character select screen: a portrait tile per `ROSTER` explorer, the picked party's
+/// seats, the shown explorer's details, and the buttons. Design size 1280x800, centred.
+pub struct SelectLayout {
+    pub scale: f32,
+    /// Text baselines.
+    pub title: Vec2,
+    pub notice: Vec2,
+    /// One per `ROSTER` explorer, in roster order.
+    pub tiles: Vec<Rect>,
+    /// The picked explorers in pick order.
+    pub seats: [Rect; PARTY_SIZE],
+    pub detail: Rect,
+    pub back: Rect,
+    pub clear: Rect,
+    pub random_fill: Rect,
+    pub begin: Rect,
+}
+
+impl SelectLayout {
+    pub fn new(screen: Vec2) -> SelectLayout {
+        let s = scale(screen);
+        let left = screen.x / 2.0 - 480.0 * s;
+        let top = screen.y / 2.0 - 340.0 * s;
+        let rect =
+            |x: f32, y: f32, w: f32, h: f32| Rect::new(left + x * s, top + y * s, w * s, h * s);
+        let n = ROSTER.characters().len() as f32;
+        let gap = 12.0;
+        let tile_w = (960.0 - (n - 1.0) * gap) / n;
+        let seat_w = (960.0 - (PARTY_SIZE as f32 - 1.0) * gap) / PARTY_SIZE as f32;
+        SelectLayout {
+            scale: s,
+            title: vec2(left, top + 30.0 * s),
+            tiles: (0..ROSTER.characters().len())
+                .map(|i| rect(i as f32 * (tile_w + gap), 50.0, tile_w, 160.0))
+                .collect(),
+            seats: std::array::from_fn(|i| rect(i as f32 * (seat_w + gap), 226.0, seat_w, 44.0)),
+            detail: rect(0.0, 286.0, 960.0, 300.0),
+            back: rect(0.0, 604.0, 150.0, 50.0),
+            clear: rect(166.0, 604.0, 150.0, 50.0),
+            random_fill: rect(332.0, 604.0, 200.0, 50.0),
+            begin: rect(760.0, 604.0, 200.0, 50.0),
+            notice: vec2(left, top + 682.0 * s),
+        }
+    }
+
+    pub fn hit(&self, mouse: Vec2) -> Option<SelectHit> {
+        if let Some(i) = self.tiles.iter().position(|r| r.contains(mouse)) {
+            return Some(SelectHit::Explorer(i));
+        }
+        [
+            (self.back, SelectHit::Back),
+            (self.clear, SelectHit::Clear),
+            (self.random_fill, SelectHit::RandomFill),
+            (self.begin, SelectHit::Begin),
         ]
         .into_iter()
         .find(|(rect, _)| rect.contains(mouse))
@@ -272,6 +507,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rng::doubles::{Lcg, Zero};
 
     const SIZES: [(f32, f32); 6] = [
         (1280.0, 800.0),
@@ -346,12 +582,111 @@ mod tests {
         assert_eq!(menu.notice(), None);
         assert_eq!(
             menu.click(MenuHit::Host),
-            Some(Choice::Host("Alice".into()))
+            Some(Choice::Host("Alice".into(), Party::Random))
         );
         assert_eq!(
             menu.click(MenuHit::Alone),
-            Some(Choice::Alone("Alice".into()))
+            Some(Choice::Alone("Alice".into(), Party::Random))
         );
+    }
+
+    fn picking(menu: &Menu) -> &PartyPick {
+        match menu.screen() {
+            MenuScreen::Select { pick, .. } => pick,
+            MenuScreen::Title => panic!("on the title screen"),
+        }
+    }
+
+    fn names(pick: &PartyPick) -> Vec<&str> {
+        pick.picked().iter().map(|c| c.name).collect()
+    }
+
+    #[test]
+    fn choosing_the_party_opens_the_select_screen_and_begin_needs_four() {
+        let mut menu = Menu::new("Kyle");
+        menu.click(MenuHit::Party(PartyMode::Choose));
+        assert_eq!(menu.click(MenuHit::Host), None);
+        assert!(picking(&menu).picked().is_empty());
+        for i in [4, 0, 6] {
+            menu.select_click(SelectHit::Explorer(i), &mut Zero);
+        }
+        assert_eq!(menu.select_click(SelectHit::Begin, &mut Zero), None);
+        assert!(menu.notice().unwrap().contains("Pick 4"));
+        menu.select_click(SelectHit::Explorer(2), &mut Zero);
+        let c = ROSTER.characters();
+        let party = Party::Picked([&c[4], &c[0], &c[6], &c[2]]);
+        assert_eq!(
+            menu.select_click(SelectHit::Begin, &mut Zero),
+            Some(Choice::Host("Kyle".into(), party)),
+            "hosted with the picks in pick order"
+        );
+        assert!(matches!(menu.screen(), MenuScreen::Title));
+        assert_eq!(menu.party_mode(), PartyMode::Choose, "kept for next time");
+    }
+
+    #[test]
+    fn join_never_opens_the_select_screen() {
+        let mut menu = Menu::new("Kyle");
+        menu.click(MenuHit::Party(PartyMode::Choose));
+        typed(&mut menu, "10.0.0.5");
+        assert_eq!(
+            menu.click(MenuHit::Join),
+            Some(Choice::Join("Kyle".into(), "10.0.0.5".into()))
+        );
+    }
+
+    #[test]
+    fn back_returns_to_the_title_and_alone_reopens_an_empty_pick() {
+        let mut menu = Menu::new("Kyle");
+        menu.click(MenuHit::Party(PartyMode::Choose));
+        menu.click(MenuHit::Alone);
+        menu.select_click(SelectHit::Explorer(1), &mut Zero);
+        menu.select_click(SelectHit::Back, &mut Zero);
+        assert!(matches!(menu.screen(), MenuScreen::Title));
+        menu.click(MenuHit::Alone);
+        assert!(picking(&menu).picked().is_empty());
+        menu.back();
+        assert!(matches!(menu.screen(), MenuScreen::Title));
+    }
+
+    #[test]
+    fn a_pick_toggles_stops_at_four_and_shows_the_last_clicked() {
+        let c = ROSTER.characters();
+        let mut pick = PartyPick::default();
+        for i in [1, 2, 3, 2] {
+            pick.toggle(&c[i]);
+        }
+        assert_eq!(names(&pick), [c[1].name, c[3].name], "a second click drops");
+        assert_eq!(pick.detail(None), &c[2]);
+        assert_eq!(pick.detail(Some(&c[5])), &c[5], "the hovered one wins");
+        for i in [4, 5, 6] {
+            pick.toggle(&c[i]);
+        }
+        assert_eq!(
+            pick.picked().len(),
+            PARTY_SIZE,
+            "a full party picks no more"
+        );
+        assert!(!pick.picked().contains(&&c[6]));
+        assert_eq!(pick.detail(None), &c[6], "but still shows it");
+        pick.clear();
+        assert!(pick.picked().is_empty() && pick.party().is_none());
+    }
+
+    #[test]
+    fn random_fill_keeps_the_picks_and_fills_the_rest_with_others() {
+        let c = ROSTER.characters();
+        for seed in 0..20 {
+            let mut pick = PartyPick::default();
+            pick.toggle(&c[3]);
+            pick.fill_random(&mut Lcg(seed));
+            let picked = pick.picked();
+            assert_eq!(picked.len(), PARTY_SIZE);
+            assert_eq!(picked[0], &c[3]);
+            let distinct: std::collections::HashSet<&str> = picked.iter().map(|c| c.name).collect();
+            assert_eq!(distinct.len(), PARTY_SIZE, "seed {seed}");
+            assert!(pick.party().is_some());
+        }
     }
 
     #[test]
@@ -374,7 +709,15 @@ mod tests {
         for (w, h) in SIZES {
             let l = MenuLayout::new(vec2(w, h));
             let screen = Rect::new(0.0, 0.0, w, h);
-            let rects = [l.name_box, l.alone, l.host, l.address_box, l.join];
+            let rects = [
+                l.name_box,
+                l.random_party,
+                l.choose_party,
+                l.alone,
+                l.host,
+                l.address_box,
+                l.join,
+            ];
             for r in &rects {
                 assert!(
                     screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
@@ -393,6 +736,39 @@ mod tests {
                 Some(MenuHit::Field(Field::Address))
             );
             assert_eq!(l.hit(vec2(1.0, 1.0)), None);
+        }
+    }
+
+    #[test]
+    fn select_rects_are_on_screen_apart_and_hit_where_drawn() {
+        for (w, h) in SIZES {
+            let l = SelectLayout::new(vec2(w, h));
+            let screen = Rect::new(0.0, 0.0, w, h);
+            let mut rects = l.tiles.clone();
+            rects.extend(l.seats);
+            rects.extend([l.detail, l.back, l.clear, l.random_fill, l.begin]);
+            for r in &rects {
+                assert!(
+                    screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
+                    "{w}x{h} {r:?}"
+                );
+            }
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
+                }
+            }
+            assert_eq!(l.tiles.len(), ROSTER.characters().len());
+            assert!(
+                l.tiles.iter().all(|t| t.h >= t.w),
+                "{w}x{h} a square portrait fits"
+            );
+            for (i, t) in l.tiles.iter().enumerate() {
+                assert_eq!(l.hit(t.center()), Some(SelectHit::Explorer(i)));
+            }
+            assert_eq!(l.hit(l.begin.center()), Some(SelectHit::Begin));
+            assert_eq!(l.hit(l.detail.center()), None);
+            assert!(l.title.y > 0.0 && l.notice.y < h, "{w}x{h}");
         }
     }
 
