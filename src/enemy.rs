@@ -266,7 +266,7 @@ impl Weapon {
             .dice_at(1)
             .expect("an enemy weapon reaches an adjacent explorer")
             .die()
-            .faces
+            .faces()
     }
 
     const fn has_range(self) -> bool {
@@ -363,7 +363,7 @@ mod tests {
         };
         assert_eq!(
             card.rules_line(Threat::default()),
-            "Ur-Ghuls: move 3, 1 attack of d6 at 1 hex"
+            "Ur-Ghuls: move 3, 1 attack of d8 at 1 hex"
         );
     }
 
