@@ -39,22 +39,22 @@ pub const CARD: Card = Card {
             ],
         ),
     ],
+    weapon_name: "Pulse",
     weapon: Weapon::ByThreat(&PULSE),
     rolls_per_attack: 1,
     raises_threat_when_destroyed: true,
     wound_save: None,
 };
 
-/// Shoots the furthest explorer it sees in reach.
 pub const AIM: Action = Action {
     name: "Aim",
+    rules: "Attacks the furthest explorer in reach and sight.",
     steps: &[Step::Attack(Pick::Furthest)],
 };
 
-/// Raises the threat, then makes an Onslaught. At the top threat it makes an Onslaught that
-/// re-rolls each miss instead.
 pub const ALERT: Action = Action {
     name: "Alert",
+    rules: "Raises the threat level by 1, then makes an Onslaught; when the threat is already at its top, it makes an Onslaught that re-rolls each miss instead.",
     steps: &[Step::If {
         when: Condition::ThreatAtMax,
         then: &[Step::Do {

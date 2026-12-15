@@ -10,6 +10,8 @@ use macroquad::prelude::*;
 
 use crate::ability::{Effect, HealReach, Target};
 use crate::assets::{ENEMIES, EXPLORERS};
+use crate::enemy::Card;
+use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{
     AbilityUse, DieRef, Game, Kind, MAX_DESTINY_PER_TURN, Phase, Pip, Turn, UnitId, stats,
@@ -439,13 +441,252 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
-pub fn draw_hud(play: &Play, hud: &HudLayout, aim: Aim, art: &Art) {
+/// `hovered` is the enemy card whose initiative card is under the mouse, drawn on top of all.
+pub fn draw_hud(
+    play: &Play,
+    hud: &HudLayout,
+    aim: Aim,
+    art: &Art,
+    hovered: Option<(&'static Card, Rect)>,
+) {
     let game = &play.deal.game;
     draw_initiative(game, hud, art);
     draw_side_panel(play, hud);
     draw_controls(play, hud, aim);
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
         draw_banner(play, hud);
+    }
+    if let Some((card, anchor)) = hovered {
+        draw_enemy_card(
+            &card.sheet(game.threat),
+            hud.enemy_card_popup(anchor),
+            hud.scale,
+        );
+    }
+}
+
+const CARD_FACE: Color = Color::new(0.09, 0.09, 0.11, 1.0);
+const CARD_EDGE: Color = Color::new(0.55, 0.50, 0.42, 1.0);
+const CARD_GRID: Color = Color::new(0.38, 0.36, 0.33, 1.0);
+const CARD_TEXT: Color = Color::new(0.90, 0.88, 0.84, 1.0);
+const CARD_DIM: Color = Color::new(0.66, 0.64, 0.60, 1.0);
+const CARD_CURRENT: Color = Color::new(0.42, 0.32, 0.10, 1.0);
+
+/// One row of a card table: a cell per column, each wrapped to its column's width.
+struct CardRow<'a> {
+    cells: Vec<Cow<'a, str>>,
+    size: f32,
+    color: Color,
+    fill: Option<Color>,
+}
+
+/// Writes top to bottom down one face of an enemy card.
+struct CardPen {
+    x: f32,
+    y: f32,
+    width: f32,
+    s: f32,
+}
+
+impl CardPen {
+    fn new(face: Rect, s: f32) -> CardPen {
+        draw_rectangle(face.x, face.y, face.w, face.h, CARD_FACE);
+        draw_rectangle_lines(face.x, face.y, face.w, face.h, 2.0 * s, CARD_EDGE);
+        let pad = 12.0 * s;
+        CardPen {
+            x: face.x + pad,
+            y: face.y + pad,
+            width: face.w - 2.0 * pad,
+            s,
+        }
+    }
+
+    /// A black bar across the face with a heading on it, like the printed card's section bars.
+    fn bar(&mut self, heading: &str) {
+        let s = self.s;
+        let h = 24.0 * s;
+        draw_rectangle(self.x, self.y, self.width, h, BLACK);
+        draw_text(
+            heading,
+            self.x + 8.0 * s,
+            self.y + 17.0 * s,
+            18.0 * s,
+            CARD_TEXT,
+        );
+        self.y += h + 6.0 * s;
+    }
+
+    /// Wrapped lines of text across the full width.
+    fn paragraph(&mut self, line: &str, size: f32, color: Color) {
+        let step = size * 1.15;
+        for row in wrap(line, self.width, |t| text_width(t, size)) {
+            draw_text(&row, self.x, self.y + size * 0.8, size, color);
+            self.y += step;
+        }
+        self.y += 4.0 * self.s;
+    }
+
+    /// A grid with the given column widths, each row as tall as its most wrapped cell.
+    fn table(&mut self, widths: &[f32], rows: &[CardRow]) {
+        let pad = 4.0 * self.s;
+        let top = self.y;
+        for row in rows {
+            let wrapped: Vec<Vec<String>> = row
+                .cells
+                .iter()
+                .zip(widths)
+                .map(|(cell, &w)| {
+                    let rows = wrap(cell, w - 2.0 * pad, |t| text_width(t, row.size));
+                    rows.iter().map(|r| r.trim_start().to_string()).collect()
+                })
+                .collect();
+            let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+            let step = row.size * 1.15;
+            let h = lines as f32 * step + 2.0 * pad;
+            if let Some(fill) = row.fill {
+                draw_rectangle(self.x, self.y, self.width, h, fill);
+            }
+            let mut x = self.x;
+            for (cell, &w) in wrapped.iter().zip(widths) {
+                for (k, line) in cell.iter().enumerate() {
+                    let baseline = self.y + pad + row.size * 0.8 + k as f32 * step;
+                    draw_text(line, x + pad, baseline, row.size, row.color);
+                }
+                x += w;
+            }
+            self.y += h;
+            draw_line(self.x, self.y, self.x + self.width, self.y, 1.0, CARD_GRID);
+        }
+        draw_rectangle_lines(
+            self.x,
+            top,
+            self.width,
+            self.y - top,
+            1.0 * self.s,
+            CARD_GRID,
+        );
+        let mut x = self.x;
+        for &w in &widths[..widths.len() - 1] {
+            x += w;
+            draw_line(x, top, x, self.y, 1.0, CARD_GRID);
+        }
+        self.y += 8.0 * self.s;
+    }
+}
+
+fn text_width(text: &str, size: f32) -> f32 {
+    measure_text(text, None, size as u16, 1.0).width
+}
+
+/// `first` for the leftmost column, and the rest of `width` shared by the other `n - 1`.
+fn column_widths(width: f32, first: f32, n: usize) -> Vec<f32> {
+    let rest = (width - first) / (n - 1) as f32;
+    std::iter::once(first)
+        .chain(std::iter::repeat_n(rest, n - 1))
+        .collect()
+}
+
+/// The hovered enemy's card, its front and back side by side.
+fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32) {
+    let text = 15.0 * s;
+    let mut pen = CardPen::new(front, s);
+    draw_text(sheet.name, pen.x, pen.y + 22.0 * s, 28.0 * s, CARD_TEXT);
+    pen.y += 34.0 * s;
+    let stat_row = CardRow {
+        cells: sheet
+            .stats
+            .iter()
+            .map(|(_, v)| Cow::from(v.as_str()))
+            .collect(),
+        size: 22.0 * s,
+        color: CARD_TEXT,
+        fill: None,
+    };
+    let stat_heads = CardRow {
+        cells: sheet.stats.iter().map(|&(h, _)| Cow::from(h)).collect(),
+        size: 13.0 * s,
+        color: CARD_DIM,
+        fill: Some(BLACK),
+    };
+    let thirds = vec![pen.width / 3.0; 3];
+    pen.table(&thirds, &[stat_heads, stat_row]);
+
+    pen.bar("Weapon");
+    let head = CardRow {
+        cells: std::iter::once(Cow::from("Range (hexes)"))
+            .chain(sheet.ranges.iter().map(|r| Cow::from(r.as_str())))
+            .collect(),
+        size: 13.0 * s,
+        color: CARD_DIM,
+        fill: Some(BLACK),
+    };
+    let rows = sheet.weapon_rows.iter().map(|r| CardRow {
+        cells: std::iter::once(Cow::from(r.label.as_str()))
+            .chain(r.cells.iter().map(|c| Cow::from(c.as_str())))
+            .collect(),
+        size: text,
+        color: CARD_TEXT,
+        fill: r.current.then_some(CARD_CURRENT),
+    });
+    let weapon: Vec<CardRow> = std::iter::once(head).chain(rows).collect();
+    pen.table(
+        &column_widths(pen.width, 150.0 * s, sheet.ranges.len() + 1),
+        &weapon,
+    );
+    for line in &sheet.weapon_lines {
+        pen.paragraph(line, text, CARD_DIM);
+    }
+    pen.y += 4.0 * s;
+    pen.bar("Special rules");
+    if sheet.special_rules.is_empty() {
+        pen.paragraph("None.", text, CARD_DIM);
+    }
+    for line in &sheet.special_rules {
+        pen.paragraph(line, text, CARD_TEXT);
+    }
+
+    let mut pen = CardPen::new(back, s);
+    pen.bar("Behaviour");
+    pen.paragraph(
+        "Roll a d20 and read the first column, from the left, whose situation holds.",
+        14.0 * s,
+        CARD_DIM,
+    );
+    let names = CardRow {
+        cells: std::iter::once("d20")
+            .chain(sheet.columns.iter().map(|&(n, _)| n))
+            .map(Cow::from)
+            .collect(),
+        size: 14.0 * s,
+        color: CARD_TEXT,
+        fill: Some(BLACK),
+    };
+    let situations = CardRow {
+        cells: std::iter::once("")
+            .chain(sheet.columns.iter().map(|&(_, w)| w))
+            .map(Cow::from)
+            .collect(),
+        size: 12.0 * s,
+        color: CARD_DIM,
+        fill: None,
+    };
+    let rows = sheet.behaviour_rows.iter().map(|r| CardRow {
+        cells: std::iter::once(r.rolls.as_str())
+            .chain(r.actions.iter().copied())
+            .map(Cow::from)
+            .collect(),
+        size: 14.0 * s,
+        color: CARD_TEXT,
+        fill: None,
+    });
+    let behaviour: Vec<CardRow> = [names, situations].into_iter().chain(rows).collect();
+    pen.table(
+        &column_widths(pen.width, 44.0 * s, sheet.columns.len() + 1),
+        &behaviour,
+    );
+    pen.bar("Actions");
+    for line in &sheet.action_lines {
+        pen.paragraph(line, 14.0 * s, CARD_TEXT);
     }
 }
 
@@ -470,14 +711,10 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
         WHITE,
     );
     let active = game.active_unit();
-    let mut x = 130.0 * s;
-    for (i, &turn) in game.round.order.iter().enumerate() {
+    for (i, turn, rect) in hud.initiative_cards(game) {
         let members = game.members(turn);
-        let Some(first) = members.first() else {
-            continue;
-        };
+        let first = members[0];
         let done = i < game.round.index;
-        let rect = Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s);
         if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(
                 rect.x - 4.0 * s,
@@ -528,7 +765,6 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
                 }
             }
         }
-        x += rect.w + 12.0 * s;
     }
 }
 
