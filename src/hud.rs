@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::ability::{MAX_ABILITIES, Target};
 use crate::drone::Threat;
 use crate::enemy::Card;
-use crate::game::{AbilityUse, Game, Stats};
+use crate::game::{AbilityUse, DieRef, Game, Stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
@@ -30,7 +30,7 @@ pub struct HudLayout {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
-    Die(usize),
+    Die(DieRef),
     EndButton,
     /// Bars and panel: swallow the click so it never reaches the board.
     Chrome,
@@ -82,7 +82,7 @@ impl HudLayout {
 
     pub fn hit(&self, mouse: Vec2) -> Option<HudHit> {
         if let Some(i) = self.dice.iter().position(|r| r.contains(mouse)) {
-            return Some(HudHit::Die(i));
+            return Some(HudHit::Die(DieRef::Own(i)));
         }
         if self.end_button.contains(mouse) {
             return Some(HudHit::EndButton);
@@ -159,7 +159,7 @@ pub const ABILITY_KEYS: [(KeyCode, &str); MAX_ABILITIES] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    SelectDie(usize),
+    SelectDie(DieRef),
     EndActivation,
     Use(AbilityUse),
 }
@@ -168,7 +168,7 @@ impl Command {
     pub fn apply(self, game: &mut Game, rng: &mut impl Rng) {
         // Invalid commands are ignored; the highlights already show what is legal.
         match self {
-            Command::SelectDie(i) => game.select_die(i),
+            Command::SelectDie(die) => game.select_die(die),
             Command::EndActivation => game.end_activation(rng),
             Command::Use(chosen) => drop(game.use_ability(chosen, rng)),
         }
@@ -249,7 +249,7 @@ impl Aim {
 
     pub fn click(self) -> Option<Command> {
         match self {
-            Aim::Hud(HudHit::Die(i)) => Some(Command::SelectDie(i)),
+            Aim::Hud(HudHit::Die(die)) => Some(Command::SelectDie(die)),
             Aim::Hud(HudHit::EndButton) => Some(Command::EndActivation),
             Aim::Board {
                 chosen: Some(u), ..
@@ -371,7 +371,8 @@ mod tests {
         game.phase = Phase::ExplorerActivation {
             unit: 2,
             dice,
-            selected_die: Some(0),
+            selected_die: Some(DieRef::Own(0)),
+            destiny_spent: 0,
         };
         game
     }
@@ -702,7 +703,7 @@ mod tests {
             let d2 = hud.dice[2].center();
             assert_eq!(
                 Aim::resolve(d2, &hud, &view, &game, &[], None).click(),
-                Some(Command::SelectDie(2))
+                Some(Command::SelectDie(DieRef::Own(2)))
             );
             let e = hud.end_button.center();
             assert_eq!(
@@ -784,6 +785,7 @@ mod tests {
             unit: 2,
             dice,
             selected_die: None,
+            destiny_spent: 0,
         };
         let f = Framing::of(&game.board);
         let hud = HudLayout::new(vec2(1280.0, 800.0));

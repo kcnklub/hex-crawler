@@ -33,7 +33,7 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use game::{Game, Phase};
+use game::{DieRef, Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
 use menu::{
@@ -119,7 +119,7 @@ fn read_keyboard_command(game: &Game) -> Option<Command> {
     die_keys
         .into_iter()
         .position(is_key_pressed)
-        .map(Command::SelectDie)
+        .map(|i| Command::SelectDie(DieRef::Own(i)))
 }
 
 /// A release build on Windows has no console, so without this file a crash leaves no trace.

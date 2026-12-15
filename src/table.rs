@@ -234,6 +234,7 @@ mod tests {
                 spent: false,
             }],
             selected_die: None,
+            destiny_spent: 0,
         };
     }
 

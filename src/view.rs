@@ -595,6 +595,7 @@ mod tests {
                 unit: id,
                 dice: vec![],
                 selected_die: None,
+                destiny_spent: 0,
             },
             Side::Enemies => Phase::EnemyActivation {
                 unit: id,

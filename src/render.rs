@@ -11,7 +11,7 @@ use macroquad::prelude::*;
 use crate::ability::{Effect, HealReach, Target};
 use crate::assets::{ENEMIES, EXPLORERS};
 use crate::floor::{FLOOR_TOP, FloorModels};
-use crate::game::{AbilityUse, Game, Kind, Phase, Pip, Turn, UnitId, stats};
+use crate::game::{AbilityUse, DieRef, Game, Kind, Phase, Pip, Turn, UnitId, stats};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::lighting::Lighting;
 use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
@@ -660,10 +660,12 @@ fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
         unit,
         dice,
         selected_die,
+        ..
     } = &game.phase
     {
         for (i, d) in dice.iter().enumerate() {
-            draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
+            let selected = *selected_die == Some(DieRef::Own(i));
+            draw_die(hud.dice[i], d.value, d.spent, selected, s);
         }
         let pips = game.unit(*unit).map(|u| u.pips()).unwrap_or_default();
         for (&pip, &rect) in pips.iter().zip(&hud.dice).skip(dice.len()) {

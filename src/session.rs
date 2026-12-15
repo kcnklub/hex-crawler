@@ -235,8 +235,8 @@ impl Session {
                     return;
                 };
                 link.send_line(&encode(&ToHost::Command { stamp, command }));
-                if let (Command::SelectDie(i), Some(game)) = (command, table.game_mut()) {
-                    game.select_die(i);
+                if let (Command::SelectDie(die), Some(game)) = (command, table.game_mut()) {
+                    game.select_die(die);
                 }
             }
         }
@@ -435,7 +435,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::game::{Die, UnitId};
+    use crate::game::{Die, DieRef, UnitId};
 
     fn address(session: &Session) -> String {
         match &session.role {
@@ -543,6 +543,7 @@ mod tests {
                 spent: false,
             }],
             selected_die: None,
+            destiny_spent: 0,
         };
     }
 
@@ -550,7 +551,7 @@ mod tests {
         matches!(
             phase,
             Phase::ExplorerActivation {
-                selected_die: Some(0),
+                selected_die: Some(DieRef::Own(0)),
                 ..
             }
         )
@@ -612,7 +613,7 @@ mod tests {
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
         let kyles_turn = shown_phase(&host);
-        alice.submit(Command::SelectDie(0));
+        alice.submit(Command::SelectDie(DieRef::Own(0)));
         alice.submit(Command::EndActivation);
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(shown_phase(&host), kyles_turn);
@@ -631,13 +632,13 @@ mod tests {
         assert_eq!(control(&alice), "You");
         assert_eq!(control(&host), r#"Waiting("Alice")"#);
 
-        host.submit(Command::SelectDie(0));
+        host.submit(Command::SelectDie(DieRef::Own(0)));
         assert!(
             !die_selected(&shown_phase(&host)),
             "Kyle cannot play Alice's explorer"
         );
 
-        alice.submit(Command::SelectDie(0));
+        alice.submit(Command::SelectDie(DieRef::Own(0)));
         assert!(
             die_selected(&shown_phase(&alice)),
             "before the host answers"
