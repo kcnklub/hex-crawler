@@ -148,7 +148,7 @@ impl HudLayout {
     /// starting at the hovered initiative card's left edge but kept on screen.
     pub fn enemy_card_popup(&self, anchor: Rect) -> [Rect; 2] {
         let s = self.scale;
-        let (face, gap, m) = (vec2(440.0, 610.0) * s, 10.0 * s, 10.0 * s);
+        let (face, gap, m) = (vec2(440.0, 660.0) * s, 10.0 * s, 10.0 * s);
         let width = 2.0 * face.x + gap;
         let x = anchor.x.min(self.screen.x - m - width).max(m);
         let y = self.top_bar.bottom() + 4.0 * s;

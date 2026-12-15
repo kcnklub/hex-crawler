@@ -178,6 +178,7 @@ async fn play() {
     let me = menu.name().to_string();
     // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
     let solo_hooks = [
+        "HEX_CRAWLER_HOVER",
         "HEX_CRAWLER_PICKCHECK",
         "HEX_CRAWLER_PROBE",
         "HEX_CRAWLER_SHOT",
@@ -331,6 +332,10 @@ async fn run_table(
 ) -> Option<String> {
     let pickcheck = std::env::var("HEX_CRAWLER_PICKCHECK").is_ok();
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
+    // `HEX_CRAWLER_HOVER=<n>`: the n-th initiative card shown, from 0, counts as hovered.
+    let hover_hook: Option<usize> = std::env::var("HEX_CRAWLER_HOVER")
+        .ok()
+        .map(|s| s.trim().parse().expect("HEX_CRAWLER_HOVER=<n>"));
     let mut play_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
@@ -410,7 +415,15 @@ async fn run_table(
                 draw_world(game, scenery, focus, &uses, aim.hover(), art, &view);
                 set_default_camera();
                 draw_nameplates(&play, &view, &hud);
-                draw_hud(&play, &hud, aim, art);
+                let hover_at = match hover_hook {
+                    Some(n) => hud
+                        .initiative_cards(game)
+                        .nth(n)
+                        .map(|(_, _, r)| r.center()),
+                    None => Some(cursor),
+                };
+                let hovered = hover_at.and_then(|at| hud.hovered_enemy(game, at));
+                draw_hud(&play, &hud, aim, art, hovered);
                 if let Some(label) = aim.label(&uses, game) {
                     draw_cursor_label(&label, cursor, &hud);
                 }

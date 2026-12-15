@@ -33,4 +33,6 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED` and `HEX_CRAWLER
 - `HEX_CRAWLER_FOCUS` aims the probe pose at the explorers.
 - `HEX_CRAWLER_SHOT=<path.png>` saves the Play screen, HUD included, and quits.
 - `HEX_CRAWLER_PICKCHECK` prints what a click on each unit's card hits, and quits.
+- `HEX_CRAWLER_HOVER=<n>` treats the n-th initiative card in the top bar, from 0, as hovered,
+  so an enemy's card popup shows. Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_STACK` puts the second explorer on the first one's hex.
