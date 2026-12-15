@@ -111,7 +111,10 @@ pub enum MenuHit {
     Party(PartyMode),
     Alone,
     Host,
+    /// Opens the address box in the Join button's place.
     Join,
+    /// Joins the table at the typed address.
+    Connect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +136,8 @@ pub struct Menu {
     notice: Option<String>,
     party_mode: PartyMode,
     screen: MenuScreen,
+    /// Whether the address box shows in the Join button's place.
+    joining: bool,
 }
 
 /// The name a fresh menu offers: the login name, else "Player".
@@ -144,7 +149,7 @@ pub fn default_name(login: Option<String>) -> String {
 }
 
 impl Menu {
-    /// Focus starts on the address, since a friend joining is the common case.
+    /// Focus starts on the name; Join moves it to the address box it opens.
     pub fn new(name: &str) -> Menu {
         let mut menu = Menu {
             name: String::new(),
@@ -153,10 +158,20 @@ impl Menu {
             notice: None,
             party_mode: PartyMode::default(),
             screen: MenuScreen::Title,
+            joining: false,
         };
         menu.paste(name);
-        menu.focus = Field::Address;
         menu
+    }
+
+    pub fn joining(&self) -> bool {
+        self.joining
+    }
+
+    /// Esc on the title screen: puts the Join button back in place of the address box.
+    pub fn close_join(&mut self) {
+        self.joining = false;
+        self.focus = Field::Name;
     }
 
     pub fn name(&self) -> &str {
@@ -256,14 +271,17 @@ impl Menu {
         }
     }
 
-    /// In the name box Enter moves on to the address; in the address box it joins.
+    /// In the name box Enter moves on to the address box when it shows; in the address box it
+    /// joins.
     pub fn enter(&mut self) -> Option<Choice> {
         match self.focus {
             Field::Name => {
-                self.focus = Field::Address;
+                if self.joining {
+                    self.focus = Field::Address;
+                }
                 None
             }
-            Field::Address => self.click(MenuHit::Join),
+            Field::Address => self.click(MenuHit::Connect),
         }
     }
 
@@ -277,6 +295,11 @@ impl Menu {
             }
             MenuHit::Party(mode) => {
                 self.party_mode = mode;
+                return None;
+            }
+            MenuHit::Join => {
+                self.joining = true;
+                self.focus = Field::Address;
                 return None;
             }
             _ => {}
@@ -301,13 +324,13 @@ impl Menu {
         let choice = match hit {
             MenuHit::Alone => Choice::Alone(name, Party::Random),
             MenuHit::Host => Choice::Host(name, Party::Random),
-            MenuHit::Join if address.is_empty() => {
+            MenuHit::Connect if address.is_empty() => {
                 self.notice = Some("Type the host's address, such as 192.168.1.20.".to_string());
                 self.focus = Field::Address;
                 return None;
             }
-            MenuHit::Join => Choice::Join(name, address),
-            MenuHit::Field(_) | MenuHit::Party(_) => return None,
+            MenuHit::Connect => Choice::Join(name, address),
+            MenuHit::Field(_) | MenuHit::Party(_) | MenuHit::Join => return None,
         };
         self.notice = None;
         Some(choice)
@@ -319,77 +342,108 @@ fn scale(screen: Vec2) -> f32 {
     (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6)
 }
 
+/// The title screen's third row: the Join button, or once it is clicked the address box and
+/// the Connect button in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JoinRow {
+    Button(Rect),
+    Address { address_box: Rect, connect: Rect },
+}
+
+/// The title screen, centred on a 1280x800 design.
 pub struct MenuLayout {
     pub scale: f32,
-    /// Text baselines.
+    /// Centres of the title's and the subtitle's baselines.
     pub title: Vec2,
-    pub name_label: Vec2,
-    pub address_label: Vec2,
-    pub notice: Vec2,
-    pub help: Vec2,
-    pub name_box: Rect,
+    pub subtitle: Vec2,
     pub alone: Rect,
     pub host: Rect,
-    pub address_box: Rect,
-    pub join: Rect,
-    /// The party toggle's two halves.
+    pub join: JoinRow,
+    /// The party toggle's two cards.
     pub random_party: Rect,
     pub choose_party: Rect,
+    /// Centre of the notice pill.
+    pub notice: Vec2,
+    /// Baseline of "Playing as", left of the name box.
+    pub name_label: Vec2,
+    pub name_box: Rect,
+    /// Centre of the help line's baseline.
+    pub help: Vec2,
 }
 
 impl MenuLayout {
-    pub fn new(screen: Vec2) -> MenuLayout {
+    pub fn new(screen: Vec2, joining: bool) -> MenuLayout {
         let s = scale(screen);
-        let left = screen.x / 2.0 - 260.0 * s;
-        let top = screen.y / 2.0 - 200.0 * s;
-        let at = |x: f32, y: f32| vec2(left + x * s, top + y * s);
+        let cx = screen.x / 2.0;
+        let top = screen.y / 2.0 - 400.0 * s;
+        let at = |x: f32, y: f32| vec2(cx + x * s, top + y * s);
         let rect =
-            |x: f32, y: f32, w: f32, h: f32| Rect::new(left + x * s, top + y * s, w * s, h * s);
+            |x: f32, y: f32, w: f32, h: f32| Rect::new(cx + x * s, top + y * s, w * s, h * s);
+        let join = if joining {
+            JoinRow::Address {
+                address_box: rect(-190.0, 422.0, 268.0, 54.0),
+                connect: rect(90.0, 422.0, 100.0, 54.0),
+            }
+        } else {
+            JoinRow::Button(rect(-190.0, 422.0, 380.0, 54.0))
+        };
         MenuLayout {
             scale: s,
-            title: at(0.0, 0.0),
-            name_label: at(0.0, 70.0),
-            name_box: rect(0.0, 84.0, 520.0, 44.0),
-            random_party: rect(0.0, 140.0, 250.0, 34.0),
-            choose_party: rect(270.0, 140.0, 250.0, 34.0),
-            alone: rect(0.0, 184.0, 250.0, 50.0),
-            host: rect(270.0, 184.0, 250.0, 50.0),
-            address_label: at(0.0, 280.0),
-            address_box: rect(0.0, 294.0, 380.0, 44.0),
-            join: rect(400.0, 294.0, 120.0, 44.0),
-            notice: at(0.0, 380.0),
-            help: at(0.0, 420.0),
+            title: at(0.0, 196.0),
+            subtitle: at(0.0, 252.0),
+            alone: rect(-190.0, 290.0, 380.0, 54.0),
+            host: rect(-190.0, 356.0, 380.0, 54.0),
+            join,
+            random_party: rect(-190.0, 516.0, 184.0, 62.0),
+            choose_party: rect(6.0, 516.0, 184.0, 62.0),
+            notice: at(0.0, 618.0),
+            name_label: at(-190.0, 690.0),
+            name_box: rect(-80.0, 666.0, 270.0, 38.0),
+            help: at(0.0, 770.0),
         }
     }
 
     pub fn hit(&self, mouse: Vec2) -> Option<MenuHit> {
+        let join: &[(Rect, MenuHit)] = &match self.join {
+            JoinRow::Button(r) => vec![(r, MenuHit::Join)],
+            JoinRow::Address {
+                address_box,
+                connect,
+            } => vec![
+                (address_box, MenuHit::Field(Field::Address)),
+                (connect, MenuHit::Connect),
+            ],
+        };
         [
             (self.name_box, MenuHit::Field(Field::Name)),
-            (self.address_box, MenuHit::Field(Field::Address)),
             (self.random_party, MenuHit::Party(PartyMode::Random)),
             (self.choose_party, MenuHit::Party(PartyMode::Choose)),
             (self.alone, MenuHit::Alone),
             (self.host, MenuHit::Host),
-            (self.join, MenuHit::Join),
         ]
-        .into_iter()
+        .iter()
+        .chain(join)
         .find(|(rect, _)| rect.contains(mouse))
-        .map(|(_, hit)| hit)
+        .map(|&(_, hit)| hit)
     }
 }
 
-/// The character select screen: a portrait tile per `ROSTER` explorer, the picked party's
-/// seats, the shown explorer's details, and the buttons. Design size 1280x800, centred.
+/// The character select screen: a tall card per `ROSTER` explorer, the picked party's seats,
+/// the shown explorer's ability cards, and the buttons. Design size 1280x800, centred.
 pub struct SelectLayout {
     pub scale: f32,
     /// Text baselines.
     pub title: Vec2,
+    pub subtitle: Vec2,
     pub notice: Vec2,
     /// One per `ROSTER` explorer, in roster order.
     pub tiles: Vec<Rect>,
     /// The picked explorers in pick order.
     pub seats: [Rect; PARTY_SIZE],
+    /// The shown explorer's name and dice, over its ability cards.
     pub detail: Rect,
+    /// Where the shown explorer's ability cards go, dealt as in the hand.
+    pub detail_cards: Rect,
     pub back: Rect,
     pub clear: Rect,
     pub random_fill: Rect,
@@ -400,26 +454,28 @@ impl SelectLayout {
     pub fn new(screen: Vec2) -> SelectLayout {
         let s = scale(screen);
         let left = screen.x / 2.0 - 480.0 * s;
-        let top = screen.y / 2.0 - 340.0 * s;
+        let top = screen.y / 2.0 - 372.0 * s;
         let rect =
             |x: f32, y: f32, w: f32, h: f32| Rect::new(left + x * s, top + y * s, w * s, h * s);
         let n = ROSTER.characters().len() as f32;
-        let gap = 12.0;
+        let gap = 10.0;
         let tile_w = (960.0 - (n - 1.0) * gap) / n;
         let seat_w = (960.0 - (PARTY_SIZE as f32 - 1.0) * gap) / PARTY_SIZE as f32;
         SelectLayout {
             scale: s,
-            title: vec2(left, top + 30.0 * s),
+            title: vec2(left, top + 34.0 * s),
+            subtitle: vec2(left, top + 58.0 * s),
             tiles: (0..ROSTER.characters().len())
-                .map(|i| rect(i as f32 * (tile_w + gap), 50.0, tile_w, 160.0))
+                .map(|i| rect(i as f32 * (tile_w + gap), 84.0, tile_w, 206.0))
                 .collect(),
-            seats: std::array::from_fn(|i| rect(i as f32 * (seat_w + gap), 226.0, seat_w, 44.0)),
-            detail: rect(0.0, 286.0, 960.0, 300.0),
-            back: rect(0.0, 604.0, 150.0, 50.0),
-            clear: rect(166.0, 604.0, 150.0, 50.0),
-            random_fill: rect(332.0, 604.0, 200.0, 50.0),
-            begin: rect(760.0, 604.0, 200.0, 50.0),
-            notice: vec2(left, top + 682.0 * s),
+            seats: std::array::from_fn(|i| rect(i as f32 * (seat_w + gap), 312.0, seat_w, 60.0)),
+            detail: rect(0.0, 390.0, 960.0, 236.0),
+            detail_cards: rect(250.0, 412.0, 690.0, 196.0),
+            back: rect(0.0, 644.0, 150.0, 50.0),
+            clear: rect(162.0, 644.0, 150.0, 50.0),
+            random_fill: rect(324.0, 644.0, 190.0, 50.0),
+            begin: rect(740.0, 644.0, 220.0, 50.0),
+            notice: vec2(left + 480.0 * s, top + 724.0 * s),
         }
     }
 
@@ -439,14 +495,18 @@ impl SelectLayout {
     }
 }
 
+/// Room for this many players' name plates.
+pub const LOBBY_PLATES: usize = 8;
+
 pub struct LobbyLayout {
     pub scale: f32,
     /// Text baselines.
     pub title: Vec2,
-    pub address: Vec2,
-    /// Player row `i` sits at `first_row + i * row_step` down.
-    pub first_row: Vec2,
-    pub row_step: f32,
+    pub address_label: Vec2,
+    /// The box showing the address friends join at.
+    pub address_box: Rect,
+    /// One name plate per seat, in deal order.
+    pub plates: [Rect; LOBBY_PLATES],
     pub hint: Vec2,
     /// The host's Start button. Joiners see the waiting line in its place.
     pub start: Rect,
@@ -456,15 +516,20 @@ impl LobbyLayout {
     pub fn new(screen: Vec2) -> LobbyLayout {
         let s = scale(screen);
         let left = screen.x / 2.0 - 300.0 * s;
-        let top = screen.y / 2.0 - 220.0 * s;
+        let top = screen.y / 2.0 - 320.0 * s;
+        let rect =
+            |x: f32, y: f32, w: f32, h: f32| Rect::new(left + x * s, top + y * s, w * s, h * s);
         LobbyLayout {
             scale: s,
-            title: vec2(left, top),
-            address: vec2(left, top + 40.0 * s),
-            first_row: vec2(left, top + 100.0 * s),
-            row_step: 30.0 * s,
-            hint: vec2(left, top + 360.0 * s),
-            start: Rect::new(left, top + 390.0 * s, 200.0 * s, 50.0 * s),
+            title: vec2(left, top + 40.0 * s),
+            address_label: vec2(left, top + 84.0 * s),
+            address_box: rect(0.0, 96.0, 600.0, 46.0),
+            plates: std::array::from_fn(|i| {
+                let (col, row) = (i % 2, i / 2);
+                rect(col as f32 * 306.0, 170.0 + row as f32 * 60.0, 294.0, 50.0)
+            }),
+            hint: vec2(left, top + 432.0 * s),
+            start: rect(380.0, 460.0, 220.0, 54.0),
         }
     }
 }
@@ -525,7 +590,10 @@ mod tests {
     #[test]
     fn typing_goes_to_the_focused_box_and_clicking_a_box_moves_focus() {
         let mut menu = Menu::new("Kyle");
-        assert_eq!(menu.focus(), Field::Address);
+        assert_eq!(menu.focus(), Field::Name);
+        assert_eq!(menu.click(MenuHit::Join), None);
+        assert!(menu.joining());
+        assert_eq!(menu.focus(), Field::Address, "Join opens the address box");
         typed(&mut menu, "10.0.0.5");
         assert_eq!(menu.address(), "10.0.0.5");
         menu.click(MenuHit::Field(Field::Name));
@@ -537,6 +605,7 @@ mod tests {
     fn boxes_stop_at_their_limit_and_ignore_control_keys() {
         let mut menu = Menu::new(&"n".repeat(40));
         assert_eq!(menu.name().len(), MAX_NAME_LEN);
+        menu.click(MenuHit::Join);
         typed(&mut menu, &"9".repeat(100));
         assert_eq!(menu.address().len(), MAX_ADDRESS_LEN);
         menu.click(MenuHit::Field(Field::Name));
@@ -547,6 +616,7 @@ mod tests {
     #[test]
     fn backspace_removes_one_char_and_does_nothing_when_empty() {
         let mut menu = Menu::new("Kyle");
+        menu.click(MenuHit::Join);
         typed(&mut menu, "1é");
         menu.backspace();
         assert_eq!(menu.address(), "1");
@@ -559,6 +629,7 @@ mod tests {
     #[test]
     fn paste_takes_the_first_line_trimmed() {
         let mut menu = Menu::new("Kyle");
+        menu.click(MenuHit::Join);
         menu.paste("  100.101.4.7:47474 \nsecond line");
         assert_eq!(menu.address(), "100.101.4.7:47474");
     }
@@ -570,7 +641,12 @@ mod tests {
         assert_eq!(menu.notice(), Some("Type a name first."));
         assert_eq!(menu.focus(), Field::Name);
         typed(&mut menu, "Alice");
-        assert_eq!(menu.click(MenuHit::Join), None);
+        assert_eq!(
+            menu.click(MenuHit::Join),
+            None,
+            "Join only opens the address box"
+        );
+        assert_eq!(menu.click(MenuHit::Connect), None);
         assert!(menu.notice().unwrap().contains("address"));
         assert_eq!(menu.focus(), Field::Address);
         assert_eq!(menu.enter(), None);
@@ -628,9 +704,10 @@ mod tests {
     fn join_never_opens_the_select_screen() {
         let mut menu = Menu::new("Kyle");
         menu.click(MenuHit::Party(PartyMode::Choose));
+        menu.click(MenuHit::Join);
         typed(&mut menu, "10.0.0.5");
         assert_eq!(
-            menu.click(MenuHit::Join),
+            menu.click(MenuHit::Connect),
             Some(Choice::Join("Kyle".into(), "10.0.0.5".into()))
         );
     }
@@ -690,11 +767,17 @@ mod tests {
     }
 
     #[test]
-    fn enter_in_the_name_box_moves_to_the_address() {
+    fn enter_in_the_name_box_moves_to_the_address_once_it_shows() {
         let mut menu = Menu::new("Kyle");
+        assert_eq!(menu.enter(), None);
+        assert_eq!(menu.focus(), Field::Name, "no address box yet");
+        menu.click(MenuHit::Join);
         menu.click(MenuHit::Field(Field::Name));
         assert_eq!(menu.enter(), None);
         assert_eq!(menu.focus(), Field::Address);
+        menu.close_join();
+        assert!(!menu.joining());
+        assert_eq!(menu.focus(), Field::Name);
     }
 
     #[test]
@@ -704,38 +787,51 @@ mod tests {
         assert_eq!(default_name(None), "Player");
     }
 
+    fn on_screen(r: Rect, w: f32, h: f32) -> bool {
+        let screen = Rect::new(0.0, 0.0, w, h);
+        screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom()))
+    }
+
+    fn apart(rects: &[Rect], what: &str) {
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                assert!(a.intersect(*b).is_none(), "{what}: {a:?} overlaps {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn menu_rects_are_on_screen_apart_and_hit_where_drawn() {
         for (w, h) in SIZES {
-            let l = MenuLayout::new(vec2(w, h));
-            let screen = Rect::new(0.0, 0.0, w, h);
-            let rects = [
-                l.name_box,
-                l.random_party,
-                l.choose_party,
-                l.alone,
-                l.host,
-                l.address_box,
-                l.join,
-            ];
-            for r in &rects {
-                assert!(
-                    screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
-                    "{w}x{h} {r:?}"
-                );
-            }
-            for (i, a) in rects.iter().enumerate() {
-                for b in &rects[i + 1..] {
-                    assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
+            for joining in [false, true] {
+                let l = MenuLayout::new(vec2(w, h), joining);
+                let mut rects = vec![l.name_box, l.random_party, l.choose_party, l.alone, l.host];
+                match l.join {
+                    JoinRow::Button(r) => {
+                        assert_eq!(l.hit(r.center()), Some(MenuHit::Join));
+                        rects.push(r);
+                    }
+                    JoinRow::Address {
+                        address_box,
+                        connect,
+                    } => {
+                        assert_eq!(
+                            l.hit(address_box.center()),
+                            Some(MenuHit::Field(Field::Address))
+                        );
+                        assert_eq!(l.hit(connect.center()), Some(MenuHit::Connect));
+                        rects.extend([address_box, connect]);
+                    }
                 }
+                for r in &rects {
+                    assert!(on_screen(*r, w, h), "{w}x{h} {r:?}");
+                }
+                apart(&rects, &format!("{w}x{h}"));
+                assert!(l.help.y < h && l.title.y > 0.0, "{w}x{h}");
+                assert!(l.name_label.y > l.notice.y && l.notice.y > l.random_party.bottom());
+                assert_eq!(l.hit(l.host.center()), Some(MenuHit::Host));
+                assert_eq!(l.hit(vec2(1.0, 1.0)), None);
             }
-            assert!(l.help.y < h && l.title.y > 0.0, "{w}x{h}");
-            assert_eq!(l.hit(l.host.center()), Some(MenuHit::Host));
-            assert_eq!(
-                l.hit(l.address_box.center()),
-                Some(MenuHit::Field(Field::Address))
-            );
-            assert_eq!(l.hit(vec2(1.0, 1.0)), None);
         }
     }
 
@@ -743,21 +839,15 @@ mod tests {
     fn select_rects_are_on_screen_apart_and_hit_where_drawn() {
         for (w, h) in SIZES {
             let l = SelectLayout::new(vec2(w, h));
-            let screen = Rect::new(0.0, 0.0, w, h);
             let mut rects = l.tiles.clone();
             rects.extend(l.seats);
             rects.extend([l.detail, l.back, l.clear, l.random_fill, l.begin]);
             for r in &rects {
-                assert!(
-                    screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
-                    "{w}x{h} {r:?}"
-                );
+                assert!(on_screen(*r, w, h), "{w}x{h} {r:?}");
             }
-            for (i, a) in rects.iter().enumerate() {
-                for b in &rects[i + 1..] {
-                    assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
-                }
-            }
+            apart(&rects, &format!("{w}x{h}"));
+            let d = l.detail_cards;
+            assert!(l.detail.contains(d.point()) && l.detail.contains(vec2(d.right(), d.bottom())));
             assert_eq!(l.tiles.len(), ROSTER.characters().len());
             assert!(
                 l.tiles.iter().all(|t| t.h >= t.w),
@@ -773,12 +863,17 @@ mod tests {
     }
 
     #[test]
-    fn the_lobby_fits_eight_players_above_the_hint_and_start_on_screen() {
+    fn the_lobby_fits_eight_plates_above_the_hint_and_start_on_screen() {
         for (w, h) in SIZES {
             let l = LobbyLayout::new(vec2(w, h));
-            assert!(l.first_row.y + 8.0 * l.row_step <= l.hint.y, "{w}x{h}");
-            assert!(l.hint.y < l.start.y && l.start.bottom() <= h && l.title.y > 0.0);
-            assert!(l.start.x >= 0.0 && l.start.right() <= w, "{w}x{h}");
+            let mut rects = vec![l.address_box, l.start];
+            rects.extend(l.plates);
+            for r in &rects {
+                assert!(on_screen(*r, w, h), "{w}x{h} {r:?}");
+            }
+            apart(&rects, &format!("{w}x{h}"));
+            assert!(l.plates.iter().all(|p| p.bottom() < l.hint.y), "{w}x{h}");
+            assert!(l.hint.y < l.start.y && l.title.y > 0.0, "{w}x{h}");
         }
     }
 

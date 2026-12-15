@@ -259,7 +259,7 @@ mod tests {
         assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
         assert_eq!(wounds(&game, 1), (1, 1));
         assert_eq!(game.threat.level(), 3);
-        assert!(!game.log.iter().any(|l| l.starts_with("Threat level")));
+        assert!(!game.log.iter().any(|l| l.text.starts_with("Threat level")));
     }
 
     #[test]

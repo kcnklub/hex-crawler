@@ -195,7 +195,7 @@ mod tests {
             .log
             .iter()
             .filter(|l| *l == "Ur-Ghul 2 rushes" || *l == "Ur-Ghul 2 charges")
-            .map(String::as_str)
+            .map(|l| l.text.as_str())
             .collect();
         assert_eq!(moves, ["Ur-Ghul 2 rushes", "Ur-Ghul 2 charges"]);
         assert_eq!(game.unit(2).unwrap().pos, h(1));
@@ -272,7 +272,7 @@ mod tests {
         let strikes = game
             .log
             .iter()
-            .filter(|l| l.starts_with("Ur-Ghul 3 ") && l.contains(" Explorer "))
+            .filter(|l| l.text.starts_with("Ur-Ghul 3 ") && l.text.contains(" Explorer "))
             .count();
         assert_eq!(strikes, 1, "no roll is made with nobody in reach");
         assert_eq!(wounds(&game, 2), (0, 0));

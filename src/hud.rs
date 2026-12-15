@@ -1,5 +1,5 @@
-//! HUD geometry, click and wheel resolution, the log's scroll, and whether each of the active
-//! explorer's abilities is usable now. Pure: no drawing, no device reads.
+//! HUD geometry, click and wheel resolution, the log drawer's scroll and the fading log feed,
+//! and whether each of the active explorer's abilities is usable now. Pure: no drawing, no device reads.
 
 use std::ops::Range;
 
@@ -9,105 +9,160 @@ use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, MAX_ABILITIES, Target};
 use crate::attack::Chance;
-use crate::drone::Threat;
 use crate::enemy::Card;
-use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Stats, Turn, stats};
+use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Turn, stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
 
-/// Everything the HUD occupies, derived from the live window size. Drawing and hit-testing
-/// both read these rects, so they cannot disagree. Design size is 1280x800 (`scale == 1`).
+/// Everything the HUD occupies, derived from the live window size and whether the log drawer is
+/// open. Drawing and hit-testing both read these rects, so they cannot disagree. Design size is
+/// 1280x800 (`scale == 1`).
 #[derive(Clone, Copy, Debug)]
 pub struct HudLayout {
     pub screen: Vec2,
     pub scale: f32,
+    /// The initiative strip across the top.
     pub top_bar: Rect,
-    pub side_panel: Rect,
-    /// Bottom strip holding the dice, End button and help lines.
-    pub tray: Rect,
+    /// The player's hand along the bottom: medallion, dice, ability cards, Destiny and End.
+    pub hand: Rect,
+    /// The active explorer's round portrait; the name and wound track sit under it.
+    pub medallion: Rect,
     pub dice: [Rect; MAX_ACTION_DICE],
-    pub end_button: Rect,
-    /// The round's Destiny pool, right of the End button and its label.
+    /// Where the ability cards go; `ability_cards` deals them out across it.
+    pub cards: Rect,
+    /// The round's Destiny pool, above the End button.
     pub destiny: [Rect; DESTINY_DICE],
-    /// Baselines of the Destiny label's two lines: its name, then how many are used.
-    pub destiny_label: [Vec2; 2],
-    /// Baselines of the two help lines (game controls, camera controls), under the dice.
-    pub help: [Vec2; 2],
-    /// Where the mouse wheel scrolls the log instead of zooming. For now the whole side panel.
-    pub log: Rect,
+    /// Baseline of the Destiny label, left edge of the tray.
+    pub destiny_label: Vec2,
+    pub end_button: Rect,
+    /// The row of key caps over the board's bottom right, left of the log tab.
+    pub help: Rect,
+    /// The small tab that opens and closes the log drawer.
+    pub log_tab: Rect,
+    /// The newest log lines float here, over the board's bottom left, bottom row last.
+    pub feed: Rect,
+    /// The open log drawer, where the wheel scrolls the log. `None` while it is closed.
+    pub log: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
     Die(DieRef),
     EndButton,
-    /// The log: the wheel scrolls it, and a click does nothing.
+    /// The log tab: a click opens or closes the drawer.
+    LogTab,
+    /// The open log drawer: the wheel scrolls it, and a click does nothing.
     Log,
-    /// Bars and panel: swallow the click so it never reaches the board.
+    /// Bars and hand: swallow the click so it never reaches the board.
     Chrome,
 }
 
+/// Log lines the feed shows at most, and the drawer's row height and header, at scale 1.
+pub const FEED_LINES: usize = 4;
+const LOG_ROW: f32 = 21.0;
+const LOG_HEADER: f32 = 46.0;
+/// Widest and narrowest an ability card gets at scale 1. Below the narrowest they overlap.
+const MAX_CARD_W: f32 = 160.0;
+const MIN_CARD_W: f32 = 112.0;
+const CARD_GAP: f32 = 8.0;
+
 impl HudLayout {
-    pub fn new(screen: Vec2) -> HudLayout {
+    pub fn new(screen: Vec2, log_open: bool) -> HudLayout {
         let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
-        let m = 10.0 * s;
-        let top_bar = Rect::new(0.0, 0.0, screen.x, 96.0 * s);
-        let die = 64.0 * s;
-        let dice_y = screen.y - 118.0 * s;
+        let m = 16.0 * s;
+        let top_bar = Rect::new(0.0, 0.0, screen.x, 80.0 * s);
+        let hand = Rect::new(0.0, screen.y - 190.0 * s, screen.x, 190.0 * s);
+        let y = hand.y;
+        let medallion = Rect::new(m + 14.0 * s, y + 14.0 * s, 100.0 * s, 100.0 * s);
+        let die = 62.0 * s;
+        let dice_x = m + 140.0 * s;
         let dice = std::array::from_fn(|i| {
-            Rect::new(30.0 * s + i as f32 * (die + 12.0 * s), dice_y, die, die)
+            Rect::new(dice_x + i as f32 * (die + 8.0 * s), y + 62.0 * s, die, die)
         });
-        let end_x = dice[MAX_ACTION_DICE - 1].right() + 24.0 * s;
-        let panel_w = (400.0 * s).min(0.4 * screen.x);
-        let panel_top = top_bar.h + m;
-        let tray = Rect::new(0.0, dice_y - m, screen.x, screen.y - dice_y + m);
-        let end_button = Rect::new(end_x, dice_y + 10.0 * s, 190.0 * s, 44.0 * s);
-        let label_x = end_button.right() + 30.0 * s;
-        let small_die = 44.0 * s;
+        let tray_w = 190.0 * s;
+        let tray_x = screen.x - m - tray_w;
+        let small_die = 32.0 * s;
         let destiny = std::array::from_fn(|i| {
             Rect::new(
-                label_x + 84.0 * s + i as f32 * (small_die + 8.0 * s),
-                end_button.y,
+                tray_x + i as f32 * (small_die + 7.5 * s),
+                y + 46.0 * s,
                 small_die,
                 small_die,
             )
         });
-        let side_panel = Rect::new(
-            screen.x - panel_w - m,
-            panel_top,
-            panel_w,
-            tray.y - m - panel_top,
+        let end_button = Rect::new(tray_x, y + 104.0 * s, tray_w, 62.0 * s);
+        let cards_x = dice[MAX_ACTION_DICE - 1].right() + 18.0 * s;
+        let cards = Rect::new(
+            cards_x,
+            y + 16.0 * s,
+            (tray_x - 18.0 * s - cards_x).max(MIN_CARD_W * s),
+            162.0 * s,
+        );
+        let log_tab = Rect::new(screen.x - m - 74.0 * s, y - 34.0 * s, 74.0 * s, 26.0 * s);
+        let help_w = 440.0 * s;
+        let help = Rect::new(log_tab.x - 10.0 * s - help_w, log_tab.y, help_w, log_tab.h);
+        let feed_h = FEED_LINES as f32 * LOG_ROW * s;
+        let feed = Rect::new(
+            m,
+            y - 12.0 * s - feed_h,
+            (help.x - 2.0 * m).max(0.0),
+            feed_h,
+        );
+        let log_top = top_bar.bottom() + 10.0 * s;
+        let log_w = (380.0 * s).min(0.5 * screen.x);
+        let drawer = Rect::new(
+            screen.x - m - log_w,
+            log_top,
+            log_w,
+            (log_tab.y - 8.0 * s - log_top).max(LOG_HEADER * s),
         );
         HudLayout {
             screen,
             scale: s,
             top_bar,
-            side_panel,
-            log: side_panel,
-            tray,
+            hand,
+            medallion,
             dice,
-            end_button,
+            cards,
             destiny,
-            destiny_label: [
-                vec2(label_x, end_button.y + 18.0 * s),
-                vec2(label_x, end_button.y + 40.0 * s),
-            ],
-            help: [
-                vec2(20.0 * s, screen.y - 30.0 * s),
-                vec2(20.0 * s, screen.y - 10.0 * s),
-            ],
+            destiny_label: vec2(tray_x, y + 32.0 * s),
+            end_button,
+            help,
+            log_tab,
+            feed,
+            log: log_open.then_some(drawer),
         }
     }
 
-    /// The part of the window left for the 3D picture: between the bars, left of the panel.
+    /// The part of the window left for the 3D picture: the full width between the bars.
     pub fn canvas(&self) -> Canvas {
         let top = self.top_bar.bottom();
-        let bottom = self.tray.y;
         Canvas {
             size: self.screen,
-            stage: Rect::new(0.0, top, self.side_panel.x, (bottom - top).max(1.0)),
+            stage: Rect::new(0.0, top, self.screen.x, (self.hand.y - top).max(1.0)),
         }
+    }
+
+    /// One rect per ability card, left to right across `cards`. They share the room up to
+    /// `MAX_CARD_W` each, and overlap once they would be narrower than `MIN_CARD_W`.
+    pub fn ability_cards(&self, n: usize) -> Vec<Rect> {
+        deal_cards(self.cards, n, self.scale)
+    }
+
+    /// How many wrapped rows the open drawer shows under its header.
+    pub fn log_rows(&self) -> usize {
+        self.log.map_or(0, |r| {
+            ((r.h - LOG_HEADER * self.scale) / self.log_step()).max(0.0) as usize
+        })
+    }
+
+    pub fn log_step(&self) -> f32 {
+        LOG_ROW * self.scale
+    }
+
+    pub fn log_header(&self) -> f32 {
+        LOG_HEADER * self.scale
     }
 
     pub fn hit(&self, mouse: Vec2) -> Option<HudHit> {
@@ -120,17 +175,21 @@ impl HudLayout {
         if self.end_button.contains(mouse) {
             return Some(HudHit::EndButton);
         }
-        if self.log.contains(mouse) {
+        if self.log_tab.contains(mouse) {
+            return Some(HudHit::LogTab);
+        }
+        if self.log.is_some_and(|r| r.contains(mouse)) {
             return Some(HudHit::Log);
         }
-        [self.top_bar, self.side_panel, self.tray]
+        [self.top_bar, self.hand]
             .iter()
             .any(|r| r.contains(mouse))
             .then_some(HudHit::Chrome)
     }
 
-    /// Splits this frame's wheel between the log and the camera: over the log it scrolls the
-    /// log by whole rows (positive is toward older lines) and the camera gets none of it.
+    /// Splits this frame's wheel between the log and the camera: over the open drawer it
+    /// scrolls the log by whole rows (positive is toward older lines) and the camera gets none
+    /// of it.
     pub fn split_wheel(&self, cursor: Vec2, wheel: f32) -> (i32, f32) {
         if self.hit(cursor) == Some(HudHit::Log) {
             ((wheel * LOG_ROWS_PER_NOTCH).round() as i32, 0.0)
@@ -153,8 +212,8 @@ impl HudLayout {
             .filter(|&(_, &turn)| !game.members(turn).is_empty())
             .enumerate()
             .map(move |(slot, (i, &turn))| {
-                let x = 130.0 * s + slot as f32 * 72.0 * s;
-                (i, turn, Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s))
+                let x = 150.0 * s + slot as f32 * 58.0 * s;
+                (i, turn, Rect::new(x, 6.0 * s, 50.0 * s, 72.0 * s))
             })
     }
 
@@ -180,47 +239,25 @@ impl HudLayout {
             Rect::new(x + face.x + gap, y, face.x, face.y),
         ]
     }
-
-    pub fn panel_text(&self) -> PanelText {
-        let (s, p) = (self.scale, self.side_panel);
-        PanelText {
-            x: p.x + 14.0 * s,
-            width: p.w - 28.0 * s,
-            size: 18.0 * s,
-            rule_step: 20.0 * s,
-            log_step: 22.0 * s,
-            log_top: p.y + 60.0 * s,
-            bottom: p.bottom(),
-            scale: s,
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct PanelText {
-    pub x: f32,
-    pub width: f32,
-    pub size: f32,
-    pub rule_step: f32,
-    pub log_step: f32,
-    pub log_top: f32,
-    bottom: f32,
-    scale: f32,
-}
-
-impl PanelText {
-    pub fn rules_top(&self, rule_rows: usize) -> f32 {
-        self.bottom - 12.0 * self.scale - (rule_rows as f32 - 1.0) * self.rule_step
+/// `n` card rects across `area`, as `HudLayout::ability_cards` describes. Shared with the
+/// select screen, so its cards match the hand's.
+pub fn deal_cards(area: Rect, n: usize, s: f32) -> Vec<Rect> {
+    if n == 0 {
+        return Vec::new();
     }
-
-    pub fn status_y(&self, rule_rows: usize) -> f32 {
-        self.rules_top(rule_rows) - 34.0 * self.scale
-    }
-
-    pub fn log_rows(&self, rule_rows: usize) -> usize {
-        let room = self.status_y(rule_rows) - 30.0 * self.scale - self.log_top;
-        (room / self.log_step + 1.0) as usize
-    }
+    let gap = CARD_GAP * s;
+    let fair = (area.w - (n - 1) as f32 * gap) / n as f32;
+    let w = fair.clamp(MIN_CARD_W * s, MAX_CARD_W * s).min(area.w);
+    let step = if fair >= MIN_CARD_W * s || n == 1 {
+        w + gap
+    } else {
+        (area.w - w) / (n - 1) as f32
+    };
+    (0..n)
+        .map(|i| Rect::new(area.x + i as f32 * step, area.y, w, area.h))
+        .collect()
 }
 
 const LOG_ROWS_PER_NOTCH: f32 = 3.0;
@@ -262,16 +299,43 @@ pub fn visible_log_rows(total_rows: usize, window_rows: usize, rows_up: usize) -
     end.saturating_sub(window_rows)..end
 }
 
-/// The shown explorer's rules, then one line per enemy kind in `enemies`.
-pub fn panel_rules(explorer: Option<Stats>, enemies: &[&Card], threat: Threat) -> Vec<String> {
-    explorer
-        .into_iter()
-        .flat_map(|s| {
-            std::iter::once(format!("{}:", s.name))
-                .chain(s.loadout().into_iter().flat_map(|l| l.rules_lines()))
-        })
-        .chain(enemies.iter().map(|card| card.rules_line(threat)))
-        .collect()
+/// Seconds a new line stays in the feed at full strength, then how long it takes to fade.
+const FEED_HOLD: f64 = 5.0;
+const FEED_FADE: f64 = 1.5;
+
+/// When each of the newest log lines arrived, so the feed over the board can fade them out.
+#[derive(Clone, Debug, Default)]
+pub struct LogFeed {
+    /// The log's length when `update` last saw it.
+    seen: usize,
+    /// Arrival times of the newest `FEED_LINES` lines, oldest first.
+    arrived: Vec<f64>,
+}
+
+impl LogFeed {
+    /// Once per frame with the log's length and the clock in seconds.
+    pub fn update(&mut self, lines: usize, now: f64) {
+        if lines < self.seen {
+            *self = LogFeed::default();
+        }
+        let new = lines - self.seen;
+        self.arrived.extend(std::iter::repeat_n(now, new));
+        let extra = self.arrived.len().saturating_sub(FEED_LINES);
+        self.arrived.drain(..extra);
+        self.seen = lines;
+    }
+
+    /// The lines still showing, oldest first: each one's index in the log and its opacity.
+    pub fn shown(&self, now: f64) -> Vec<(usize, f32)> {
+        let first = self.seen - self.arrived.len();
+        (self.arrived.iter().enumerate())
+            .filter_map(|(k, &at)| {
+                let age = now - at;
+                let alpha = 1.0 - ((age - FEED_HOLD) / FEED_FADE).clamp(0.0, 1.0);
+                (alpha > 0.0).then_some((first + k, alpha as f32))
+            })
+            .collect()
+    }
 }
 
 /// Whether one of the active explorer's abilities can be used with the selected die right now.
@@ -428,7 +492,7 @@ impl Aim {
                 chosen: Some(u), ..
             } => Some(Command::Use(u)),
             Aim::Board { chosen: None, .. }
-            | Aim::Hud(HudHit::Chrome | HudHit::Log)
+            | Aim::Hud(HudHit::Chrome | HudHit::Log | HudHit::LogTab)
             | Aim::Nothing => None,
         }
     }
@@ -447,8 +511,6 @@ impl Aim {
         }
     }
 
-    /// The cursor label: the ability a click will use, then each other ability that fits the same
-    /// target with the key to hold for it, such as "Attack, hold C: Heavy attack".
     /// The roll a click here would make: the attack chosen against the unit under the cursor,
     /// its distance from the active explorer, and the chances for that distance.
     pub fn odds(self, game: &Game) -> Option<TargetOdds> {
@@ -477,15 +539,31 @@ impl Aim {
         })
     }
 
-    pub fn label(self, uses: &[AbilityUse], game: &Game) -> Option<String> {
+    /// The cursor label's rows: the ability a click will use, with the odds when it attacks a
+    /// unit, as in "Flamer, 2 hexes: 67% hit, 33% crit"; then each other ability that fits the
+    /// same target with the key to hold for it, as in "hold C: Heavy attack". Empty when a
+    /// click does nothing.
+    pub fn label(self, uses: &[AbilityUse], game: &Game) -> Vec<String> {
         let Aim::Board {
             chosen: Some(chosen),
             ..
         } = self
         else {
-            return None;
+            return Vec::new();
         };
-        let abilities = game.active_loadout()?.abilities();
+        let Some(abilities) = game.active_loadout().map(|l| l.abilities()) else {
+            return Vec::new();
+        };
+        let name = abilities[chosen.ability].name;
+        let first = match self.odds(game) {
+            Some(o) => format!(
+                "{name}, {}: {}% hit, {}% crit",
+                hexes(o.distance),
+                o.hit.percent(),
+                o.crit.percent()
+            ),
+            None => name.to_string(),
+        };
         let others = uses
             .iter()
             .filter(|u| u.target == chosen.target && u.ability != chosen.ability)
@@ -493,18 +571,7 @@ impl Aim {
                 let key = ABILITY_KEYS[u.ability].1;
                 format!("hold {key}: {}", abilities[u.ability].name)
             });
-        let name = abilities[chosen.ability].name;
-        let first = match self.odds(game) {
-            Some(o) => format!(
-                "{name} ({}: {}% hit, {}% crit)",
-                hexes(o.distance),
-                o.hit.percent(),
-                o.crit.percent()
-            ),
-            None => name.to_string(),
-        };
-        let parts: Vec<String> = std::iter::once(first).chain(others).collect();
-        Some(parts.join(", "))
+        std::iter::once(first).chain(others).collect()
     }
 }
 
@@ -533,7 +600,6 @@ pub fn wrap(line: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<Stri
 mod tests {
     use super::*;
     use crate::board::Board;
-    use crate::drone;
     use crate::enemy_turn::testing::wounded;
     use crate::game::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
     use crate::hex::Hex;
@@ -589,7 +655,7 @@ mod tests {
     }
 
     fn default_view(game: &Game) -> (HudLayout, View) {
-        let hud = HudLayout::new(vec2(1280.0, 800.0));
+        let hud = HudLayout::new(vec2(1280.0, 800.0), false);
         let f = Framing::of(&game.board);
         (
             hud,
@@ -633,7 +699,7 @@ mod tests {
         ];
         let game = Game::with_units(Board::dungeon(), units, &mut Zero);
         for size in SIZES {
-            let hud = HudLayout::new(vec2(size.0, size.1));
+            let hud = HudLayout::new(vec2(size.0, size.1), false);
             let cards: Vec<(Turn, Rect)> = hud
                 .initiative_cards(&game)
                 .map(|(_, t, r)| (t, r))
@@ -662,49 +728,6 @@ mod tests {
             }
             assert_eq!(hud.hovered_enemy(&game, vec2(5.0, 5.0)), None);
         }
-    }
-
-    #[test]
-    fn the_drone_rules_line_names_the_threat_and_its_die() {
-        let line = |level| {
-            panel_rules(None, &[&drone::CARD], Threat::try_from(level).unwrap())
-                .pop()
-                .unwrap()
-        };
-        assert_eq!(line(0), "Drones: move 2, threat 0 (d6)");
-        assert_eq!(line(1), "Drones: move 2, threat 1 (d8)");
-        assert_eq!(line(3), "Drones: move 2, threat 3 (d12)");
-    }
-
-    #[test]
-    fn the_ur_ghul_rules_line_names_its_three_attacks_and_reach() {
-        assert_eq!(
-            panel_rules(None, &[&crate::ur_ghul::CARD], Threat::default()),
-            ["Ur-Ghuls: move 3, 3 attacks of d8 at 1 hex"]
-        );
-    }
-
-    #[test]
-    fn the_panel_shows_a_line_per_enemy_kind_on_the_board() {
-        let units = vec![
-            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
-            Unit::new(2, Kind::UR_GHUL, Hex::from_offset(12, 1)),
-            Unit::new(3, Kind::DRONE, Hex::from_offset(4, 1)),
-        ];
-        let mut game = Game::with_units(Board::dungeon(), units, &mut Zero);
-        let kinds = |game: &Game| -> Vec<String> {
-            panel_rules(None, &game.enemy_cards(), game.threat)
-                .iter()
-                .map(|line| line.split(':').next().unwrap().to_string())
-                .collect()
-        };
-        assert_eq!(kinds(&game), ["Drones", "Ur-Ghuls"]);
-        game.units.retain(|u| u.kind != Kind::DRONE);
-        assert_eq!(
-            kinds(&game),
-            ["Ur-Ghuls"],
-            "no line for a kind that is gone"
-        );
     }
 
     #[test]
@@ -818,13 +841,13 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_over_the_log_scrolls_it_and_never_zooms_the_camera() {
+    fn the_wheel_over_the_open_log_scrolls_it_and_never_zooms_the_camera() {
         let board = Board::dungeon();
         let f = Framing::of(&board);
         for (w, h) in SIZES {
-            let hud = HudLayout::new(vec2(w, h));
+            let hud = HudLayout::new(vec2(w, h), true);
             let c = hud.canvas();
-            let zoom = |cursor: Vec2| {
+            let zoom = |hud: &HudLayout, cursor: Vec2| {
                 let mut cam = OrbitCamera::framed(&f, &board, c);
                 let before = cam;
                 let (rows, wheel) = hud.split_wheel(cursor, 1.0);
@@ -840,8 +863,21 @@ mod tests {
                 );
                 (rows, cam != before)
             };
-            assert_eq!(zoom(hud.log.center()), (3, false), "{w}x{h} over the log");
-            assert_eq!(zoom(c.stage.center()), (0, true), "{w}x{h} over the board");
+            let drawer = hud.log.unwrap();
+            assert_eq!(
+                zoom(&hud, drawer.center()),
+                (3, false),
+                "{w}x{h} over the log"
+            );
+            let left = vec2(c.stage.x + 20.0, c.stage.center().y);
+            assert_eq!(zoom(&hud, left), (0, true), "{w}x{h} over the board");
+            let closed = HudLayout::new(vec2(w, h), false);
+            assert_eq!(closed.log, None);
+            assert_eq!(
+                zoom(&closed, drawer.center()),
+                (0, true),
+                "{w}x{h} a closed drawer leaves the wheel to the camera"
+            );
         }
     }
 
@@ -925,23 +961,18 @@ mod tests {
         let (game, drone) = two_attacks_fit_drone_1();
         let uses = game.uses();
         assert_eq!(
-            aim_at(&game, drone, None).label(&uses, &game).as_deref(),
-            Some("Attack (1 hex: 67% hit, 33% crit), hold C: Heavy attack")
+            aim_at(&game, drone, None).label(&uses, &game),
+            ["Attack, 1 hex: 67% hit, 33% crit", "hold C: Heavy attack"]
         );
         assert_eq!(
-            aim_at(&game, drone, Some(HEAVY_ATTACK_SLOT))
-                .label(&uses, &game)
-                .as_deref(),
-            Some("Heavy attack (1 hex: 67% hit, 33% crit), hold X: Attack")
+            aim_at(&game, drone, Some(HEAVY_ATTACK_SLOT)).label(&uses, &game),
+            ["Heavy attack, 1 hex: 67% hit, 33% crit", "hold X: Attack"]
         );
         let (_, view) = default_view(&game);
         let open_hex = ground_px(&game, &view, Hex::from_offset(1, 2));
-        assert_eq!(
-            aim_at(&game, open_hex, None).label(&uses, &game).as_deref(),
-            Some("Move")
-        );
+        assert_eq!(aim_at(&game, open_hex, None).label(&uses, &game), ["Move"]);
         let far_hex = ground_px(&game, &view, Hex::from_offset(12, 1));
-        assert_eq!(aim_at(&game, far_hex, None).label(&uses, &game), None);
+        assert!(aim_at(&game, far_hex, None).label(&uses, &game).is_empty());
     }
 
     #[test]
@@ -1001,56 +1032,100 @@ mod tests {
     #[test]
     fn layout_is_inside_the_window_and_non_overlapping_at_every_size() {
         for (w, h) in SIZES {
-            let l = HudLayout::new(vec2(w, h));
+            let l = HudLayout::new(vec2(w, h), true);
             let screen = Rect::new(0.0, 0.0, w, h);
-            let mut rects = vec![l.side_panel, l.end_button];
+            let inside = |outer: Rect, r: Rect| {
+                outer.contains(r.point()) && outer.contains(vec2(r.right(), r.bottom()))
+            };
+            let mut rects = vec![l.medallion, l.cards, l.end_button];
             rects.extend(l.dice);
             rects.extend(l.destiny);
             for r in &rects {
-                assert!(
-                    screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
-                    "{w}x{h} {r:?}"
-                );
+                assert!(inside(l.hand, *r), "{w}x{h} {r:?} in the hand");
             }
             for (i, a) in rects.iter().enumerate() {
                 for b in &rects[i + 1..] {
                     assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
                 }
             }
-            let buttons_bottom = l
-                .dice
-                .iter()
-                .chain(&l.destiny)
-                .chain([&l.end_button])
-                .map(|r| r.bottom())
-                .fold(0.0, f32::max);
-            for p in l.help {
-                assert!(
-                    p.y > buttons_bottom + 12.0 * l.scale && p.y < h,
-                    "{w}x{h} help {p:?}"
-                );
-            }
+            let over_board = [l.help, l.log_tab, l.feed, l.log.unwrap()];
             let c = l.canvas();
-            assert!(c.stage.right() <= l.side_panel.x && c.stage.y >= l.top_bar.bottom());
-            assert!(c.stage.bottom() <= l.tray.y && l.side_panel.bottom() <= l.tray.y);
-            assert!(
-                l.destiny_label
-                    .iter()
-                    .all(|p| p.x > l.end_button.right() && p.x < l.destiny[0].x),
-                "{w}x{h} the Destiny label sits between the End button and the pool"
-            );
-            for r in l.dice.iter().chain(&l.destiny).chain([&l.end_button]) {
-                assert!(
-                    l.tray.contains(r.point()) && l.tray.contains(vec2(r.right(), r.bottom())),
-                    "{w}x{h} {r:?}"
-                );
+            for r in over_board {
+                assert!(inside(c.stage, r), "{w}x{h} {r:?} over the board");
             }
+            for (i, a) in over_board.iter().enumerate() {
+                for b in &over_board[i + 1..] {
+                    assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
+                }
+            }
+            assert!(inside(screen, l.top_bar) && inside(screen, l.hand));
+            assert_eq!(c.stage.w, w, "{w}x{h} the board takes the full width");
+            assert!(c.stage.y >= l.top_bar.bottom() && c.stage.bottom() <= l.hand.y);
+            assert!(c.stage.h > 0.35 * h, "{w}x{h} stage {:?}", c.stage);
             assert!(
-                c.stage.w > 0.35 * w && c.stage.h > 0.35 * h,
-                "{w}x{h} stage {:?}",
-                c.stage
+                l.destiny_label.y < l.destiny[0].y && l.destiny_label.x >= l.destiny[0].x,
+                "{w}x{h} the Destiny label sits over the pool"
             );
+            assert!(
+                l.log_rows() >= 8,
+                "{w}x{h} the drawer shows {}",
+                l.log_rows()
+            );
+            for n in 1..=MAX_ABILITIES {
+                let cards = l.ability_cards(n);
+                assert_eq!(cards.len(), n);
+                for card in &cards {
+                    assert!(inside(l.cards, *card), "{w}x{h} {n} cards: {card:?}");
+                }
+                for pair in cards.windows(2) {
+                    let shown = pair[1].x - pair[0].x;
+                    assert!(
+                        shown >= 0.5 * pair[0].w,
+                        "{w}x{h} {n} cards: each shows at least half"
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn ability_cards_share_the_room_and_overlap_only_when_it_is_short() {
+        let area = Rect::new(0.0, 0.0, 600.0, 160.0);
+        let xs = |n| -> Vec<f32> { deal_cards(area, n, 1.0).iter().map(|r| r.x).collect() };
+        assert_eq!(xs(3), [0.0, 168.0, 336.0], "capped at the widest card");
+        let five = deal_cards(Rect::new(0.0, 0.0, 500.0, 160.0), 5, 1.0);
+        assert_eq!(five[0].w, MIN_CARD_W, "below the narrowest they overlap");
+        assert_eq!(five[4].right(), 500.0, "and still end at the edge");
+        assert!(five[1].x < five[0].right());
+        assert!(deal_cards(area, 0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn the_feed_shows_the_newest_lines_and_fades_each_one_out() {
+        let mut feed = LogFeed::default();
+        feed.update(6, 0.0);
+        assert_eq!(
+            feed.shown(1.0),
+            [(2, 1.0), (3, 1.0), (4, 1.0), (5, 1.0)],
+            "the newest lines"
+        );
+        feed.update(7, 4.0);
+        let shown = feed.shown(FEED_HOLD + 0.75);
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[0].0, 3);
+        assert!(shown[0].1 > 0.0 && shown[0].1 < 1.0, "fading: {shown:?}");
+        assert_eq!(shown[3], (6, 1.0), "the line that came later holds on");
+        assert_eq!(
+            feed.shown(4.0 + FEED_HOLD + FEED_FADE),
+            [],
+            "all gone once they fade"
+        );
+        feed.update(2, 20.0);
+        assert_eq!(
+            feed.shown(20.0),
+            [(0, 1.0), (1, 1.0)],
+            "a new game starts over"
+        );
     }
 
     #[test]
@@ -1058,7 +1133,7 @@ mod tests {
         let mut game = explorer_turn();
         let f = Framing::of(&game.board);
         for (w, h) in SIZES {
-            let hud = HudLayout::new(vec2(w, h));
+            let hud = HudLayout::new(vec2(w, h), false);
             let view = OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas());
             let d2 = hud.dice[2].center();
             assert_eq!(
@@ -1076,18 +1151,24 @@ mod tests {
                 Aim::resolve(e, &hud, &view, &game, &[], None).click(),
                 Some(Command::EndActivation)
             );
+            let card = hud.ability_cards(3)[1].center();
             assert_eq!(
-                Aim::resolve(hud.side_panel.center(), &hud, &view, &game, &[], None).click(),
-                None
+                Aim::resolve(card, &hud, &view, &game, &[], None),
+                Aim::Hud(HudHit::Chrome),
+                "an ability card only shows information"
             );
-            let tray_gap = vec2(hud.end_button.right() + 20.0, hud.tray.center().y);
             assert_eq!(
-                Aim::resolve(tray_gap, &hud, &view, &game, &[], None),
-                Aim::Hud(HudHit::Chrome)
+                Aim::resolve(hud.log_tab.center(), &hud, &view, &game, &[], None),
+                Aim::Hud(HudHit::LogTab)
+            );
+            assert_eq!(
+                Aim::resolve(hud.log_tab.center(), &hud, &view, &game, &[], None).click(),
+                None,
+                "main.rs opens the drawer, not the game"
             );
         }
         game.phase = Phase::Victory;
-        let hud = HudLayout::new(vec2(1280.0, 800.0));
+        let hud = HudLayout::new(vec2(1280.0, 800.0), false);
         let view = OrbitCamera::default().view(&f, hud.canvas());
         assert_eq!(
             Aim::resolve(hud.dice[0].center(), &hud, &view, &game, &[], None),
@@ -1102,7 +1183,7 @@ mod tests {
         for (w, h) in [(1280.0, 800.0), (1900.0, 1000.0), (800.0, 600.0)] {
             for yaw in [0.0, 1.0, 2.5, 4.0, 5.5] {
                 let mut game = explorer_turn();
-                let hud = HudLayout::new(vec2(w, h));
+                let hud = HudLayout::new(vec2(w, h), false);
                 let mut cam = OrbitCamera::default(); // zoom 1 keeps the whole board on stage at any yaw
                 let orbit = CameraInput {
                     orbit_drag_px: vec2(-yaw / 0.006, 0.0),
@@ -1154,7 +1235,7 @@ mod tests {
             destiny_spent: 0,
         };
         let f = Framing::of(&game.board);
-        let hud = HudLayout::new(vec2(1280.0, 800.0));
+        let hud = HudLayout::new(vec2(1280.0, 800.0), false);
         let c = hud.canvas();
         let mut cam = OrbitCamera::framed(&f, &game.board, c);
         let toward = cam.view(&f, c).project(world_of(target)).unwrap();
