@@ -1,5 +1,5 @@
-//! Every file the game draws, compiled into the executable, so a copy of the exe runs on its
-//! own from any folder. Each .glb already carries its colour and glow textures, so the loose
+//! Every file the game draws, models, unit art and fonts, compiled into the executable, so a
+//! copy of the exe runs on its own from any folder. Each .glb already carries its colour and glow textures, so the loose
 //! PNGs beside it are not compiled in.
 
 macro_rules! asset {
@@ -24,6 +24,14 @@ models! {
     WALL_LATTICE = "walls/blackstone_wall_lattice",
     WALL_SENTINEL = "walls/blackstone_wall_sentinel",
 }
+
+/// The bundled fonts, listed with their licences in `assets/fonts/SOURCES.md`.
+pub const CINZEL: &[u8] = asset!("fonts/Cinzel.ttf");
+pub const BARLOW_REGULAR: &[u8] = asset!("fonts/BarlowSemiCondensed-Regular.ttf");
+pub const BARLOW_SEMIBOLD: &[u8] = asset!("fonts/BarlowSemiCondensed-SemiBold.ttf");
+pub const BARLOW_BOLD: &[u8] = asset!("fonts/BarlowSemiCondensed-Bold.ttf");
+pub const RAJDHANI_MEDIUM: &[u8] = asset!("fonts/Rajdhani-Medium.ttf");
+pub const RAJDHANI_BOLD: &[u8] = asset!("fonts/Rajdhani-Bold.ttf");
 
 /// One unit's portrait and the figure printed on its card, keyed by its label.
 pub struct UnitArt {
