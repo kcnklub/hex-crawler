@@ -16,8 +16,8 @@ use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size, whether the log drawer is
-/// open and how far each ability card is raised. Drawing and hit-testing both read these rects, so they cannot disagree. Design size is
-/// 1280x800 (`scale == 1`).
+/// open and how far each ability card is raised. Drawing and hit-testing both read these
+/// rects, so they cannot disagree. Design size is 1280x800 (`scale == 1`).
 #[derive(Clone, Copy, Debug)]
 pub struct HudLayout {
     pub screen: Vec2,
