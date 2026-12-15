@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: scripts/screens.sh [--seed N] [--focus] [--all-screens] [--headless|--window] [--out DIR] [pose ...]"
+usage="usage: scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--headless|--window] [--out DIR] [pose ...]"
 seed=1
 focus=
 all_screens=
 display=auto
 out=target/screens
+size=1280x800
 poses=()
 while (($#)); do
   case $1 in
@@ -16,6 +17,7 @@ while (($#)); do
     --headless) display=headless; shift ;;
     --window) display=window; shift ;;
     --out) out=$2; shift 2 ;;
+    --size) size=$2; shift 2 ;;
     -h|--help) echo "$usage"; exit 0 ;;
     -*) echo "$usage" >&2; exit 2 ;;
     *) poses+=("$1"); shift ;;
@@ -40,12 +42,12 @@ rm -f "$out"/shot-*.png "$out"/shot-*.log "$out"/small/shot-*.png "$out"/screen-
 
 run() {
   if [[ $display == headless ]]; then
-    timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" env "$@" target/release/hex-crawler
+    timeout 120 xvfb-run -a -s "-screen 0 ${size}x24" env "$@" target/release/hex-crawler
   else
     timeout 120 env "$@" target/release/hex-crawler
   fi
 }
-common=(HEX_CRAWLER_SEED="$seed")
+common=(HEX_CRAWLER_SEED="$seed" HEX_CRAWLER_SIZE="$size")
 [[ -n $focus ]] && common+=(HEX_CRAWLER_FOCUS=1)
 
 # shoot NAME WHAT ENV...: save NAME.png and its small copy, or stop with its log.
@@ -74,13 +76,16 @@ for pose in "${poses[@]}"; do
 done
 
 if [[ -n $all_screens ]]; then
-  for screen in menu select lobby; do
+  for screen in menu join select lobby; do
     shoot "screen-$screen" "$screen screen" "${common[@]}" HEX_CRAWLER_SCREEN="$screen"
   done
   shoot screen-play-die "play, die 1 selected" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
-  shoot screen-play-log "play, log scrolled up 1 row" "${common[@]}" \
-    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_SCROLL=1
+  shoot screen-play-log "play, log drawer open and scrolled up 3 rows" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_OPEN=1 HEX_CRAWLER_LOG_SCROLL=3
+  for end in victory defeat; do
+    shoot "screen-$end" "$end banner" "${common[@]}" HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_END="$end"
+  done
 fi
 
 if ! run "${common[@]}" HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="${poses[0]}" 2>"$out/pickcheck.txt"; then

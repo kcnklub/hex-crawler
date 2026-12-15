@@ -117,6 +117,7 @@ impl Dice {
         }
     }
 
+    #[cfg(test)]
     fn rules(self) -> String {
         match self {
             Dice::One(D6) => D6.rules(),
@@ -288,6 +289,7 @@ impl AttackTable {
         }
     }
 
+    #[cfg(test)]
     pub fn rules_lines(self) -> Vec<String> {
         self.labelled_bands()
             .map(|(label, dice)| {
@@ -341,6 +343,7 @@ impl Attack {
         self.volleys.iter().copied().zip(max_dies)
     }
 
+    #[cfg(test)]
     fn volley_line(self) -> Option<String> {
         if self.volleys.is_empty() {
             return None;
@@ -373,10 +376,12 @@ impl Attack {
         }
     }
 
+    #[cfg(test)]
     pub fn damage_line(self) -> String {
         format!("hit {} damage, crit {}", self.hit_damage, self.crit_damage)
     }
 
+    #[cfg(test)]
     pub fn rules_lines(self) -> Vec<String> {
         let torrent = self
             .torrent

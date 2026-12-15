@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 
 use crate::board::Footing;
 use crate::enemy::{Card, Column};
-use crate::game::{Game, Side, UnitId, stats};
+use crate::game::{Game, LineKind, Side, UnitId, stats};
 use crate::hex::Hex;
 use crate::rng::Rng;
 
@@ -130,11 +130,10 @@ pub fn act(game: &mut Game, id: UnitId, rng: &mut impl Rng) {
     let roll = rng.d20();
     let column = column(game, card, pos);
     let action = card.behaviour(column, roll);
-    game.say(format!(
-        "{label} rolls {roll} ({}): {}",
-        column.name(),
-        action.name
-    ));
+    game.say_as(
+        LineKind::Activation,
+        format!("{label} rolls {roll} ({}): {}", column.name(), action.name),
+    );
     perform(game, id, action.steps, false, rng);
 }
 
