@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: scripts/screens.sh [--seed N] [--focus] [--headless|--window] [--out DIR] [pose ...]"
+usage="usage: scripts/screens.sh [--seed N] [--focus] [--all-screens] [--headless|--window] [--out DIR] [pose ...]"
 seed=1
 focus=
+all_screens=
 display=auto
 out=target/screens
 poses=()
@@ -11,6 +12,7 @@ while (($#)); do
   case $1 in
     --seed) seed=$2; shift 2 ;;
     --focus) focus=1; shift ;;
+    --all-screens) all_screens=1; shift ;;
     --headless) display=headless; shift ;;
     --window) display=window; shift ;;
     --out) out=$2; shift 2 ;;
@@ -33,7 +35,8 @@ cd "$(git rev-parse --show-toplevel)"
 cargo build --release --locked
 mkdir -p "$out/small"
 out=$(realpath "$out")
-rm -f "$out"/shot-*.png "$out"/shot-*.log "$out"/small/shot-*.png "$out"/poses.txt "$out"/pickcheck.txt
+rm -f "$out"/shot-*.png "$out"/shot-*.log "$out"/small/shot-*.png "$out"/screen-*.png "$out"/screen-*.log \
+  "$out"/small/screen-*.png "$out"/poses.txt "$out"/pickcheck.txt
 
 run() {
   if [[ $display == headless ]]; then
@@ -45,21 +48,40 @@ run() {
 common=(HEX_CRAWLER_SEED="$seed")
 [[ -n $focus ]] && common+=(HEX_CRAWLER_FOCUS=1)
 
+# shoot NAME WHAT ENV...: save NAME.png and its small copy, or stop with its log.
+shoot() {
+  local name=$1 what=$2
+  shift 2
+  if ! run "$@" HEX_CRAWLER_SHOT="$out/$name.png" 2>"$out/$name.log"; then
+    cat "$out/$name.log" >&2
+    echo "$name ($what) failed; log in $out/$name.log" >&2
+    exit 1
+  fi
+  if [[ ! -s $out/$name.png ]]; then
+    echo "$name ($what) wrote no $out/$name.png; log in $out/$name.log" >&2
+    exit 1
+  fi
+  magick "$out/$name.png" -resize '1024x>' "$out/small/$name.png"
+  shots+=("$out/small/$name.png")
+}
+
+shots=()
 n=0
 for pose in "${poses[@]}"; do
   n=$((n + 1))
   echo "shot-$n: pose $pose" >>"$out/poses.txt"
-  if ! run "${common[@]}" HEX_CRAWLER_PROBE="$pose" HEX_CRAWLER_SHOT="$out/shot-$n.png" 2>"$out/shot-$n.log"; then
-    cat "$out/shot-$n.log" >&2
-    echo "shot-$n (pose $pose) failed; log in $out/shot-$n.log" >&2
-    exit 1
-  fi
-  if [[ ! -s $out/shot-$n.png ]]; then
-    echo "shot-$n (pose $pose) wrote no $out/shot-$n.png; log in $out/shot-$n.log" >&2
-    exit 1
-  fi
-  magick "$out/shot-$n.png" -resize '1024x>' "$out/small/shot-$n.png"
+  shoot "shot-$n" "pose $pose" "${common[@]}" HEX_CRAWLER_PROBE="$pose"
 done
+
+if [[ -n $all_screens ]]; then
+  for screen in menu select lobby; do
+    shoot "screen-$screen" "$screen screen" "${common[@]}" HEX_CRAWLER_SCREEN="$screen"
+  done
+  shoot screen-play-die "play, die 1 selected" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
+  shoot screen-play-log "play, log scrolled up 1 row" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_SCROLL=1
+fi
 
 if ! run "${common[@]}" HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="${poses[0]}" 2>"$out/pickcheck.txt"; then
   cat "$out/pickcheck.txt" >&2
@@ -67,6 +89,4 @@ if ! run "${common[@]}" HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="${poses[0]}" 
   exit 1
 fi
 
-for ((i = 1; i <= n; i++)); do
-  echo "$out/small/shot-$i.png"
-done
+printf '%s\n' "${shots[@]}"

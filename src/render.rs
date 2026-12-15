@@ -967,7 +967,10 @@ fn draw_side_panel(play: &Play, hud: &HudLayout, scroll: &mut LogScroll) {
         );
     }
     if scroll.rows_up() > 0 {
-        let cue = format!("{} newer rows below, scroll down", scroll.rows_up());
+        let cue = format!(
+            "{} below, scroll down",
+            count(scroll.rows_up() as u64, "newer row")
+        );
         let at = p.right() - 14.0 * s - text_width(&cue, 16.0 * s);
         draw_text(&cue, at, p.y + 28.0 * s, 16.0 * s, YELLOW);
     }

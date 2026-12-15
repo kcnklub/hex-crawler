@@ -1,4 +1,5 @@
-//! HUD geometry and click resolution. Pure: no drawing, no device reads.
+//! HUD geometry, click and wheel resolution, the log's scroll, and whether each of the active
+//! explorer's abilities is usable now. Pure: no drawing, no device reads.
 
 use std::ops::Range;
 
