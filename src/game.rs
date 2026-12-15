@@ -245,9 +245,9 @@ const GROUP_SIZE: usize = 4;
 const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
 /// Seconds an enemy waits before it acts, so the camera can reach it first.
-const ENEMY_DELAY: f32 = 0.7;
+const ENEMY_DELAY: f32 = 1.0;
 /// Seconds an enemy stays active after it acts, so the camera can show where it ended up.
-const ENEMY_HOLD: f32 = 0.6;
+const ENEMY_HOLD: f32 = 1.0;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
