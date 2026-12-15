@@ -46,7 +46,7 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_SCREEN=menu|select|lobby` opens that screen instead of a solo game. `select`
   has the first two roster explorers picked, the second shown in detail. `lobby` hosts on a
   free port.
-- `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the panel
+- `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the sheet
   shows each ability's state.
 - `HEX_CRAWLER_LOG_SCROLL=<n>` scrolls the log up n rows after the first frame.
 - `HEX_CRAWLER_LOG_FOLD` starts with the log folded.
