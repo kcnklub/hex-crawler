@@ -103,7 +103,7 @@ jobs:
           HEX_CRAWLER_PICKCHECK=1 xvfb-run -a ./hex-crawler 2>&1 | tee run.log
           grep -q '^pickcheck ' run.log
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.archive }}
           path: dist/${{ matrix.archive }}
@@ -116,7 +116,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
