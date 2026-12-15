@@ -1,6 +1,6 @@
-//! The rules and state of one game: units, rounds and turn order, explorer activations with
-//! action dice, abilities and attacks, wounds, how many units fit on a
-//! hex, victory and defeat. Also the real-time delay before each enemy acts; enemy_turn.rs
+//! The rules and state of one game: units, rounds and turn order, the Destiny dice rolled each
+//! round, explorer activations with action dice, abilities and attacks, wounds, how many units
+//! fit on a hex, victory and defeat. Also the real-time delay before each enemy acts; enemy_turn.rs
 //! decides what it does.
 //! Pure and serialisable: the host runs it and joiners receive copies.
 
@@ -248,6 +248,9 @@ const MAX_GROUPS: usize = 4;
 const ENEMY_DELAY: f32 = 1.0;
 /// Seconds an enemy stays active after it acts, so the camera can show where it ended up.
 const ENEMY_HOLD: f32 = 1.0;
+/// How many dice the explorers roll for the Destiny pool at the start of each round.
+pub const DESTINY_DICE: usize = 5;
+pub const MAX_DESTINY_PER_TURN: usize = 2;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -366,6 +369,23 @@ pub struct Die {
     pub spent: bool,
 }
 
+/// Which die an explorer picks: one of their own action dice, or one from the round's Destiny
+/// pool. Each holds the die's index in its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DieRef {
+    Own(usize),
+    Destiny(usize),
+}
+
+/// The faces of `rolled` that came up exactly once, in roll order: the Destiny dice.
+pub fn destiny_faces(rolled: &[u8]) -> Vec<u8> {
+    rolled
+        .iter()
+        .copied()
+        .filter(|&face| rolled.iter().filter(|&&f| f == face).count() == 1)
+        .collect()
+}
+
 /// One thing the active explorer can do with the selected die: the loadout slot of an ability and
 /// what it is used on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,7 +407,9 @@ pub enum Phase {
     ExplorerActivation {
         unit: UnitId,
         dice: Vec<Die>,
-        selected_die: Option<usize>,
+        selected_die: Option<DieRef>,
+        /// Destiny dice this explorer has spent this activation.
+        destiny_spent: usize,
     },
     EnemyActivation {
         unit: UnitId,
@@ -409,6 +431,8 @@ pub struct Round {
     pub number: u32,
     pub order: Vec<Turn>,
     pub index: usize,
+    /// Shared by every explorer; a spent one is gone for everyone until the next round.
+    pub destiny: Vec<Die>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -483,6 +507,7 @@ impl Game {
                 number: 0,
                 order: Vec::new(),
                 index: 0,
+                destiny: Vec::new(),
             },
             phase: Phase::Defeat,
             log: Vec::new(),
@@ -566,13 +591,33 @@ impl Game {
             }
         }
         rng.shuffle(&mut order);
+        let rolled: Vec<u8> = (0..DESTINY_DICE).map(|_| rng.d6()).collect();
+        let destiny: Vec<Die> = destiny_faces(&rolled)
+            .into_iter()
+            .map(|value| Die {
+                value,
+                spent: false,
+            })
+            .collect();
         self.round = Round {
             number: self.round.number + 1,
             order,
             index: 0,
+            destiny,
         };
         let n = self.round.number;
         self.say(format!("-- Round {n} --"));
+        let faces: Vec<String> = self
+            .round
+            .destiny
+            .iter()
+            .map(|d| d.value.to_string())
+            .collect();
+        if faces.is_empty() {
+            self.say("Destiny dice: none".into());
+        } else {
+            self.say(format!("Destiny dice: {}", faces.join(" ")));
+        }
         self.begin_next_turn(rng);
     }
 
@@ -609,6 +654,7 @@ impl Game {
                     unit: id,
                     dice,
                     selected_die: None,
+                    destiny_spent: 0,
                 }
             }
             Role::Enemy(_) => Phase::EnemyActivation {
@@ -653,13 +699,28 @@ impl Game {
         }
     }
 
-    pub fn select_die(&mut self, index: usize) {
-        if let Phase::ExplorerActivation {
-            dice, selected_die, ..
+    /// Selects an unspent die. A Destiny die is refused once this explorer has spent
+    /// `MAX_DESTINY_PER_TURN` of them this activation.
+    pub fn select_die(&mut self, die: DieRef) {
+        let Phase::ExplorerActivation {
+            dice,
+            selected_die,
+            destiny_spent,
+            ..
         } = &mut self.phase
-            && dice.get(index).is_some_and(|d| !d.spent)
-        {
-            *selected_die = Some(index);
+        else {
+            return;
+        };
+        let unspent = match die {
+            DieRef::Own(i) => dice.get(i),
+            DieRef::Destiny(i) if *destiny_spent < MAX_DESTINY_PER_TURN => {
+                self.round.destiny.get(i)
+            }
+            DieRef::Destiny(_) => None,
+        }
+        .is_some_and(|d| !d.spent);
+        if unspent {
+            *selected_die = Some(die);
         }
     }
 
@@ -681,14 +742,20 @@ impl Game {
     }
 
     fn selected_die(&self) -> Option<(UnitId, Die)> {
-        match &self.phase {
-            Phase::ExplorerActivation {
-                unit,
-                dice,
-                selected_die: Some(i),
-            } => Some((*unit, dice[*i])),
-            _ => None,
-        }
+        let Phase::ExplorerActivation {
+            unit,
+            dice,
+            selected_die: Some(die),
+            ..
+        } = &self.phase
+        else {
+            return None;
+        };
+        let die = match *die {
+            DieRef::Own(i) => dice[i],
+            DieRef::Destiny(i) => self.round.destiny[i],
+        };
+        Some((*unit, die))
     }
 
     /// Every way the active explorer can spend the selected die, in loadout order. Empty without
@@ -793,12 +860,22 @@ impl Game {
     }
 
     fn spend_selected(&mut self) {
-        if let Phase::ExplorerActivation {
-            dice, selected_die, ..
+        let Phase::ExplorerActivation {
+            dice,
+            selected_die,
+            destiny_spent,
+            ..
         } = &mut self.phase
-            && let Some(i) = selected_die.take()
-        {
-            dice[i].spent = true;
+        else {
+            return;
+        };
+        match selected_die.take() {
+            Some(DieRef::Own(i)) => dice[i].spent = true,
+            Some(DieRef::Destiny(i)) => {
+                self.round.destiny[i].spent = true;
+                *destiny_spent += 1;
+            }
+            None => {}
         }
     }
 
@@ -1187,7 +1264,7 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(move_to(&mut game, h(3)), Ok(()));
         assert_eq!(game.unit(1).unwrap().pos, h(3));
         assert_eq!(spent_count(&game), 1);
@@ -1202,7 +1279,7 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(move_to(&mut game, h(4)), Err(ActionError::NotATarget));
         assert_eq!(game.unit(1).unwrap().pos, h(0));
         assert_eq!(spent_count(&game), 0);
@@ -1217,9 +1294,9 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         move_to(&mut game, h(1)).unwrap();
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(move_to(&mut game, h(2)), Err(ActionError::NoDieSelected));
     }
 
@@ -1232,7 +1309,7 @@ mod tests {
             ],
             [2, 3, 4, 5],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(
             attack(&mut game, 2, &mut Script(vec![])),
             Err(ActionError::DieCannotPay)
@@ -1268,7 +1345,7 @@ mod tests {
     #[test]
     fn attack_reaches_a_drone_two_hexes_away() {
         let mut game = drone_at(2);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(target_ids(&game), [2]);
         assert_eq!(attack(&mut game, 2, &mut roll(3)), Ok(()));
         assert_eq!(spent_count(&game), 1);
@@ -1280,7 +1357,7 @@ mod tests {
             panic!("the explorer attack has a farthest hex");
         };
         let mut game = drone_at(max as i32 + 1);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(
             attack(&mut game, 2, &mut roll(6)),
             Err(ActionError::NotATarget)
@@ -1304,7 +1381,7 @@ mod tests {
         ];
         let mut game = Game::with_units(Board::new(cells, []), units, &mut Script(vec![]));
         game.begin_activation(1, &mut Script(vec![2, 2, 2, 2]));
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert!(target_ids(&game).is_empty());
         let mut attack_roll = roll(6);
         assert_eq!(
@@ -1324,7 +1401,7 @@ mod tests {
             ],
             [6, 3, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         attack(&mut game, 2, &mut roll(1)).unwrap();
         assert_eq!(enemy_wounds(&game, 2), 1);
     }
@@ -1332,7 +1409,7 @@ mod tests {
     #[test]
     fn crit_deals_three_and_destroys_a_drone() {
         let mut game = drone_at(1);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         attack(&mut game, 2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
         assert_eq!(game.phase, Phase::Victory);
@@ -1353,7 +1430,7 @@ mod tests {
     #[test]
     fn long_attack_can_miss_and_still_spends_the_die() {
         let mut game = drone_at(4);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         attack(&mut game, 2, &mut roll(4)).unwrap();
         assert_eq!((enemy_wounds(&game, 2), spent_count(&game)), (0, 1));
         assert_eq!(
@@ -1365,7 +1442,7 @@ mod tests {
     #[test]
     fn attack_log_names_attacker_outcome_target_and_roll() {
         let mut game = drone_at(3);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         attack(&mut game, 2, &mut roll(3)).unwrap();
         assert_eq!(enemy_wounds(&game, 2), 1);
         assert_eq!(
@@ -1377,7 +1454,7 @@ mod tests {
     #[test]
     fn a_die_offers_every_ability_it_pays_for_at_once() {
         let mut game = drone_at(2);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(
             game.uses(),
             [
@@ -1402,7 +1479,7 @@ mod tests {
                 Unit::new(2, Kind::DRONE, h(1)),
             ];
             let mut game = explorer_turn(units, [3, 3, 3, 3]);
-            game.select_die(0);
+            game.select_die(DieRef::Own(0));
             let chosen = AbilityUse {
                 ability: slot,
                 target: Target::Unit(2),
@@ -1423,7 +1500,7 @@ mod tests {
             game.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
             Err(ActionError::NoDieSelected)
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         for (rejected, why) in [
             (on(MOVE_SLOT, Target::Unit(2)), "move takes a hex"),
             (on(ATTACK_SLOT, Target::Hex(h(1))), "attack takes a unit"),
@@ -1466,7 +1543,7 @@ mod tests {
     fn any_die_offers_a_heal_on_yourself_when_wounded() {
         let mut game = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 2, 6, 6]);
         for die in 0..3 {
-            game.select_die(die);
+            game.select_die(DieRef::Own(die));
             assert_eq!(targets(&game, HEAL_SLOT), [Target::Unit(1)], "die {die}");
         }
     }
@@ -1481,7 +1558,7 @@ mod tests {
             }
         };
         assert_eq!(spent(&game), [false, false], "two wounds leave two dice");
-        game.select_die(1);
+        game.select_die(DieRef::Own(1));
         heal(&mut game, 1, &mut Script(vec![])).unwrap();
         assert_eq!(wounds(&game, 1), (0, 1));
         assert_eq!(
@@ -1489,7 +1566,7 @@ mod tests {
             "Explorer 1 heals 1 wound on Explorer 1"
         );
         assert_eq!(spent(&game), [false, true]);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert!(
             targets(&game, HEAL_SLOT).is_empty(),
             "a grievous wound is never offered the normal heal"
@@ -1511,7 +1588,7 @@ mod tests {
             ],
             [6, 6, 6, 6],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert!(targets(&game, HEAL_SLOT).is_empty());
         for friend in [2, 3] {
             assert_eq!(
@@ -1526,7 +1603,7 @@ mod tests {
     #[test]
     fn heal_rolls_nothing() {
         let mut game = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 1, 1, 1]);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         let mut rng = Script(vec![5, 5]);
         heal(&mut game, 1, &mut rng).unwrap();
         assert_eq!(rng.0, [5, 5]);
@@ -1545,7 +1622,7 @@ mod tests {
             ],
             [6, 1, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         heal_with(&mut game, HEAL_FRIENDS_SLOT, 1, &mut Script(vec![])).unwrap();
         assert_eq!(
             [1, 2, 3].map(|id| wounds(&game, id)),
@@ -1565,7 +1642,7 @@ mod tests {
     fn heal_friends_is_offered_on_yourself_only_while_someone_in_reach_is_wounded() {
         let offered = |units: Vec<Unit>| {
             let mut game = explorer_turn(units, [6, 1, 1, 1]);
-            game.select_die(0);
+            game.select_die(DieRef::Own(0));
             targets(&game, HEAL_FRIENDS_SLOT)
         };
         let user = || Unit::new(1, Kind::TestExplorer, h(1));
@@ -1590,7 +1667,7 @@ mod tests {
             ],
             [6, 1, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert!(targets(&game, HEAL_FRIENDS_SLOT).is_empty());
     }
 
@@ -1771,17 +1848,18 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(11)),
         ];
         let keep_shuffle_order = [2, 1];
+        let no_destiny_dice = [0; DESTINY_DICE];
         let roll_a_3 = [2];
         let mut game = Game::with_units(
             line_board(12),
             units,
-            &mut Script([&keep_shuffle_order[..], &roll_a_3].concat()),
+            &mut Script([&keep_shuffle_order[..], &no_destiny_dice, &roll_a_3].concat()),
         );
         assert_eq!(
             game.round.order,
             [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         attack(&mut game, 2, &mut roll(6)).unwrap();
         assert!(game.unit(2).is_none());
         game.end_activation(&mut Script(vec![]));
@@ -1839,7 +1917,7 @@ mod tests {
             )
             .collect();
         let mut game = explorer_turn(units, [3, 3, 4, 5]);
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         game
     }
 
@@ -1908,7 +1986,7 @@ mod tests {
         for kind in [Kind::DRONE, Kind::UR_GHUL] {
             let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, kind, h(1))];
             let mut game = explorer_turn(units, [3, 3, 4, 5]);
-            game.select_die(0);
+            game.select_die(DieRef::Own(0));
             attack_with(&mut game, 2, vec![d6(3)]);
             assert!(!game.log.iter().any(|l| l.contains("against the wound")));
             assert_eq!(enemy_wounds(&game, 2), 1, "{kind:?} takes the hit");
@@ -1983,7 +2061,7 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(move_to(&mut game, h(2)), Ok(()));
         assert_eq!(
             game.stacks()[&h(2)]
@@ -2005,7 +2083,7 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(
             HashSet::from_iter(targets(&game, MOVE_SLOT)),
             HashSet::from([Target::Hex(h(1)), Target::Hex(h(3))])
@@ -2023,7 +2101,7 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert!(game.uses().is_empty());
     }
 
@@ -2092,7 +2170,7 @@ mod tests {
                 vec![Unit::new(1, JANUS, h(0)), Unit::new(2, Kind::DRONE, h(1))],
                 [face, 1, 1, 1],
             );
-            game.select_die(0);
+            game.select_die(DieRef::Own(0));
             flurry(&mut game, 2, &mut Script(vec![])).unwrap();
             assert_eq!(
                 attack_lines(&game),
@@ -2113,7 +2191,7 @@ mod tests {
             ],
             [6, 1, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         flurry(&mut game, 2, &mut Script(vec![6, 6, 4])).unwrap();
         assert_eq!(
             attack_lines(&game),
@@ -2153,7 +2231,7 @@ mod tests {
             vec![Unit::new(1, SCOPED, h(0)), Unit::new(2, Kind::DRONE, h(2))],
             [face, 1, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         let shot = AbilityUse {
             ability: 0,
             target: Target::Unit(2),
@@ -2220,7 +2298,7 @@ mod tests {
             ],
             [1, 1, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(first_use_on(&game, 3), Some("Vindictor Flamer"));
         let flamer = game
             .uses()
@@ -2261,7 +2339,7 @@ mod tests {
             [6, 4, 3, 1],
         );
         let plain_clicks = |game: &mut Game, die: usize| {
-            game.select_die(die);
+            game.select_die(DieRef::Own(die));
             [first_use_on(game, 2), first_use_on(game, 3)]
         };
         assert_eq!(
@@ -2289,10 +2367,10 @@ mod tests {
             ],
             [4, 3, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(first_use_on(&game, 2), Some("Force-Orb Cane"));
         assert_eq!(first_use_on(&game, 3), Some("The Third Eye"));
-        game.select_die(1);
+        game.select_die(DieRef::Own(1));
         assert_eq!(first_use_on(&game, 2), Some("The Third Eye"));
     }
 
@@ -2303,7 +2381,7 @@ mod tests {
             [4, 3, 1, 1],
         );
         let first_use_on_hex = |game: &mut Game, die: usize, hex: Hex| {
-            game.select_die(die);
+            game.select_die(DieRef::Own(die));
             let abilities = game.active_loadout().unwrap().abilities();
             game.uses()
                 .into_iter()
@@ -2327,10 +2405,10 @@ mod tests {
             ],
             [4, 3, 1, 1],
         );
-        game.select_die(0);
+        game.select_die(DieRef::Own(0));
         assert_eq!(first_use_on(&game, 2), Some("Pistol and Rifle Blade"));
         assert_eq!(first_use_on(&game, 3), Some("Kroot Rifle"));
-        game.select_die(1);
+        game.select_die(DieRef::Own(1));
         assert_eq!(first_use_on(&game, 2), Some("Kroot Rifle"));
     }
 
@@ -2347,7 +2425,7 @@ mod tests {
             [4, 1, 1, 1],
         );
         for die in [0, 1] {
-            game.select_die(die);
+            game.select_die(DieRef::Own(die));
             assert_eq!(first_use_on(&game, 2), Some("Power Blade"));
             assert_eq!(first_use_on(&game, 3), Some("Long Rifle"));
             assert_eq!(first_use_on(&game, 4), Some("Long Rifle"));
@@ -2356,6 +2434,151 @@ mod tests {
 
     /// Encodes, decodes and encodes again. The copy offers the same uses, in any order: move
     /// targets come out of a hash set.
+    fn set_destiny(game: &mut Game, faces: &[u8]) {
+        game.round.destiny = faces
+            .iter()
+            .map(|&value| Die {
+                value,
+                spent: false,
+            })
+            .collect();
+    }
+
+    fn destiny_spent(game: &Game) -> Vec<bool> {
+        game.round.destiny.iter().map(|d| d.spent).collect()
+    }
+
+    fn destiny_faces_of(game: &Game) -> Vec<u8> {
+        game.round.destiny.iter().map(|d| d.value).collect()
+    }
+
+    #[test]
+    fn destiny_dice_are_the_faces_that_came_up_only_once() {
+        assert_eq!(destiny_faces(&[2, 2, 4, 5, 6]), [4, 5, 6]);
+        assert_eq!(destiny_faces(&[1, 2, 3, 4, 5]), [1, 2, 3, 4, 5]);
+        assert!(destiny_faces(&[3, 3, 3, 6, 6]).is_empty());
+        assert!(destiny_faces(&[1, 1, 1, 1, 1]).is_empty());
+        assert_eq!(destiny_faces(&[6, 2, 6, 1, 3]), [2, 1, 3]);
+    }
+
+    #[test]
+    fn each_round_starts_by_rolling_five_dice_for_the_destiny_pool() {
+        let units = vec![Unit::new(1, Kind::Explorer, h(0))];
+        let first_roll = [d6(2), d6(2), d6(4), d6(5), d6(6)];
+        let mut game = Game::with_units(line_board(12), units, &mut Script(first_roll.to_vec()));
+        assert_eq!(destiny_faces_of(&game), [4, 5, 6]);
+        assert_eq!(destiny_spent(&game), [false; 3]);
+        assert!(logged(&game, "Destiny dice: 4 5 6"));
+
+        game.select_die(DieRef::Destiny(0));
+        move_to(&mut game, h(1)).unwrap();
+        assert_eq!(destiny_spent(&game), [true, false, false]);
+
+        game.start_round(&mut Script(vec![d6(3), d6(3), d6(1), d6(6), d6(6)]));
+        assert_eq!(game.round.number, 2);
+        assert_eq!(
+            destiny_faces_of(&game),
+            [1],
+            "the old pool does not carry over"
+        );
+        assert_eq!(destiny_spent(&game), [false]);
+        assert!(logged(&game, "Destiny dice: 1"));
+
+        game.start_round(&mut Script(vec![d6(4); DESTINY_DICE]));
+        assert!(game.round.destiny.is_empty());
+        assert!(logged(&game, "Destiny dice: none"));
+    }
+
+    #[test]
+    fn a_destiny_die_pays_an_ability_by_its_value_and_leaves_own_dice_unspent() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(1)),
+            ],
+            [1, 1, 1, 1],
+        );
+        set_destiny(&mut game, &[2, 6]);
+        game.select_die(DieRef::Own(0));
+        assert!(target_ids(&game).is_empty(), "a 1 cannot pay an attack");
+
+        game.select_die(DieRef::Destiny(1));
+        assert_eq!(target_ids(&game), [2]);
+        let mut game = read_back(&game);
+        attack(&mut game, 2, &mut roll(2)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), 1, "a hit");
+        assert_eq!(destiny_spent(&game), [false, true]);
+        assert_eq!(spent_count(&game), 0, "own dice untouched");
+        assert!(
+            game.uses().is_empty(),
+            "the spent die is no longer selected"
+        );
+        game.select_die(DieRef::Destiny(1));
+        assert!(
+            game.uses().is_empty(),
+            "a spent Destiny die cannot be selected"
+        );
+    }
+
+    #[test]
+    fn an_explorer_spends_at_most_two_destiny_dice_and_the_next_explorer_can_spend_the_rest() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::Explorer, h(5)),
+            Unit::new(3, Kind::DRONE, h(11)),
+        ];
+        let keep_shuffle_order = [2, 1];
+        let destiny = [d6(1), d6(2), d6(3), d6(4), d6(5)];
+        let mut game = Game::with_units(
+            line_board(12),
+            units,
+            &mut Script([&keep_shuffle_order[..], &destiny].concat()),
+        );
+        assert_eq!(game.active_unit(), Some(1));
+        assert_eq!(destiny_faces_of(&game), [1, 2, 3, 4, 5]);
+
+        game.select_die(DieRef::Destiny(0));
+        move_to(&mut game, h(1)).unwrap();
+        game.select_die(DieRef::Destiny(1));
+        move_to(&mut game, h(2)).unwrap();
+        game.select_die(DieRef::Destiny(2));
+        assert!(game.uses().is_empty(), "a third Destiny die is refused");
+        game.select_die(DieRef::Own(0));
+        assert!(!game.uses().is_empty(), "own dice still work");
+        assert_eq!(destiny_spent(&game), [true, true, false, false, false]);
+
+        game.end_activation(&mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(2));
+        game.select_die(DieRef::Destiny(0));
+        assert!(
+            game.uses().is_empty(),
+            "a die spent by another explorer stays spent"
+        );
+        for (die, dest) in [(2, h(6)), (3, h(7))] {
+            game.select_die(DieRef::Destiny(die));
+            move_to(&mut game, dest).unwrap();
+        }
+        assert_eq!(destiny_spent(&game), [true, true, true, true, false]);
+        game.select_die(DieRef::Destiny(4));
+        assert!(game.uses().is_empty());
+    }
+
+    #[test]
+    fn an_explorer_with_every_wound_taken_can_still_spend_destiny_dice() {
+        let mut game = explorer_turn(
+            vec![
+                out_of_wounds(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(11)),
+            ],
+            [6, 6, 6, 6],
+        );
+        set_destiny(&mut game, &[3]);
+        game.select_die(DieRef::Destiny(0));
+        move_to(&mut game, h(2)).unwrap();
+        assert_eq!(game.unit(1).unwrap().pos, h(2));
+        assert_eq!(destiny_spent(&game), [true]);
+    }
+
     fn read_back(game: &Game) -> Game {
         let json = serde_json::to_string(game).unwrap();
         let back: Game = serde_json::from_str(&json).unwrap();
@@ -2382,13 +2605,27 @@ mod tests {
                         assert!(game.use_ability(chosen, &mut rng).is_ok());
                     }
                     Phase::ExplorerActivation {
-                        dice, selected_die, ..
+                        dice,
+                        selected_die,
+                        destiny_spent,
+                        ..
                     } => {
-                        let next = (0..dice.len())
+                        let destiny = &game.round.destiny;
+                        let pickable: Vec<DieRef> = (0..dice.len())
                             .filter(|&i| !dice[i].spent)
-                            .find(|&i| selected_die.is_none_or(|s| i > s));
-                        match next {
-                            Some(i) => game.select_die(i),
+                            .map(DieRef::Own)
+                            .chain(
+                                (0..destiny.len())
+                                    .filter(|&i| !destiny[i].spent)
+                                    .filter(|_| *destiny_spent < MAX_DESTINY_PER_TURN)
+                                    .map(DieRef::Destiny),
+                            )
+                            .collect();
+                        let after = selected_die
+                            .and_then(|s| pickable.iter().position(|&d| d == s))
+                            .map_or(0, |p| p + 1);
+                        match pickable.get(after) {
+                            Some(&die) => game.select_die(die),
                             None => game.end_activation(&mut rng),
                         }
                     }

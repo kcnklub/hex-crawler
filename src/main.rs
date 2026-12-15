@@ -33,7 +33,7 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use game::{Game, Phase};
+use game::{DESTINY_DICE, DieRef, Game, Phase};
 use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
 use macroquad::prelude::*;
 use menu::{
@@ -116,10 +116,22 @@ fn read_keyboard_command(game: &Game) -> Option<Command> {
     }
     let die_keys: [KeyCode; MAX_ACTION_DICE] =
         [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
-    die_keys
+    let destiny_keys: [KeyCode; DESTINY_DICE] = [
+        KeyCode::Key5,
+        KeyCode::Key6,
+        KeyCode::Key7,
+        KeyCode::Key8,
+        KeyCode::Key9,
+    ];
+    let own = die_keys
         .into_iter()
         .position(is_key_pressed)
-        .map(Command::SelectDie)
+        .map(DieRef::Own);
+    let destiny = destiny_keys
+        .into_iter()
+        .position(is_key_pressed)
+        .map(DieRef::Destiny);
+    own.or(destiny).map(Command::SelectDie)
 }
 
 /// A release build on Windows has no console, so without this file a crash leaves no trace.

@@ -39,3 +39,9 @@ _Avoid_: hp, health
 **Grievous wound**:
 The wound an enemy crit gives: one wound, never more. It costs a die like any wound, but the Heal abilities cannot remove it.
 _Avoid_: crit damage, critical wound
+
+## Dice
+
+**Destiny die**:
+One die of the pool every explorer shares in a round. At the start of each round the explorers roll 5d6, and every die showing a face that came up more than once is removed; the rest are the Destiny dice. On their own turn an explorer can spend one like their own action die, at most 2 per activation, even with every wound taken. A spent one is gone for everyone, and the next round's roll replaces the pool.
+_Avoid_: shared die, bonus die, pool die

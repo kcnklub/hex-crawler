@@ -11,7 +11,9 @@ use macroquad::prelude::*;
 use crate::ability::{Effect, HealReach, Target};
 use crate::assets::{ENEMIES, EXPLORERS};
 use crate::floor::{FLOOR_TOP, FloorModels};
-use crate::game::{AbilityUse, Game, Kind, Phase, Pip, Turn, UnitId, stats};
+use crate::game::{
+    AbilityUse, DieRef, Game, Kind, MAX_DESTINY_PER_TURN, Phase, Pip, Turn, UnitId, stats,
+};
 use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
 use crate::lighting::Lighting;
 use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
@@ -654,16 +656,25 @@ fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
     let s = hud.scale;
     let t = hud.tray;
     draw_rectangle(t.x, t.y, t.w, t.h, PANEL);
-    let mut how_to_play =
-        "Click a die, then a highlighted target. Space ends the activation.".to_string();
+    let mut how_to_play = format!(
+        "Click a die, then a highlighted target. Gold Destiny dice are shared, {MAX_DESTINY_PER_TURN} per activation. Space ends the activation."
+    );
+    draw_destiny(game, hud);
     if let Phase::ExplorerActivation {
         unit,
         dice,
         selected_die,
+        ..
     } = &game.phase
     {
         for (i, d) in dice.iter().enumerate() {
-            draw_die(hud.dice[i], d.value, d.spent, *selected_die == Some(i), s);
+            let selected = *selected_die == Some(DieRef::Own(i));
+            let (face, pip) = if d.spent {
+                (GRAY, DARKGRAY)
+            } else {
+                (WHITE, BLACK)
+            };
+            draw_die(hud.dice[i], d.value, face, pip, selected, s);
         }
         let pips = game.unit(*unit).map(|u| u.pips()).unwrap_or_default();
         for (&pip, &rect) in pips.iter().zip(&hud.dice).skip(dice.len()) {
@@ -698,6 +709,45 @@ fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
     ];
     for (line, at) in help.iter().zip(hud.help) {
         draw_text(line, at.x, at.y, 18.0 * s, GRAY);
+    }
+}
+
+/// The round's Destiny pool in gold, and how many the active explorer has used. Once they have
+/// used their limit the unspent ones dim, since they cannot pick more.
+fn draw_destiny(game: &Game, hud: &HudLayout) {
+    let s = hud.scale;
+    let gold = Color::new(0.95, 0.74, 0.3, 1.0);
+    let [name_at, used_at] = hud.destiny_label;
+    draw_text("Destiny", name_at.x, name_at.y, 20.0 * s, gold);
+    let (selected, at_limit) = match &game.phase {
+        Phase::ExplorerActivation {
+            selected_die,
+            destiny_spent,
+            ..
+        } => {
+            let used = format!("{destiny_spent}/{MAX_DESTINY_PER_TURN} used");
+            draw_text(&used, used_at.x, used_at.y, 18.0 * s, LIGHTGRAY);
+            (*selected_die, *destiny_spent >= MAX_DESTINY_PER_TURN)
+        }
+        _ => (None, false),
+    };
+    for (i, &rect) in hud.destiny.iter().enumerate() {
+        let Some(d) = game.round.destiny.get(i) else {
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, DARKGRAY);
+            continue;
+        };
+        let (face, pip) = if d.spent {
+            (GRAY, DARKGRAY)
+        } else if at_limit {
+            (
+                Color::new(0.42, 0.34, 0.18, 1.0),
+                Color::new(0.2, 0.16, 0.1, 1.0),
+            )
+        } else {
+            (gold, BLACK)
+        };
+        let is_selected = selected == Some(DieRef::Destiny(i));
+        draw_die(rect, d.value, face, pip, is_selected, s);
     }
 }
 
@@ -790,12 +840,7 @@ fn draw_skull(center: Vec2, r: f32) {
     }
 }
 
-fn draw_die(rect: Rect, value: u8, spent: bool, selected: bool, s: f32) {
-    let (face, pip) = if spent {
-        (GRAY, DARKGRAY)
-    } else {
-        (WHITE, BLACK)
-    };
+fn draw_die(rect: Rect, value: u8, face: Color, pip: Color, selected: bool, s: f32) {
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, face);
     if selected {
         draw_rectangle_lines(
