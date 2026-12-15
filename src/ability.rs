@@ -1,14 +1,16 @@
 //! What an explorer can spend an action die on: move, attack or heal, and the loadout of
-//! abilities each explorer kind has. Pure data plus the side-panel rules text; game.rs decides
-//! targets and carries the abilities out.
+//! abilities each explorer kind has. Pure data plus the side-panel rules text and `Facts`, the
+//! same rules as typed values for the HUD to draw; game.rs decides targets and carries the
+//! abilities out.
 
 use serde::{Deserialize, Serialize};
 
-use crate::attack::Attack;
+use crate::attack::{Attack, Chance};
 #[cfg(test)]
 use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
+use crate::hud::ABILITY_KEYS;
 
 /// The most abilities one explorer can have; the HUD has one ability key for each.
 pub const MAX_ABILITIES: usize = 5;
@@ -54,19 +56,144 @@ fn hexes(n: u32) -> String {
     }
 }
 
+/// The die an ability takes, as the player reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cost {
+    AnyDie,
+    AtLeast(u8),
+    Six,
+}
+
+impl Cost {
+    pub fn of(min_die: u8) -> Cost {
+        match min_die {
+            1 => Cost::AnyDie,
+            6 => Cost::Six,
+            min_die => Cost::AtLeast(min_die),
+        }
+    }
+
+    /// As in "any die", "die 3+" or "die 6".
+    pub fn label(self) -> String {
+        match self {
+            Cost::AnyDie => "any die".to_string(),
+            Cost::AtLeast(min_die) => format!("die {min_die}+"),
+            Cost::Six => "die 6".to_string(),
+        }
+    }
+}
+
+/// One loadout ability's rules as values, ready to draw. Derived from the ability's data, so it
+/// says the same as `Ability::rules_lines`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub name: &'static str,
+    /// The key to hold for this ability, from `hud::ABILITY_KEYS`.
+    pub key: &'static str,
+    pub cost: Cost,
+    pub effect: EffectFacts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EffectFacts {
+    Move { max_distance: u32 },
+    Attack(AttackFacts),
+    Heal { wounds: usize, reach: HealReach },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttackFacts {
+    /// Where the attack reaches, as in "up to 6 hexes in sight".
+    pub reach: String,
+    /// Nearest first, from the first band that rolls.
+    pub bands: Vec<BandFacts>,
+    /// Empty when every die buys one attack.
+    pub volleys: Vec<VolleyFacts>,
+    /// Also rolls once against every other enemy in the target's hex.
+    pub torrent: bool,
+    pub hit_damage: usize,
+    pub crit_damage: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BandFacts {
+    /// As in "1 hex", "2-3 hexes" or "4+ hexes".
+    pub distance: String,
+    /// `None` when this band cannot attack.
+    pub roll: Option<RollFacts>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollFacts {
+    /// As in "d8" or "best of 2 d8".
+    pub dice: String,
+    /// A hit or a crit.
+    pub hit: Chance,
+    pub crit: Chance,
+}
+
+/// The attacks a die from `min_die` to `max_die` buys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolleyFacts {
+    pub min_die: u8,
+    pub max_die: u8,
+    pub attacks: u32,
+    pub reroll_misses: bool,
+}
+
+fn attack_facts(attack: Attack) -> AttackFacts {
+    AttackFacts {
+        reach: attack.table.reach_line(),
+        bands: attack
+            .table
+            .labelled_bands()
+            .map(|(distance, dice)| BandFacts {
+                distance,
+                roll: dice.map(|dice| RollFacts {
+                    dice: dice.name(),
+                    hit: dice.hit_chance(),
+                    crit: dice.crit_chance(),
+                }),
+            })
+            .collect(),
+        volleys: attack
+            .volley_ranges()
+            .map(|(v, max_die)| VolleyFacts {
+                min_die: v.min_die,
+                max_die,
+                attacks: v.attacks,
+                reroll_misses: v.reroll_misses,
+            })
+            .collect(),
+        torrent: attack.torrent,
+        hit_damage: attack.hit_damage,
+        crit_damage: attack.crit_damage,
+    }
+}
+
 impl Ability {
     pub fn can_pay(self, die: u8) -> bool {
         die >= self.min_die
     }
 
+    /// This ability's facts when it sits in loadout slot `slot`.
+    pub fn facts(self, slot: usize) -> Facts {
+        Facts {
+            name: self.name,
+            key: ABILITY_KEYS[slot].1,
+            cost: Cost::of(self.min_die),
+            effect: match self.effect {
+                Effect::Move { max_distance } => EffectFacts::Move { max_distance },
+                Effect::Attack(attack) => EffectFacts::Attack(attack_facts(attack)),
+                Effect::Heal { wounds, reach } => EffectFacts::Heal { wounds, reach },
+            },
+        }
+    }
+
     /// The side-panel lines for this ability, without an attack's damage; `Loadout::rules_lines`
     /// places that.
     pub fn rules_lines(self) -> Vec<String> {
-        let cost = match self.min_die {
-            1 => "any die".to_string(),
-            6 => "die 6".to_string(),
-            min_die => format!("die {min_die}+"),
-        };
+        let cost = Cost::of(self.min_die).label();
         let header = |reach: String| format!("{}: {cost}, {reach}", self.name);
         match self.effect {
             Effect::Move { max_distance } => vec![header(format!("up to {}", hexes(max_distance)))],
@@ -176,6 +303,13 @@ impl Loadout {
             lines.push(format!("Every attack: {damage}"));
         }
         lines
+    }
+
+    /// Every ability's facts, in loadout order.
+    pub fn facts(self) -> Vec<Facts> {
+        (self.abilities.iter().enumerate())
+            .map(|(slot, a)| a.facts(slot))
+            .collect()
     }
 
     pub fn abilities(self) -> &'static [Ability] {
@@ -299,6 +433,111 @@ mod tests {
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
+    }
+
+    #[test]
+    fn facts_give_taddeus_his_keys_costs_bands_odds_and_volleys() {
+        let facts = crate::roster::TADDEUS_THE_PURIFIER.loadout.facts();
+        let summary: Vec<(&str, &str, Cost)> =
+            facts.iter().map(|f| (f.name, f.key, f.cost)).collect();
+        assert_eq!(
+            summary,
+            [
+                ("Move", "Z", Cost::AnyDie),
+                ("Servo-stubber", "X", Cost::AtLeast(3)),
+                ("Power Maul & Laspistol", "C", Cost::AnyDie),
+                ("Rallying Cry", "V", Cost::Six),
+                ("Heal", "B", Cost::AnyDie),
+            ]
+        );
+        assert_eq!(facts[0].effect, EffectFacts::Move { max_distance: 2 });
+        let chance = |ways, out_of| Chance { ways, out_of };
+        assert_eq!(
+            facts[1].effect,
+            EffectFacts::Attack(AttackFacts {
+                reach: "2+ hexes in sight".into(),
+                bands: vec![
+                    BandFacts {
+                        distance: "2-3 hexes".into(),
+                        roll: Some(RollFacts {
+                            dice: "best of 2 d8".into(),
+                            hit: chance(48, 64),
+                            crit: chance(28, 64),
+                        }),
+                    },
+                    BandFacts {
+                        distance: "4+ hexes".into(),
+                        roll: Some(RollFacts {
+                            dice: "d8".into(),
+                            hit: chance(1, 2),
+                            crit: chance(1, 4),
+                        }),
+                    },
+                ],
+                volleys: vec![
+                    VolleyFacts {
+                        min_die: 3,
+                        max_die: 4,
+                        attacks: 1,
+                        reroll_misses: false,
+                    },
+                    VolleyFacts {
+                        min_die: 5,
+                        max_die: 6,
+                        attacks: 2,
+                        reroll_misses: false,
+                    },
+                ],
+                torrent: false,
+                hit_damage: 1,
+                crit_damage: 3,
+            })
+        );
+        assert_eq!(
+            facts[3].effect,
+            EffectFacts::Heal {
+                wounds: 1,
+                reach: HealReach::Friends { max_distance: 1 }
+            }
+        );
+    }
+
+    /// Every explorer's facts name the same bands, volleys and torrent as its rules text.
+    #[test]
+    fn facts_match_the_rules_lines_for_every_roster_explorer() {
+        for c in crate::roster::ROSTER.characters() {
+            for (ability, f) in c.loadout.abilities().iter().zip(c.loadout.facts()) {
+                let lines = ability.rules_lines();
+                assert!(
+                    lines[0].starts_with(&format!("{}: {}, ", f.name, f.cost.label())),
+                    "{}",
+                    lines[0]
+                );
+                let EffectFacts::Attack(a) = f.effect else {
+                    continue;
+                };
+                let band_labels: Vec<&str> = lines[1..]
+                    .iter()
+                    .filter_map(|l| l.trim().split_once(": "))
+                    .filter(|(label, _)| label.contains("hex"))
+                    .map(|(label, _)| label)
+                    .collect();
+                let distances: Vec<&str> = a.bands.iter().map(|b| b.distance.as_str()).collect();
+                assert_eq!(distances, band_labels, "{}", f.name);
+                for (band, line) in a
+                    .bands
+                    .iter()
+                    .zip(&lines[1 + !a.volleys.is_empty() as usize..])
+                {
+                    assert_eq!(band.roll.is_none(), line.ends_with("no attack"), "{line}");
+                }
+                let volley_line = !lines[1].contains("hex");
+                assert_eq!(!a.volleys.is_empty(), volley_line, "{}", f.name);
+                assert_eq!(a.torrent, lines.last().unwrap().contains("also attacks"));
+                let damage = format!("hit {} damage, crit {}", a.hit_damage, a.crit_damage);
+                assert!(c.loadout.rules_lines().iter().any(|l| l.contains(&damage)));
+            }
+        }
     }
 
     #[test]
