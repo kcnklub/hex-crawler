@@ -24,13 +24,13 @@ use crate::lighting::Lighting;
 use crate::menu::{
     Field, LobbyLayout, Menu, MenuHit, MenuLayout, PartyMode, PartyPick, SelectHit, SelectLayout,
 };
-use crate::roster::{ROSTER, Rgb};
+use crate::roster::{Character, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
 use crate::table::Control;
 use crate::view::{
-    HEX_R, Pick, Placement, View, card_height, facing, placements, screen_right, wall_span,
-    world_of,
+    Canvas, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing, placements,
+    screen_right, wall_span, world_of,
 };
 use crate::walls::WallModels;
 
@@ -1780,89 +1780,235 @@ pub fn draw_connecting(address: &str, hud: &HudLayout, fonts: &Fonts) {
     text_centred(&fonts.body, "Esc goes back", below, 18.0 * s, SOFT);
 }
 
-fn draw_button(rect: Rect, label: &str, lit: bool, s: f32) {
-    let fill = if lit {
-        Color::new(0.45, 0.30, 0.20, 1.0)
-    } else {
-        Color::new(0.35, 0.22, 0.15, 1.0)
+/// The sky behind the menu screens, looking out at the fortress.
+pub fn draw_backdrop(scenery: &Scenery, screen: Vec2) {
+    let full = Canvas {
+        size: screen,
+        stage: Rect::new(0.0, 0.0, screen.x, screen.y),
     };
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, ORANGE);
-    let size = (26.0 * s) as u16;
-    let d = measure_text(label, None, size, 1.0);
-    let x = rect.x + (rect.w - d.width) / 2.0;
-    draw_text(
+    let framing = Framing {
+        centre: Vec3::ZERO,
+        radius: 10.0,
+        half_extents: Vec2::ZERO,
+    };
+    let pose = OrbitCamera::posed(MENU_YAW.to_radians(), MENU_PITCH.to_radians(), 1.0);
+    scenery.sky.draw(&pose.view(&framing, full));
+}
+
+/// The menu camera's pose, in degrees, which puts the fortress right of the menu column.
+const MENU_YAW: f32 = 15.0;
+const MENU_PITCH: f32 = 12.0;
+
+/// A shade from the left edge, darkest there and clear at `width`, so text over the sky reads.
+fn shade_left(screen: Vec2, width: f32) {
+    let solid = width * 0.55;
+    fill(Rect::new(0.0, 0.0, solid, screen.y), with_alpha(BG, 0.85));
+    let strips = 24;
+    let w = (width - solid) / strips as f32;
+    for i in 0..strips {
+        let a = 0.85 * (1.0 - (i as f32 + 0.5) / strips as f32);
+        fill(
+            Rect::new(solid + i as f32 * w, 0.0, w + 0.5, screen.y),
+            with_alpha(BG, a),
+        );
+    }
+}
+
+/// How a button looks: plain slate, filled in the accent colour, or greyed out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    Accent,
+    Off,
+}
+
+fn button(r: Rect, label: &str, look: Look, hovered: bool, fonts: &Fonts, s: f32) {
+    let (back, rim, text) = match (look, hovered) {
+        (Look::Accent, false) => (mix(PANEL, TEAL, 0.75), TEAL, BG),
+        (Look::Accent, true) => (TEAL, WHITE, BG),
+        (Look::Plain, false) => (PANEL, EDGE, SOFT),
+        (Look::Plain, true) => (RAISED, SOFT, TEXT),
+        (Look::Off, _) => (with_alpha(PANEL, 0.8), EDGE, DIM),
+    };
+    fill(r, back);
+    edge(r, 1.0, rim);
+    text_centred(&fonts.numbers_bold, label, r, 19.0 * s, text);
+}
+
+/// A labelled text field. The focused one has an accent edge and a caret.
+#[allow(clippy::too_many_arguments)]
+fn field(
+    r: Rect,
+    label_at: Vec2,
+    label: &str,
+    text: &str,
+    focused: bool,
+    accent: Color,
+    fonts: &Fonts,
+    s: f32,
+) {
+    draw_text_in(
+        &fonts.numbers_bold,
         label,
-        x,
-        rect.y + rect.h / 2.0 + 9.0 * s,
-        size as f32,
-        WHITE,
+        label_at.x,
+        label_at.y,
+        13.0 * s,
+        DIM,
+    );
+    fill(r, with_alpha(PANEL, 0.92));
+    edge(r, 1.0, if focused { accent } else { EDGE });
+    if focused {
+        fill(Rect::new(r.x, r.y, 3.0 * s, r.h), accent);
+    }
+    let base = mid_baseline(r, 18.0 * s);
+    let end = draw_text_in_returning(&fonts.body, text, r.x + 12.0 * s, base, 18.0 * s, TEXT);
+    if focused {
+        fill(
+            Rect::new(end + 2.0 * s, r.y + 9.0 * s, 2.0 * s, r.h - 18.0 * s),
+            accent,
+        );
+    }
+}
+
+/// One line of the title screen's list. Hovered, it slides right beside an accent bar.
+fn menu_item(r: Rect, label: &str, hovered: bool, accent: Color, fonts: &Fonts, s: f32) {
+    let slide = if hovered { 14.0 * s } else { 0.0 };
+    if hovered {
+        fill(r, with_alpha(accent, 0.10));
+        fill(
+            Rect::new(r.x, r.y + 8.0 * s, 4.0 * s, r.h - 16.0 * s),
+            accent,
+        );
+    }
+    let color = if hovered { TEXT } else { SOFT };
+    let base = mid_baseline(r, 30.0 * s);
+    draw_text_in(
+        &fonts.numbers_bold,
+        label,
+        r.x + 16.0 * s + slide,
+        base,
+        30.0 * s,
+        color,
     );
 }
 
-fn draw_text_box(rect: Rect, text: &str, focused: bool, s: f32) {
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, PANEL);
-    let edge = if focused { YELLOW } else { GRAY };
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, edge);
-    let caret = if focused { "_" } else { "" };
-    let y = rect.y + rect.h / 2.0 + 9.0 * s;
-    let shown = format!("{text}{caret}");
-    draw_text(shown, rect.x + 10.0 * s, y, 26.0 * s, WHITE);
-}
-
-pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>) {
-    let s = layout.scale;
-    let label = |text: &str, at: Vec2, color: Color| {
-        draw_text(text, at.x, at.y, 22.0 * s, color);
+/// Two side by side halves, the chosen one filled.
+#[allow(clippy::too_many_arguments)]
+fn segment(r: Rect, label: &str, on: bool, hovered: bool, accent: Color, fonts: &Fonts, s: f32) {
+    let (back, text) = match (on, hovered) {
+        (true, _) => (mix(PANEL, accent, 0.55), TEXT),
+        (false, true) => (RAISED, TEXT),
+        (false, false) => (with_alpha(PANEL, 0.92), DIM),
     };
-    draw_text(
-        "HEX CRAWLER",
-        layout.title.x,
-        layout.title.y,
-        56.0 * s,
-        WHITE,
-    );
-    label("Your name", layout.name_label, LIGHTGRAY);
-    let focus = menu.focus();
-    draw_text_box(layout.name_box, menu.name(), focus == Field::Name, s);
+    fill(r, back);
+    edge(r, 1.0, if on { accent } else { EDGE });
+    text_centred(&fonts.numbers_bold, label, r, 16.0 * s, text);
+}
+
+/// The stat line under an explorer's name, as in "4 ACTION DICE · MOVE 3 · MEDIUM".
+fn stat_line(c: &Character) -> String {
+    let size = format!("{:?}", c.size).to_uppercase();
+    format!(
+        "{} ACTION DICE · MOVE {} · {size}",
+        c.action_dice,
+        c.loadout.max_move_distance()
+    )
+}
+
+pub fn draw_menu(
+    menu: &Menu,
+    layout: &MenuLayout,
+    hover: Option<MenuHit>,
+    art: &Art,
+    fonts: &Fonts,
+) {
+    let s = layout.scale;
+    let screen = vec2(screen_width(), screen_height());
+    shade_left(screen, layout.alone.right() + 260.0 * s);
+    let teaser = menu.teaser();
+    let Rgb(r, g, b) = teaser.color;
+    let accent = Color::from_rgba(r, g, b, 255);
+    let t = layout.title;
+    draw_text_in(&fonts.display, "HEX CRAWLER", t.x, t.y, 66.0 * s, TEXT);
+    fill(Rect::new(t.x, t.y + 18.0 * s, 120.0 * s, 3.0 * s), accent);
     let lit = |hit: MenuHit| hover == Some(hit);
-    for (rect, mode, text) in [
-        (layout.random_party, PartyMode::Random, "Random party"),
-        (layout.choose_party, PartyMode::Choose, "Choose party"),
+    for (rect, hit, label) in [
+        (layout.alone, MenuHit::Alone, "PLAY SOLO"),
+        (layout.host, MenuHit::Host, "HOST A TABLE"),
+        (layout.join, MenuHit::Join, "JOIN A TABLE"),
+    ] {
+        menu_item(rect, label, lit(hit), accent, fonts, s);
+    }
+    let p = layout.party_label;
+    draw_text_in(&fonts.numbers_bold, "PARTY", p.x, p.y, 13.0 * s, DIM);
+    for (rect, mode, label) in [
+        (layout.random_party, PartyMode::Random, "RANDOM"),
+        (layout.choose_party, PartyMode::Choose, "CHOOSE"),
     ] {
         let on = menu.party_mode() == mode;
-        draw_rectangle(rect.x, rect.y, rect.w, rect.h, PANEL);
-        let edge = if on { YELLOW } else { GRAY };
-        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, edge);
-        let color = if on || lit(MenuHit::Party(mode)) {
-            WHITE
-        } else {
-            GRAY
-        };
-        draw_text(text, rect.x + 12.0 * s, rect.y + 24.0 * s, 22.0 * s, color);
+        segment(rect, label, on, lit(MenuHit::Party(mode)), accent, fonts, s);
     }
-    draw_button(layout.alone, "Play alone", lit(MenuHit::Alone), s);
-    draw_button(layout.host, "Host", lit(MenuHit::Host), s);
-    label(
-        "Join a friend: type the address their game shows",
-        layout.address_label,
-        LIGHTGRAY,
+    let focus = menu.focus();
+    field(
+        layout.name_box,
+        layout.name_label,
+        "YOUR NAME",
+        menu.name(),
+        focus == Field::Name,
+        accent,
+        fonts,
+        s,
     );
-    let address_focused = focus == Field::Address;
-    draw_text_box(layout.address_box, menu.address(), address_focused, s);
-    draw_button(layout.join, "Join", lit(MenuHit::Join), s);
+    field(
+        layout.address_box,
+        layout.address_label,
+        "HOST ADDRESS, TO JOIN",
+        menu.address(),
+        focus == Field::Address,
+        accent,
+        fonts,
+        s,
+    );
     if let Some(notice) = menu.notice() {
-        label(notice, layout.notice, ORANGE);
+        let n = layout.notice;
+        draw_text_in(&fonts.body_semibold, notice, n.x, n.y, 18.0 * s, AMBER);
     }
-    label(
-        "The game uses TCP port 47474. Tab switches boxes, Ctrl+V pastes.",
-        layout.help,
-        GRAY,
+    let help = "Tab switches fields · Ctrl+V pastes · the game uses TCP port 47474";
+    let h = layout.help;
+    draw_text_in(&fonts.body, help, h.x, h.y, 15.0 * s, DIM);
+
+    let pic = layout.teaser;
+    if let Some(t) = art.portraits.get(teaser.label) {
+        let params = DrawTextureParams {
+            dest_size: Some(pic.size()),
+            ..Default::default()
+        };
+        draw_texture_ex(t, pic.x, pic.y, WHITE, params);
+    }
+    edge(pic, 1.0, accent);
+    fill(Rect::new(pic.x, pic.bottom(), pic.w, 4.0 * s), accent);
+    let name = teaser.name.to_uppercase();
+    draw_text_in(
+        &fonts.numbers_bold,
+        &name,
+        pic.x,
+        pic.bottom() + 38.0 * s,
+        30.0 * s,
+        TEXT,
+    );
+    let stats = stat_line(teaser);
+    draw_text_in(
+        &fonts.numbers,
+        &stats,
+        pic.x,
+        pic.bottom() + 60.0 * s,
+        16.0 * s,
+        SOFT,
     );
 }
 
-/// The character select screen, plainly: portrait tiles numbered in pick order, the party's
-/// seats, the shown explorer's abilities, and the buttons. `hover` is what the mouse is over.
+/// The character select screen: portrait tiles numbered in pick order, the party's seats, the
+/// shown explorer's sheet, and the buttons. `hover` is what the mouse is over.
 pub fn draw_select(
     pick: &PartyPick,
     notice: Option<&str>,
@@ -1872,148 +2018,323 @@ pub fn draw_select(
     fonts: &Fonts,
 ) {
     let s = layout.scale;
-    let roster = ROSTER.characters();
-    let title = "Choose your party";
-    draw_text_in(
-        &fonts.display,
-        title,
-        layout.title.x,
-        layout.title.y,
-        36.0 * s,
-        WHITE,
+    fill(
+        Rect::new(0.0, 0.0, screen_width(), screen_height()),
+        with_alpha(BG, 0.7),
     );
+    let roster = ROSTER.characters();
+    let t = layout.title;
+    draw_text_in(
+        &fonts.numbers_bold,
+        "CHOOSE YOUR PARTY",
+        t.x,
+        t.y,
+        34.0 * s,
+        TEXT,
+    );
+    let hint = format!("Click an explorer to add them, again to drop them. Pick {PARTY_SIZE}.");
+    let h = layout.hint;
+    draw_text_in(&fonts.body, &hint, h.x, h.y, 16.0 * s, SOFT);
     let picked = pick.picked();
-    for (i, (c, &tile)) in roster.iter().zip(&layout.tiles).enumerate() {
-        draw_rectangle(tile.x, tile.y, tile.w, tile.h, PANEL);
-        let pic = Rect::new(tile.x, tile.y, tile.w, tile.w);
-        if let Some(t) = art.portraits.get(c.label) {
-            let params = DrawTextureParams {
-                dest_size: Some(pic.size()),
-                ..Default::default()
-            };
-            draw_texture_ex(t, pic.x, pic.y, WHITE, params);
-        }
-        let name = c.name.split_whitespace().next().unwrap_or(c.name);
-        let size = 18.0 * s;
-        let x = tile.x + (tile.w - text_width_in(&fonts.body_semibold, name, size)) / 2.0;
-        draw_text_in(
-            &fonts.body_semibold,
-            name,
-            x,
-            tile.bottom() - 10.0 * s,
-            size,
-            WHITE,
-        );
-        let seat = picked.iter().position(|p| *p == c);
-        let edge = match (seat, hover == Some(SelectHit::Explorer(i))) {
-            (Some(_), _) => YELLOW,
-            (None, true) => LIGHTGRAY,
-            (None, false) => DARKGRAY,
-        };
-        draw_rectangle_lines(tile.x, tile.y, tile.w, tile.h, 3.0 * s, edge);
-        if let Some(seat) = seat {
-            let n = (seat + 1).to_string();
-            draw_circle(tile.x + 16.0 * s, tile.y + 16.0 * s, 13.0 * s, YELLOW);
-            let at = vec2(tile.x + 10.0 * s, tile.y + 24.0 * s);
-            draw_text_in(&fonts.numbers_bold, &n, at.x, at.y, 22.0 * s, BLACK);
-        }
-    }
-    for (i, seat) in layout.seats.iter().enumerate() {
-        draw_rectangle_lines(seat.x, seat.y, seat.w, seat.h, 2.0 * s, GRAY);
-        let (text, color) = match picked.get(i) {
-            Some(c) => (format!("{}. {}", i + 1, c.name), WHITE),
-            None => (format!("{}. Empty seat", i + 1), GRAY),
-        };
-        let y = seat.y + seat.h / 2.0 + 7.0 * s;
-        let font = if picked.len() > i {
-            &fonts.body_bold
-        } else {
-            &fonts.body
-        };
-        draw_text_in(font, &text, seat.x + 10.0 * s, y, 20.0 * s, color);
-    }
-
     let hovered = match hover {
         Some(SelectHit::Explorer(i)) => roster.get(i),
         _ => None,
     };
     let shown = pick.detail(hovered);
-    let d = layout.detail;
-    draw_rectangle(d.x, d.y, d.w, d.h, PANEL);
-    let pad = 14.0 * s;
-    let name_at = vec2(d.x + pad, d.y + 34.0 * s);
-    draw_text_in(
-        &fonts.display,
-        shown.name,
-        name_at.x,
-        name_at.y,
-        28.0 * s,
-        WHITE,
+    for (i, (c, &tile)) in roster.iter().zip(&layout.tiles).enumerate() {
+        let accent = character_color(c);
+        let seat = picked.iter().position(|p| *p == c);
+        let lit = hover == Some(SelectHit::Explorer(i));
+        fill(tile, PANEL);
+        let pic = Rect::new(tile.x, tile.y, tile.w, tile.w);
+        if let Some(t) = art.portraits.get(c.label) {
+            let alpha = if lit || seat.is_some() { 1.0 } else { 0.72 };
+            let params = DrawTextureParams {
+                dest_size: Some(pic.size()),
+                ..Default::default()
+            };
+            draw_texture_ex(t, pic.x, pic.y, Color::new(1.0, 1.0, 1.0, alpha), params);
+        }
+        let foot = Rect::new(tile.x, pic.bottom(), tile.w, tile.h - tile.w);
+        fill(
+            foot,
+            if seat.is_some() {
+                mix(PANEL, accent, 0.3)
+            } else {
+                PANEL
+            },
+        );
+        let name = c
+            .name
+            .split_whitespace()
+            .next()
+            .unwrap_or(c.name)
+            .to_uppercase();
+        let color = if lit || seat.is_some() { TEXT } else { SOFT };
+        text_centred(&fonts.numbers_bold, &name, foot, 17.0 * s, color);
+        let rim = match (seat, lit, c == shown) {
+            (Some(_), _, _) => accent,
+            (None, true, _) | (None, _, true) => SOFT,
+            _ => EDGE,
+        };
+        let thick = if seat.is_some() { 2.0 * s } else { 1.0 };
+        edge(tile, thick, rim);
+        if let Some(seat) = seat {
+            let badge = Rect::new(tile.x + 6.0 * s, tile.y + 6.0 * s, 26.0 * s, 26.0 * s);
+            fill(badge, accent);
+            text_centred(
+                &fonts.numbers_bold,
+                &(seat + 1).to_string(),
+                badge,
+                18.0 * s,
+                BG,
+            );
+        }
+    }
+    let p = layout.party_label;
+    let count = format!("PARTY {}/{PARTY_SIZE}", picked.len());
+    draw_text_in(&fonts.numbers_bold, &count, p.x, p.y, 14.0 * s, DIM);
+    for (i, &seat) in layout.seats.iter().enumerate() {
+        fill(seat, PANEL);
+        match picked.get(i) {
+            Some(c) => {
+                let accent = character_color(c);
+                edge(seat, 1.0, accent);
+                let thumb = Rect::new(
+                    seat.x + 6.0 * s,
+                    seat.y + 6.0 * s,
+                    seat.h - 12.0 * s,
+                    seat.h - 12.0 * s,
+                );
+                if let Some(t) = art.portraits.get(c.label) {
+                    let params = DrawTextureParams {
+                        dest_size: Some(thumb.size()),
+                        ..Default::default()
+                    };
+                    draw_texture_ex(t, thumb.x, thumb.y, WHITE, params);
+                }
+                let x = thumb.right() + 10.0 * s;
+                let name = c
+                    .name
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or(c.name)
+                    .to_uppercase();
+                draw_text_in(
+                    &fonts.numbers,
+                    &format!("{}", i + 1),
+                    x,
+                    seat.y + 24.0 * s,
+                    14.0 * s,
+                    accent,
+                );
+                draw_text_in(
+                    &fonts.numbers_bold,
+                    &name,
+                    x,
+                    seat.y + 46.0 * s,
+                    17.0 * s,
+                    TEXT,
+                );
+            }
+            None => {
+                edge(seat, 1.0, EDGE);
+                let label = format!("SEAT {}", i + 1);
+                text_centred(&fonts.numbers_bold, &label, seat, 15.0 * s, DIM);
+            }
+        }
+    }
+    let lit = |hit: SelectHit| hover == Some(hit);
+    button(
+        layout.back,
+        "BACK",
+        Look::Plain,
+        lit(SelectHit::Back),
+        fonts,
+        s,
     );
-    let dice = format!("{} action dice", shown.action_dice);
-    let at = vec2(d.x + pad, d.y + 58.0 * s);
-    draw_text_in(&fonts.numbers, &dice, at.x, at.y, 20.0 * s, LIGHTGRAY);
+    button(
+        layout.clear,
+        "CLEAR",
+        Look::Plain,
+        lit(SelectHit::Clear),
+        fonts,
+        s,
+    );
+    let fill_look = if picked.len() < PARTY_SIZE {
+        Look::Plain
+    } else {
+        Look::Off
+    };
+    button(
+        layout.random_fill,
+        "RANDOM FILL",
+        fill_look,
+        lit(SelectHit::RandomFill),
+        fonts,
+        s,
+    );
+    let begin = if pick.party().is_some() {
+        Look::Accent
+    } else {
+        Look::Off
+    };
+    button(
+        layout.begin,
+        "BEGIN",
+        begin,
+        lit(SelectHit::Begin),
+        fonts,
+        s,
+    );
+    if let Some(notice) = notice {
+        let n = layout.notice;
+        draw_text_in(&fonts.body_semibold, notice, n.x, n.y, 18.0 * s, AMBER);
+    }
+
+    let d = layout.detail;
+    let accent = character_color(shown);
+    panel(d);
+    let head = Rect::new(d.x, d.y, d.w, layout.portrait.bottom() + 16.0 * s - d.y);
+    fill(head, mix(PANEL, accent, 0.22));
+    fill(
+        Rect::new(head.x, head.bottom() - 3.0 * s, head.w, 3.0 * s),
+        accent,
+    );
+    let pic = layout.portrait;
+    if let Some(t) = art.portraits.get(shown.label) {
+        let params = DrawTextureParams {
+            dest_size: Some(pic.size()),
+            ..Default::default()
+        };
+        draw_texture_ex(t, pic.x, pic.y, WHITE, params);
+    }
+    edge(pic, 1.0, accent);
+    let x = pic.right() + 16.0 * s;
+    let name = shown.name.to_uppercase();
+    draw_text_in(
+        &fonts.numbers_bold,
+        &name,
+        x,
+        pic.y + 38.0 * s,
+        30.0 * s,
+        TEXT,
+    );
+    draw_text_in(
+        &fonts.numbers,
+        &stat_line(shown),
+        x,
+        pic.y + 64.0 * s,
+        16.0 * s,
+        SOFT,
+    );
+    let status = match picked.iter().position(|p| *p == shown) {
+        Some(seat) => (format!("IN SEAT {}", seat + 1), accent),
+        None if picked.len() < PARTY_SIZE => ("CLICK TO ADD".to_string(), DIM),
+        None => ("PARTY FULL".to_string(), DIM),
+    };
+    draw_text_in(
+        &fonts.numbers_bold,
+        &status.0,
+        x,
+        pic.y + 96.0 * s,
+        15.0 * s,
+        status.1,
+    );
     let facts = shown.loadout.facts();
     let states = vec![AbilityState::NoDieSelected; facts.len()];
-    let area = Rect::new(d.x + pad, d.y + 84.0 * s, d.w - 2.0 * pad, d.h - 90.0 * s);
     let sheet = AbilitySheet {
         facts: &facts,
         states: &states,
         aimed: None,
         selected: None,
     };
-    sheet.draw(&ability_rows(area, &facts, s), fonts, s);
-
-    let lit = |hit: SelectHit| hover == Some(hit);
-    draw_button(layout.back, "Back", lit(SelectHit::Back), s);
-    draw_button(layout.clear, "Clear", lit(SelectHit::Clear), s);
-    draw_button(
-        layout.random_fill,
-        "Random fill",
-        lit(SelectHit::RandomFill),
-        s,
-    );
-    let full = pick.party().is_some();
-    draw_button(layout.begin, "Begin", full && lit(SelectHit::Begin), s);
-    if let Some(notice) = notice {
-        draw_text(notice, layout.notice.x, layout.notice.y, 22.0 * s, ORANGE);
-    }
+    sheet.draw(&ability_rows(layout.abilities, &facts, s), fonts, s);
 }
 
-pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool) {
+fn character_color(c: &Character) -> Color {
+    let Rgb(r, g, b) = c.color;
+    Color::from_rgba(r, g, b, 255)
+}
+
+pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &Fonts) {
     let s = layout.scale;
     let Some(host) = lobby.players.first() else {
         return;
     };
-    let title = format!("{}'s table", host.name);
-    draw_text(&title, layout.title.x, layout.title.y, 40.0 * s, WHITE);
-    if let Some(address) = lobby.address {
-        let line = format!("Friends join at {address} (or your Tailscale IP)");
-        draw_text(&line, layout.address.x, layout.address.y, 22.0 * s, YELLOW);
+    shade_left(
+        vec2(screen_width(), screen_height()),
+        layout.address_box.right() + 260.0 * s,
+    );
+    let t = layout.title;
+    let title = format!("{}'S TABLE", host.name.to_uppercase());
+    draw_text_in(&fonts.numbers_bold, &title, t.x, t.y, 44.0 * s, TEXT);
+    let (label, text) = match lobby.address {
+        Some(address) => (
+            "FRIENDS JOIN AT",
+            format!("{address}  or your Tailscale IP"),
+        ),
+        None => ("YOU JOINED", format!("{}'s table", host.name)),
+    };
+    field(
+        layout.address_box,
+        layout.address_label,
+        label,
+        &text,
+        false,
+        TEAL,
+        fonts,
+        s,
+    );
+    let p = layout.players_label;
+    let count = format!("PLAYERS {}", lobby.players.len());
+    draw_text_in(&fonts.numbers_bold, &count, p.x, p.y, 13.0 * s, DIM);
+    for (i, (player, &row)) in lobby.players.iter().zip(&layout.rows).enumerate() {
+        fill(row, with_alpha(PANEL, 0.92));
+        edge(row, 1.0, EDGE);
+        let dot = if player.connected { TEAL } else { DIM };
+        draw_circle(row.x + 18.0 * s, row.center().y, 5.0 * s, dot);
+        let number = format!("{}", i + 1);
+        draw_text_in(
+            &fonts.numbers,
+            &number,
+            row.x + 32.0 * s,
+            mid_baseline(row, 15.0 * s),
+            15.0 * s,
+            DIM,
+        );
+        let color = if player.connected { TEXT } else { DIM };
+        let base = mid_baseline(row, 18.0 * s);
+        draw_text_in(
+            &fonts.body_semibold,
+            &player.name,
+            row.x + 52.0 * s,
+            base,
+            18.0 * s,
+            color,
+        );
+        let tags = [
+            (i == 0, "HOST"),
+            (player.name == lobby.me, "YOU"),
+            (!player.connected, "AWAY"),
+        ];
+        let mut right = row.right() - 8.0 * s;
+        for (_, tag) in tags.iter().rev().filter(|(on, _)| *on) {
+            let w = text_width_in(&fonts.numbers_bold, tag, 12.0 * s) + 12.0 * s;
+            let r = Rect::new(right - w, row.y + 8.0 * s, w, row.h - 16.0 * s);
+            edge(r, 1.0, if *tag == "YOU" { TEAL } else { EDGE });
+            text_centred(&fonts.numbers_bold, tag, r, 12.0 * s, SOFT);
+            right = r.x - 6.0 * s;
+        }
     }
-    for (i, player) in lobby.players.iter().enumerate() {
-        let mut row = format!("{}. {}", i + 1, player.name);
-        if i == 0 {
-            row.push_str(" (host)");
-        }
-        if player.name == lobby.me {
-            row.push_str(" (you)");
-        }
-        if !player.connected {
-            row.push_str(" (away)");
-        }
-        let y = layout.first_row.y + i as f32 * layout.row_step;
-        let color = if player.connected { WHITE } else { GRAY };
-        draw_text(&row, layout.first_row.x, y, 26.0 * s, color);
-    }
+    let h = layout.hint;
     let hint = "Explorers are dealt in this order. Esc leaves the table.";
-    draw_text(hint, layout.hint.x, layout.hint.y, 20.0 * s, GRAY);
+    draw_text_in(&fonts.body, hint, h.x, h.y, 16.0 * s, SOFT);
     match lobby.control {
-        Control::You => draw_button(layout.start, "Start", start_lit, s),
+        Control::You => button(layout.start, "START", Look::Accent, start_lit, fonts, s),
         _ => {
-            let line = format!("Waiting for {} to start", host.name);
-            let y = layout.start.y + layout.start.h / 2.0 + 9.0 * s;
-            draw_text(&line, layout.start.x, y, 26.0 * s, LIGHTGRAY);
+            let line = format!("WAITING FOR {}", host.name.to_uppercase());
+            button(layout.start, &line, Look::Off, false, fonts, s);
         }
     }
 }

@@ -43,8 +43,8 @@ use menu::{
 };
 use net::DEFAULT_PORT;
 use render::{
-    Art, Fonts, SKY, Scenery, draw_connecting, draw_cursor_label, draw_hud, draw_lobby, draw_menu,
-    draw_nameplates, draw_select, draw_world,
+    Art, Fonts, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label, draw_hud,
+    draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
 };
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Screen, Session};
@@ -262,7 +262,7 @@ async fn play() {
     loop {
         let choice = match start.take() {
             Some(choice) => choice,
-            None => run_menu(&mut menu, &art, &fonts, menu_shot.as_deref()).await,
+            None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
             Choice::Alone(me, party) => Session::local(me, party, seed()),
@@ -406,13 +406,23 @@ const SHOT_FRAME: u32 = 10;
 
 /// `HEX_CRAWLER_SHOT=<path.png>`: save the screen as drawn so far, HUD included, then quit.
 fn save_shot(path: &str) -> ! {
-    get_screen_data().export_png(path);
+    let mut image = get_screen_data();
+    // The window ignores the alpha that see-through panels leave behind; the PNG must too.
+    image.bytes.chunks_mut(4).for_each(|px| px[3] = 255);
+    image.export_png(path);
     std::process::exit(0);
 }
 
 /// The menu until the player opens a table. Device reads only; `Menu` decides. `shot` saves
 /// the screen after `SHOT_FRAME` frames and quits.
-async fn run_menu(menu: &mut Menu, art: &Art, fonts: &Fonts, shot: Option<&str>) -> Choice {
+async fn run_menu(
+    menu: &mut Menu,
+    scenery: &Scenery,
+    art: &Art,
+    fonts: &Fonts,
+    shot: Option<&str>,
+) -> Choice {
+    menu.pick_teaser(&mut MacroRng);
     let mut frames = 0;
     loop {
         let screen = vec2(screen_width(), screen_height());
@@ -420,8 +430,9 @@ async fn run_menu(menu: &mut Menu, art: &Art, fonts: &Fonts, shot: Option<&str>)
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         clear_background(SKY);
+        draw_backdrop(scenery, screen);
         let choice = match menu.screen() {
-            MenuScreen::Title => title_frame(menu, screen, cursor, enter, clicked),
+            MenuScreen::Title => title_frame(menu, screen, cursor, enter, clicked, art, fonts),
             MenuScreen::Select { .. } => {
                 select_frame(menu, screen, cursor, enter, clicked, art, fonts)
             }
@@ -445,6 +456,8 @@ fn title_frame(
     cursor: Vec2,
     enter: bool,
     clicked: bool,
+    art: &Art,
+    fonts: &Fonts,
 ) -> Option<Choice> {
     let layout = MenuLayout::new(screen);
     let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -478,7 +491,7 @@ fn title_frame(
         None
     };
     if matches!(menu.screen(), MenuScreen::Title) {
-        draw_menu(menu, &layout, hover);
+        draw_menu(menu, &layout, hover, art, fonts);
     }
     choice
 }
@@ -569,7 +582,8 @@ async fn run_table(
                 let start = clicked && on_start;
                 let start = start || is_key_pressed(KeyCode::Enter);
                 deal = lobby.control == Control::You && start;
-                draw_lobby(&lobby, &layout, on_start);
+                draw_backdrop(scenery, hud.screen);
+                draw_lobby(&lobby, &layout, on_start, fonts);
                 lobby_frames += 1;
                 if let Some(path) = &shot
                     && lobby_frames == SHOT_FRAME

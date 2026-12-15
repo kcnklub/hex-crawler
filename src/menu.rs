@@ -4,6 +4,7 @@
 
 use macroquad::math::{Rect, Vec2, vec2};
 
+use crate::hud::scale;
 use crate::rng::Rng;
 use crate::roster::{Character, PARTY_SIZE, Party, ROSTER};
 
@@ -133,6 +134,8 @@ pub struct Menu {
     notice: Option<String>,
     party_mode: PartyMode,
     screen: MenuScreen,
+    /// The explorer the title screen shows off, picked anew each visit.
+    teaser: &'static Character,
 }
 
 /// The name a fresh menu offers: the login name, else "Player".
@@ -153,6 +156,7 @@ impl Menu {
             notice: None,
             party_mode: PartyMode::default(),
             screen: MenuScreen::Title,
+            teaser: &ROSTER.characters()[0],
         };
         menu.paste(name);
         menu.focus = Field::Address;
@@ -185,6 +189,15 @@ impl Menu {
 
     pub fn screen(&self) -> &MenuScreen {
         &self.screen
+    }
+
+    pub fn teaser(&self) -> &'static Character {
+        self.teaser
+    }
+
+    /// A new explorer for the title screen to show off.
+    pub fn pick_teaser(&mut self, rng: &mut impl Rng) {
+        self.teaser = rng.choose(ROSTER.characters()).unwrap_or(self.teaser);
     }
 
     /// Opens the select screen with `pick` already made, for the screenshot hooks.
@@ -314,51 +327,61 @@ impl Menu {
     }
 }
 
-/// Same scale rule as `HudLayout::new`, so text sizes match the game's.
-fn scale(screen: Vec2) -> f32 {
-    (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6)
+/// The 1280x800 design area, scaled and centred in `screen`, as a function from design
+/// coordinates to rects.
+fn design_area(screen: Vec2) -> (f32, impl Fn(f32, f32, f32, f32) -> Rect) {
+    let s = scale(screen);
+    let origin = (screen - vec2(1280.0, 800.0) * s) / 2.0;
+    let rect = move |x: f32, y: f32, w: f32, h: f32| {
+        Rect::new(origin.x + x * s, origin.y + y * s, w * s, h * s)
+    };
+    (s, rect)
 }
 
+/// The title screen: the game's name and a list of what to do on the left, the party toggle
+/// and the name and address fields under it, and a portrait of an explorer on the right.
 pub struct MenuLayout {
     pub scale: f32,
     /// Text baselines.
     pub title: Vec2,
+    pub party_label: Vec2,
     pub name_label: Vec2,
     pub address_label: Vec2,
     pub notice: Vec2,
     pub help: Vec2,
-    pub name_box: Rect,
     pub alone: Rect,
     pub host: Rect,
-    pub address_box: Rect,
     pub join: Rect,
-    /// The party toggle's two halves.
+    /// The party toggle's two halves, side by side.
     pub random_party: Rect,
     pub choose_party: Rect,
+    pub name_box: Rect,
+    pub address_box: Rect,
+    /// The teaser explorer's portrait; its name goes under it.
+    pub teaser: Rect,
 }
 
 impl MenuLayout {
     pub fn new(screen: Vec2) -> MenuLayout {
-        let s = scale(screen);
-        let left = screen.x / 2.0 - 260.0 * s;
-        let top = screen.y / 2.0 - 200.0 * s;
-        let at = |x: f32, y: f32| vec2(left + x * s, top + y * s);
-        let rect =
-            |x: f32, y: f32, w: f32, h: f32| Rect::new(left + x * s, top + y * s, w * s, h * s);
+        let (s, rect) = design_area(screen);
+        let at = |x: f32, y: f32| rect(x, y, 0.0, 0.0).point();
+        let left = 96.0;
         MenuLayout {
             scale: s,
-            title: at(0.0, 0.0),
-            name_label: at(0.0, 70.0),
-            name_box: rect(0.0, 84.0, 520.0, 44.0),
-            random_party: rect(0.0, 140.0, 250.0, 34.0),
-            choose_party: rect(270.0, 140.0, 250.0, 34.0),
-            alone: rect(0.0, 184.0, 250.0, 50.0),
-            host: rect(270.0, 184.0, 250.0, 50.0),
-            address_label: at(0.0, 280.0),
-            address_box: rect(0.0, 294.0, 380.0, 44.0),
-            join: rect(400.0, 294.0, 120.0, 44.0),
-            notice: at(0.0, 380.0),
-            help: at(0.0, 420.0),
+            title: at(left, 188.0),
+            alone: rect(left, 252.0, 320.0, 50.0),
+            host: rect(left, 306.0, 320.0, 50.0),
+            join: rect(left, 360.0, 320.0, 50.0),
+            party_label: at(left, 452.0),
+            random_party: rect(left, 464.0, 130.0, 34.0),
+            choose_party: rect(left + 132.0, 464.0, 128.0, 34.0),
+            name_label: at(left, 538.0),
+            name_box: rect(left, 546.0, 320.0, 40.0),
+            address_label: at(left, 614.0),
+            address_box: rect(left, 622.0, 320.0, 40.0),
+            notice: at(left, 700.0),
+            help: at(left, 740.0),
+            teaser: rect(1280.0 - 96.0 - 300.0, 150.0, 300.0, 300.0),
         }
     }
 
@@ -378,48 +401,79 @@ impl MenuLayout {
     }
 }
 
-/// The character select screen: a portrait tile per `ROSTER` explorer, the picked party's
-/// seats, the shown explorer's details, and the buttons. Design size 1280x800, centred.
+/// The character select screen: a 4 by 2 grid of portrait tiles, one per `ROSTER` explorer,
+/// the party's seats and the buttons under it, and the shown explorer's sheet on the right.
 pub struct SelectLayout {
     pub scale: f32,
     /// Text baselines.
     pub title: Vec2,
+    pub hint: Vec2,
+    pub party_label: Vec2,
     pub notice: Vec2,
     /// One per `ROSTER` explorer, in roster order.
     pub tiles: Vec<Rect>,
     /// The picked explorers in pick order.
     pub seats: [Rect; PARTY_SIZE],
-    pub detail: Rect,
     pub back: Rect,
     pub clear: Rect,
     pub random_fill: Rect,
     pub begin: Rect,
+    /// The shown explorer's sheet, and on it the portrait and the ability rows.
+    pub detail: Rect,
+    pub portrait: Rect,
+    pub abilities: Rect,
 }
+
+/// Select screen columns and gaps at scale 1.
+const TILE: f32 = 150.0;
+const GAP: f32 = 12.0;
+const GRID_COLUMNS: usize = 4;
 
 impl SelectLayout {
     pub fn new(screen: Vec2) -> SelectLayout {
-        let s = scale(screen);
-        let left = screen.x / 2.0 - 480.0 * s;
-        let top = screen.y / 2.0 - 340.0 * s;
-        let rect =
-            |x: f32, y: f32, w: f32, h: f32| Rect::new(left + x * s, top + y * s, w * s, h * s);
-        let n = ROSTER.characters().len() as f32;
-        let gap = 12.0;
-        let tile_w = (960.0 - (n - 1.0) * gap) / n;
-        let seat_w = (960.0 - (PARTY_SIZE as f32 - 1.0) * gap) / PARTY_SIZE as f32;
+        let (s, rect) = design_area(screen);
+        let at = |x: f32, y: f32| rect(x, y, 0.0, 0.0).point();
+        let left = 64.0;
+        let column = |i: usize| left + i as f32 * (TILE + GAP);
+        let detail = rect(
+            column(GRID_COLUMNS) + 20.0,
+            104.0,
+            1216.0 - column(4) - 20.0,
+            568.0,
+        );
+        let pad = 16.0 * s;
+        let portrait = Rect::new(detail.x + pad, detail.y + pad, 112.0 * s, 112.0 * s);
+        let abilities_y = portrait.bottom() + 30.0 * s;
         SelectLayout {
             scale: s,
-            title: vec2(left, top + 30.0 * s),
+            title: at(left, 66.0),
+            hint: at(left, 90.0),
             tiles: (0..ROSTER.characters().len())
-                .map(|i| rect(i as f32 * (tile_w + gap), 50.0, tile_w, 160.0))
+                .map(|i| {
+                    let row = (i / GRID_COLUMNS) as f32;
+                    rect(
+                        column(i % GRID_COLUMNS),
+                        104.0 + row * (180.0 + GAP),
+                        TILE,
+                        180.0,
+                    )
+                })
                 .collect(),
-            seats: std::array::from_fn(|i| rect(i as f32 * (seat_w + gap), 226.0, seat_w, 44.0)),
-            detail: rect(0.0, 286.0, 960.0, 300.0),
-            back: rect(0.0, 604.0, 150.0, 50.0),
-            clear: rect(166.0, 604.0, 150.0, 50.0),
-            random_fill: rect(332.0, 604.0, 200.0, 50.0),
-            begin: rect(760.0, 604.0, 200.0, 50.0),
-            notice: vec2(left, top + 682.0 * s),
+            party_label: at(left, 516.0),
+            seats: std::array::from_fn(|i| rect(column(i), 526.0, TILE, 64.0)),
+            back: rect(column(0), 620.0, TILE, 52.0),
+            clear: rect(column(1), 620.0, TILE, 52.0),
+            random_fill: rect(column(2), 620.0, TILE, 52.0),
+            begin: rect(column(3), 620.0, TILE, 52.0),
+            notice: at(left, 708.0),
+            detail,
+            portrait,
+            abilities: Rect::new(
+                detail.x + pad,
+                abilities_y,
+                detail.w - 2.0 * pad,
+                detail.bottom() - pad - abilities_y,
+            ),
         }
     }
 
@@ -439,32 +493,39 @@ impl SelectLayout {
     }
 }
 
+/// The most players the lobby lays out rows for.
+pub const MAX_LOBBY_ROWS: usize = 8;
+
+/// The lobby, in the title screen's column: the table's name, the address friends join at,
+/// a row per player, and the host's Start button.
 pub struct LobbyLayout {
     pub scale: f32,
     /// Text baselines.
     pub title: Vec2,
-    pub address: Vec2,
-    /// Player row `i` sits at `first_row + i * row_step` down.
-    pub first_row: Vec2,
-    pub row_step: f32,
+    pub address_label: Vec2,
+    pub players_label: Vec2,
     pub hint: Vec2,
+    pub address_box: Rect,
+    /// One per seat, in join order.
+    pub rows: [Rect; MAX_LOBBY_ROWS],
     /// The host's Start button. Joiners see the waiting line in its place.
     pub start: Rect,
 }
 
 impl LobbyLayout {
     pub fn new(screen: Vec2) -> LobbyLayout {
-        let s = scale(screen);
-        let left = screen.x / 2.0 - 300.0 * s;
-        let top = screen.y / 2.0 - 220.0 * s;
+        let (s, rect) = design_area(screen);
+        let at = |x: f32, y: f32| rect(x, y, 0.0, 0.0).point();
+        let left = 96.0;
         LobbyLayout {
             scale: s,
-            title: vec2(left, top),
-            address: vec2(left, top + 40.0 * s),
-            first_row: vec2(left, top + 100.0 * s),
-            row_step: 30.0 * s,
-            hint: vec2(left, top + 360.0 * s),
-            start: Rect::new(left, top + 390.0 * s, 200.0 * s, 50.0 * s),
+            title: at(left, 150.0),
+            address_label: at(left, 196.0),
+            address_box: rect(left, 204.0, 440.0, 40.0),
+            players_label: at(left, 290.0),
+            rows: std::array::from_fn(|i| rect(left, 300.0 + i as f32 * 38.0, 440.0, 34.0)),
+            hint: at(left, 636.0),
+            start: rect(left, 660.0, 320.0, 52.0),
         }
     }
 }
@@ -717,6 +778,7 @@ mod tests {
                 l.host,
                 l.address_box,
                 l.join,
+                l.teaser,
             ];
             for r in &rects {
                 assert!(
@@ -730,6 +792,10 @@ mod tests {
                 }
             }
             assert!(l.help.y < h && l.title.y > 0.0, "{w}x{h}");
+            assert!(
+                l.teaser.bottom() + 40.0 * l.scale < h,
+                "{w}x{h} the teaser's name fits"
+            );
             assert_eq!(l.hit(l.host.center()), Some(MenuHit::Host));
             assert_eq!(
                 l.hit(l.address_box.center()),
@@ -747,6 +813,12 @@ mod tests {
             let mut rects = l.tiles.clone();
             rects.extend(l.seats);
             rects.extend([l.detail, l.back, l.clear, l.random_fill, l.begin]);
+            assert!(l.detail.contains(l.portrait.point()) && l.abilities.y > l.portrait.bottom());
+            for c in ROSTER.characters() {
+                let rows = crate::hud::ability_rows(l.abilities, &c.loadout.facts(), l.scale);
+                let bottom = rows.last().unwrap().rect.bottom();
+                assert!(bottom <= l.abilities.bottom(), "{w}x{h} {}", c.name);
+            }
             for r in &rects {
                 assert!(
                     screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
@@ -776,7 +848,12 @@ mod tests {
     fn the_lobby_fits_eight_players_above_the_hint_and_start_on_screen() {
         for (w, h) in SIZES {
             let l = LobbyLayout::new(vec2(w, h));
-            assert!(l.first_row.y + 8.0 * l.row_step <= l.hint.y, "{w}x{h}");
+            let last = l.rows[MAX_LOBBY_ROWS - 1];
+            assert!(l.address_box.bottom() < l.players_label.y, "{w}x{h}");
+            assert!(
+                l.rows[0].y > l.players_label.y && last.bottom() < l.hint.y,
+                "{w}x{h}"
+            );
             assert!(l.hint.y < l.start.y && l.start.bottom() <= h && l.title.y > 0.0);
             assert!(l.start.x >= 0.0 && l.start.right() <= w, "{w}x{h}");
         }
