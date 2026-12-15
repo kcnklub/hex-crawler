@@ -37,6 +37,16 @@ one:
 - Everyone installs [Tailscale](https://tailscale.com) (free) and signs in to the same
   network. Friends join with the host's Tailscale IP, shown in the Tailscale app as `100.x.y.z`.
 
+## Destiny dice
+
+At the start of each round the explorers roll five dice. Every die showing a number that came
+up more than once is removed, so 2, 2, 4, 5, 6 leaves 4, 5 and 6. The dice left are the
+Destiny dice, shown in gold beside the End Activation button and shared by every explorer.
+
+On your turn you can spend a Destiny die just like one of your own dice, but at most 2 per
+turn. Click it or press 5 to 9. Once spent it is gone for everyone. An explorer who has taken
+every wound can still spend them. Leftovers do not carry over: the next round rolls a new set.
+
 ## How enemies act
 
 Each enemy group is all Spindle Drones, all Ur-Ghuls or all Negavolt Cultists. Each time an
