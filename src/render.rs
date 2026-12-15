@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::ability::{Effect, HealReach, Target};
+use crate::ability::{Effect, EffectFacts, Facts, HealReach, Target};
 use crate::assets::{ENEMIES, EXPLORERS};
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
@@ -16,7 +16,10 @@ use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{
     AbilityUse, DieRef, Game, Kind, MAX_DESTINY_PER_TURN, Phase, Pip, Turn, UnitId, stats,
 };
-use crate::hud::{Aim, HudHit, HudLayout, panel_rules, wrap};
+use crate::hud::{
+    AbilityState, Aim, HudHit, HudLayout, LogScroll, ability_states, panel_rules, visible_log_rows,
+    wrap,
+};
 use crate::lighting::Lighting;
 use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
 use crate::roster::Rgb;
@@ -442,16 +445,18 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
 /// `hovered` is the enemy card whose initiative card is under the mouse, drawn on top of all.
+/// `log` learns how many rows the log has, so its scroll stays inside it.
 pub fn draw_hud(
     play: &Play,
     hud: &HudLayout,
     aim: Aim,
     art: &Art,
     hovered: Option<(&'static Card, Rect)>,
+    log: &mut LogScroll,
 ) {
     let game = &play.deal.game;
     draw_initiative(game, hud, art);
-    draw_side_panel(play, hud);
+    draw_side_panel(play, hud, log);
     draw_controls(play, hud, aim);
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
         draw_banner(play, hud);
@@ -820,7 +825,7 @@ fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Re
     (0..n).map(move |k| Rect::new(x + k as f32 * w, y, w - 1.5 * s, 5.0 * s))
 }
 
-fn draw_side_panel(play: &Play, hud: &HudLayout) {
+fn draw_side_panel(play: &Play, hud: &HudLayout, scroll: &mut LogScroll) {
     let game = &play.deal.game;
     let s = hud.scale;
     let p = hud.side_panel;
@@ -857,26 +862,42 @@ fn draw_side_panel(play: &Play, hud: &HudLayout) {
         Phase::Defeat => format!("DEFEAT. {}", next_game_line(play)),
     };
     let explorer = game.shown_explorer().map(|u| stats(u.kind));
-    let rules: Vec<String> = panel_rules(explorer, &game.enemy_cards(), game.threat)
+    let (mut lines, shown): (Vec<(String, Color)>, _) = match (game.active_loadout(), explorer) {
+        (Some(loadout), Some(explorer)) => {
+            let states = ability_states(game, &game.uses());
+            let lines = std::iter::once((format!("{}:", explorer.name), GRAY))
+                .chain(ability_lines(&loadout.facts(), &states))
+                .collect();
+            (lines, None)
+        }
+        (_, explorer) => (Vec::new(), explorer),
+    };
+    lines.extend(
+        panel_rules(shown, &game.enemy_cards(), game.threat)
+            .into_iter()
+            .map(|line| (line, GRAY)),
+    );
+    let rules: Vec<(String, Color)> = lines
         .iter()
-        .flat_map(|line| fit(line))
+        .flat_map(|(line, color)| fit(line).into_iter().map(|row| (row, *color)))
         .collect();
     let rules_top = text.rules_top(rules.len());
-    for (i, line) in rules.iter().enumerate() {
+    for (i, (line, color)) in rules.iter().enumerate() {
         draw_text(
             line,
             text.x,
             rules_top + i as f32 * text.rule_step,
             text.size,
-            GRAY,
+            *color,
         );
     }
     let status_y = text.status_y(rules.len());
     draw_text(&status, text.x, status_y, 20.0 * s, YELLOW);
     let log_rows = text.log_rows(rules.len());
-    let recent = &game.log[game.log.len().saturating_sub(log_rows)..];
-    let log: Vec<String> = recent.iter().flat_map(|line| fit(line)).collect();
-    for (i, line) in log[log.len().saturating_sub(log_rows)..].iter().enumerate() {
+    let log: Vec<String> = game.log.iter().flat_map(|line| fit(line)).collect();
+    scroll.update(log.len(), log_rows);
+    let shown = visible_log_rows(log.len(), log_rows, scroll.rows_up());
+    for (i, line) in log[shown].iter().enumerate() {
         draw_text(
             line,
             text.x,
@@ -885,6 +906,98 @@ fn draw_side_panel(play: &Play, hud: &HudLayout) {
             LIGHTGRAY,
         );
     }
+    if scroll.rows_up() > 0 {
+        let cue = format!("{} newer rows below, scroll down", scroll.rows_up());
+        let at = p.right() - 14.0 * s - text_width(&cue, 16.0 * s);
+        draw_text(&cue, at, p.y + 28.0 * s, 16.0 * s, YELLOW);
+    }
+}
+
+/// As in "1 hex" or "2 hexes".
+fn count(n: impl Into<u64>, noun: &str) -> String {
+    match n.into() {
+        1 => format!("1 {noun}"),
+        n => format!("{n} {noun}s"),
+    }
+}
+
+fn hexes(n: u32) -> String {
+    match n {
+        1 => "1 hex".to_string(),
+        n => format!("{n} hexes"),
+    }
+}
+
+/// The active explorer's abilities as panel lines, each header lit when it is ready to use.
+fn ability_lines(facts: &[Facts], states: &[AbilityState]) -> Vec<(String, Color)> {
+    let mut lines = Vec::new();
+    for (f, state) in facts.iter().zip(states) {
+        let (now, color) = match state {
+            AbilityState::NoDieSelected => ("", LIGHTGRAY),
+            AbilityState::TooLow => (" (die too low)", DARKGRAY),
+            AbilityState::NoTarget => (" (no target)", DARKGRAY),
+            AbilityState::Ready => (" (ready)", WHITE),
+        };
+        let (reach, details): (String, Vec<String>) = match &f.effect {
+            EffectFacts::Move { max_distance } => {
+                (format!("up to {}", hexes(*max_distance)), vec![])
+            }
+            EffectFacts::Heal { wounds, reach } => {
+                let reach = match reach {
+                    HealReach::SelfOnly => "yourself only".to_string(),
+                    HealReach::Friends { max_distance } => {
+                        format!("you and explorers up to {} away", hexes(*max_distance))
+                    }
+                };
+                (
+                    reach,
+                    vec![format!("  removes {}", count(*wounds as u64, "wound"))],
+                )
+            }
+            EffectFacts::Attack(a) => {
+                let volleys = (!a.volleys.is_empty()).then(|| {
+                    let parts: Vec<String> = (a.volleys.iter())
+                        .map(|v| {
+                            let reroll = if v.reroll_misses {
+                                ", re-roll a miss"
+                            } else {
+                                ""
+                            };
+                            format!(
+                                "{}-{}: {} attack(s){reroll}",
+                                v.min_die, v.max_die, v.attacks
+                            )
+                        })
+                        .collect();
+                    format!("  {}", parts.join(", "))
+                });
+                let bands = a.bands.iter().map(|b| match &b.roll {
+                    Some(r) => format!(
+                        "  {}: {}, hit {}%, crit {}%",
+                        b.distance,
+                        r.dice,
+                        r.hit.percent(),
+                        r.crit.percent()
+                    ),
+                    None => format!("  {}: no attack", b.distance),
+                });
+                let torrent = a
+                    .torrent
+                    .then(|| "  also attacks others in the target's hex".to_string());
+                let damage = format!("  hit {} damage, crit {}", a.hit_damage, a.crit_damage);
+                let details = volleys
+                    .into_iter()
+                    .chain(bands)
+                    .chain(torrent)
+                    .chain([damage]);
+                (a.reach.clone(), details.collect())
+            }
+        };
+        let header = format!("{} {}: {}, {reach}{now}", f.key, f.name, f.cost.label());
+        lines.push((header, color));
+        lines.extend(details.into_iter().map(|line| (line, GRAY)));
+    }
+    lines
 }
 
 fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {

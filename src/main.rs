@@ -35,7 +35,7 @@ mod view;
 mod walls;
 
 use game::{DESTINY_DICE, DieRef, Game, Phase};
-use hud::{ABILITY_KEYS, Aim, Command, HudLayout};
+use hud::{ABILITY_KEYS, Aim, Command, HudLayout, LogScroll};
 use macroquad::prelude::*;
 use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, Start, default_name, parse_args,
@@ -178,7 +178,9 @@ async fn play() {
     let me = menu.name().to_string();
     // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
     let solo_hooks = [
+        "HEX_CRAWLER_DIE",
         "HEX_CRAWLER_HOVER",
+        "HEX_CRAWLER_LOG_SCROLL",
         "HEX_CRAWLER_PICKCHECK",
         "HEX_CRAWLER_PROBE",
         "HEX_CRAWLER_SHOT",
@@ -336,9 +338,18 @@ async fn run_table(
     let hover_hook: Option<usize> = std::env::var("HEX_CRAWLER_HOVER")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_HOVER=<n>"));
+    // `HEX_CRAWLER_DIE=<n>`: select own die n, from 0, on the first play frame.
+    let die_hook: Option<usize> = std::env::var("HEX_CRAWLER_DIE")
+        .ok()
+        .map(|s| s.trim().parse().expect("HEX_CRAWLER_DIE=<n>"));
+    // `HEX_CRAWLER_LOG_SCROLL=<n>`: scroll the log up n rows once it has been drawn.
+    let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
+        .ok()
+        .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
     let mut play_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
+    let mut log = LogScroll::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
@@ -369,12 +380,16 @@ async fn run_table(
                     framed_deal = Some(play.deal.number);
                     camera = probe_camera(probe, game);
                     turns = TurnCamera::default();
+                    log = LogScroll::default();
                 }
                 let framing = Framing::of(&game.board);
                 let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
+                let mut input = read_camera_input(cursor, last_cursor);
+                let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
+                log.scroll(log_rows);
+                input.wheel = camera_wheel;
                 if probe.is_none() {
-                    let input = read_camera_input(cursor, last_cursor);
                     turns.watch(game);
                     if is_key_pressed(KeyCode::Home) {
                         *cam = framed();
@@ -423,11 +438,17 @@ async fn run_table(
                     None => Some(cursor),
                 };
                 let hovered = hover_at.and_then(|at| hud.hovered_enemy(game, at));
-                draw_hud(&play, &hud, aim, art, hovered);
+                draw_hud(&play, &hud, aim, art, hovered, &mut log);
                 if let Some(label) = aim.label(&uses, game) {
                     draw_cursor_label(&label, cursor, &hud);
                 }
                 play_frames += 1;
+                if play_frames == 1 {
+                    if let (Some(n), true) = (die_hook, yours) {
+                        command = Some(Command::SelectDie(DieRef::Own(n)));
+                    }
+                    log.scroll(log_hook.unwrap_or(0));
+                }
                 if let Some(path) = &shot
                     && play_frames == SHOT_FRAME
                 {
