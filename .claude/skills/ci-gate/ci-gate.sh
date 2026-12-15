@@ -75,6 +75,13 @@ commit_checks() {
   jq -nc --argjson a "$runs" --argjson b "$statuses" '$a + $b'
 }
 
+# Succeeds unless GitHub says the commit has no .github/workflows folder.
+has_workflows() {
+  local out
+  out=$(gh api "repos/{owner}/{repo}/contents/.github/workflows?ref=$1" --silent 2>&1) && return 0
+  ! grep -q 'HTTP 404' <<<"$out"
+}
+
 # Prints REF, its verdict (green, red, pending or unpushed) and details, tab separated.
 evaluate() {
   local ref=$1 branch sha pr="" created="" err rc
@@ -110,6 +117,10 @@ evaluate() {
   local checks summary
   if [ -n "${CI_GATE_FAKE_CHECKS:-}" ]; then checks=$CI_GATE_FAKE_CHECKS
   elif [ -n "$pr" ]; then checks=$(pr_checks "$pr"); else checks=$(commit_checks "$sha"); fi
+  if [ "$checks" = '[]' ] && ! has_workflows "$sha"; then
+    emit "$ref" green "no workflows in .github/workflows, so no CI runs"
+    return
+  fi
   summary=$(jq -r '
     def line: "\(.name) [\(.bucket)] \(.link // "")";
     def waiting: .bucket == "pending" or .bucket == "cancel";
@@ -235,7 +246,7 @@ pushed_branches() {
       gh)
         [ "${toks[1]:-}" = pr ] && [ "${toks[2]:-}" = create ] && [ -n "$dir" ] && pr_create_branch "$dir" "${toks[@]:3}" ;;
     esac
-  done < <(sed -E 's/(&&|\|\||;|\||&)/\n/g' <<<"$1")
+  done < <(sed -E 's/\$\([^)]*\)/subst/g; s/[0-9]*&?(>>?|<)&?[[:space:]]*[^[:space:];&|]*//g; s/(&&|\|\||;|\||&)/\n/g' <<<"$1")
 }
 
 cmd_hook_record() {

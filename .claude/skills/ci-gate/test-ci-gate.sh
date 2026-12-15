@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests ci-gate.sh against live GitHub and throwaway git repos; needs network, gh auth, git and jq.
-# Assumes merged PR 43 and main are green on origin, and feat/multiplayer still exists with its PR merged.
+# Assumes merged PR 43 and main are green on origin, feat/multiplayer still exists with its PR merged, and
+# pr-assets/enemy-card-hover still holds only screenshots, with no workflows and no PR.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -59,6 +60,9 @@ out=$(cd "$tmp/clone" && "$gate" check main); code=$?
 echo "$out"
 ok "a local branch ahead of origin is unpushed with exit 1" [ "$code" = 1 ]
 ok "the line says unpushed" grep -q '^main  unpushed' <<<"$out"
+out=$("$gate" check pr-assets/enemy-card-hover); code=$?
+echo "$out"
+ok "a branch with no workflows has no CI to wait for, so it is green" [ "$code" = 0 ]
 
 echo "== hook-record"
 record "git push -u origin feat/x" /
@@ -78,6 +82,11 @@ record "git push -d origin feat/gone" "$tmp/wt"
 record "git push origin :feat/gone" "$tmp/wt"
 record "git status && echo push" "$tmp/wt"
 ok "delete pushes and non-push commands record nothing" [ "$before" = "$(listed main)" ]
+rm -f "$CI_GATE_STATE_DIR/main.list"
+record "git push -q -u origin feat/r 2>&1 | tail -2" /
+record "git push origin feat/s 2>/dev/null >out.txt" /
+record "git push \"\$(git -C $tmp/wt remote get-url origin)\" feat/t" /
+ok "redirections and a command substitution record only the pushed branches" [ "$(listed main)" = $'feat/r\nfeat/s\nfeat/t' ]
 record "git push origin feat/x" / sub1
 ok "a subagent's push goes to its own list" has sub1 feat/x
 ok "hook-record exits 0 on garbage input" bash -c "echo not-json | '$gate' hook-record"
