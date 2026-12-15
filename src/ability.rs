@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attack::Attack;
 #[cfg(test)]
-use crate::attack::{ActionDie, AttackBand, AttackTable, D6, Dice, Reach};
+use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 
@@ -207,19 +207,11 @@ pub const EXPLORER_ATTACK: Attack = Attack {
     table: AttackTable::new(&[
         AttackBand {
             max_distance: Reach::Hexes(1),
-            dice: Some(Dice::One(ActionDie {
-                faces: 6,
-                miss_faces: 0,
-                hit_faces: 5,
-            })),
+            dice: Some(Dice::One(D12)),
         },
         AttackBand {
             max_distance: Reach::Hexes(3),
-            dice: Some(Dice::One(ActionDie {
-                faces: 6,
-                miss_faces: 2,
-                hit_faces: 3,
-            })),
+            dice: Some(Dice::One(D8)),
         },
         AttackBand {
             max_distance: Reach::Hexes(6),
@@ -266,11 +258,7 @@ pub const HEAVY_ATTACK: Ability = Ability {
     effect: Effect::Attack(Attack {
         table: AttackTable::new(&[AttackBand {
             max_distance: Reach::Hexes(1),
-            dice: Some(Dice::One(ActionDie {
-                faces: 6,
-                miss_faces: 0,
-                hit_faces: 5,
-            })),
+            dice: Some(Dice::One(D12)),
         }]),
         hit_damage: 2,
         crit_damage: 4,
@@ -303,8 +291,8 @@ mod tests {
             [
                 "Move: any die, up to 3 hexes",
                 "Attack: die 3+, up to 6 hexes in sight",
-                "  1 hex: always hits, crit on 6",
-                "  2-3 hexes: hit on 3+, crit on 6",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4-6 hexes: hit on 5+, crit on 6",
                 "Heal: any die, yourself only",
                 "  removes 1 wound",

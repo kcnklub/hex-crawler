@@ -1,17 +1,17 @@
 //! The Ur-Ghul card: its d20 behaviour table, its Pounce action, its claws and its Frenzied
 //! rule.
 
-use crate::attack::{Attack, AttackBand, AttackTable, D6, Dice, Reach};
+use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
 use crate::enemy::{Card, Column::*, Weapon};
 use crate::enemy_turn::{Action, CHARGE, Condition, FALL_BACK, HOLD, ONSLAUGHT, RUSH, SNEAK, Step};
 use crate::game::Size;
 
 /// A house rule: no source gives the Ur-Ghul card's weapon. Claws reach an adjacent explorer and
-/// roll one d6, 1 damage on a hit and 2 on a crit.
+/// roll one d8, 1 damage on a hit and 2 on a crit.
 const CLAWS: Attack = Attack {
     table: AttackTable::new(&[AttackBand {
         max_distance: Reach::Hexes(1),
-        dice: Some(Dice::One(D6)),
+        dice: Some(Dice::One(D8)),
     }]),
     hit_damage: 1,
     crit_damage: 2,
@@ -98,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_reads_move_3_hp_3_small_three_rolls_and_d6_claws_at_1_hex() {
+    fn the_card_reads_move_3_hp_3_small_three_rolls_and_d8_claws_at_1_hex() {
         assert_eq!(
             (CARD.max_move_distance, CARD.max_wounds, CARD.size),
             (3, 3, Size::Small)
@@ -108,7 +108,7 @@ mod tests {
         for level in 0..=3 {
             let threat = Threat::try_from(level).unwrap();
             let claws = CARD.weapon.attack(threat);
-            assert_eq!(CARD.weapon.faces(threat), 6, "the claws ignore the threat");
+            assert_eq!(CARD.weapon.faces(threat), 8, "the claws ignore the threat");
             assert_eq!(
                 (claws.damage(Outcome::Hit), claws.damage(Outcome::Crit)),
                 (1, 2)
@@ -172,12 +172,12 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(3)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(10), d6(5), d6(6), d6(1)]);
+        acts(&mut game, 2, vec![d20(10), d6(5), d6(7), d6(1)]);
         assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Close): Charge"));
         assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 1);
         assert_eq!(game.unit(2).unwrap().pos, h(1));
         assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (rolled 5)"));
-        assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (rolled 6)"));
+        assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (rolled 7)"));
         assert!(logged(&game, "Ur-Ghul 2 misses Explorer 1 (rolled 1)"));
         assert_eq!(wounds(&game, 1), (1, 1));
     }
@@ -229,7 +229,7 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(6), d6(5), d6(1)]);
+        acts(&mut game, 2, vec![d20(1), d6(7), d6(5), d6(1)]);
         assert!(logged(&game, "Ur-Ghul 2 rolls 1 (Engaged): Fall back"));
         assert_eq!(game.unit(2).unwrap().pos, h(1));
         assert_eq!(wounds(&game, 1), (1, 1));
@@ -243,16 +243,16 @@ mod tests {
             Unit::new(3, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        let draws = vec![d20(7), d6(6), d6(5), d6(1), d6(1), d6(1), d6(6)];
+        let draws = vec![d20(7), d6(7), d6(5), d6(1), d6(1), d6(1), d6(7)];
         acts(&mut game, 3, draws);
         assert!(logged(&game, "Ur-Ghul 3 rolls 7 (Engaged): Onslaught"));
-        assert!(logged(&game, "Ur-Ghul 3 crits Explorer 1 (rolled 6)"));
+        assert!(logged(&game, "Ur-Ghul 3 crits Explorer 1 (rolled 7)"));
         assert!(
             game.unit(1).is_none(),
             "explorer 1 is removed from the board"
         );
         assert!(logged(&game, "Ur-Ghul 3 hits Explorer 2 (rolled 5)"));
-        assert!(logged(&game, "Ur-Ghul 3 crits Explorer 2 (rolled 6)"));
+        assert!(logged(&game, "Ur-Ghul 3 crits Explorer 2 (rolled 7)"));
         assert_eq!(wounds(&game, 2), (1, 1));
     }
 
@@ -264,7 +264,7 @@ mod tests {
             Unit::new(3, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(7), d6(6)]);
+        acts(&mut game, 3, vec![d20(7), d6(7)]);
         assert!(
             game.unit(1).is_none(),
             "explorer 1 is removed from the board"
@@ -285,7 +285,7 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        let rolls_and_re_rolls = [(1, 5), (2, 3), (4, 1), (1, 6), (1, 1), (1, 1)];
+        let rolls_and_re_rolls = [(1, 5), (2, 3), (4, 1), (1, 7), (1, 1), (1, 1)];
         let re_rolled = rolls_and_re_rolls
             .into_iter()
             .flat_map(|(a, b)| [d6(a), d6(b)]);
@@ -293,7 +293,7 @@ mod tests {
         acts(&mut game, 2, draws);
         assert!(logged(&game, "Ur-Ghul 2 rolls 20 (Engaged): Pounce"));
         assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (re-rolled 5)"));
-        assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (re-rolled 6)"));
+        assert!(logged(&game, "Ur-Ghul 2 crits Explorer 1 (re-rolled 7)"));
         assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 0);
         assert_eq!(wounds(&game, 1), (1, 1));
     }

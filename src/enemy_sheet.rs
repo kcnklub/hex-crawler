@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(sheet.ranges, ["1", "2+"]);
         assert_eq!(sheet.weapon_rows.len(), 1);
         assert_eq!(sheet.weapon_rows[0].label, "Claws");
-        assert_eq!(sheet.weapon_rows[0].cells, ["d6", "N/A"]);
+        assert_eq!(sheet.weapon_rows[0].cells, ["d8", "N/A"]);
         assert_eq!(
             sheet.stats,
             [

@@ -1393,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_attack_never_misses_and_a_six_on_the_action_die_deals_one() {
+    fn a_six_on_the_action_die_pays_for_an_adjacent_attack_that_hits_on_5() {
         let mut game = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
@@ -1402,7 +1402,7 @@ mod tests {
             [6, 3, 1, 1],
         );
         game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(1)).unwrap();
+        attack(&mut game, 2, &mut roll(5)).unwrap();
         assert_eq!(enemy_wounds(&game, 2), 1);
     }
 
@@ -1410,13 +1410,13 @@ mod tests {
     fn crit_deals_three_and_destroys_a_drone() {
         let mut game = drone_at(1);
         game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(6)).unwrap();
+        attack(&mut game, 2, &mut roll(9)).unwrap();
         assert!(game.unit(2).is_none());
         assert_eq!(game.phase, Phase::Victory);
         assert!(
             game.log
                 .iter()
-                .any(|l| l == "Explorer 1 crits Spindle Drone 2 (rolled 6)"),
+                .any(|l| l == "Explorer 1 crits Spindle Drone 2 (rolled 9)"),
             "{:?}",
             game.log
         );
@@ -1443,11 +1443,11 @@ mod tests {
     fn attack_log_names_attacker_outcome_target_and_roll() {
         let mut game = drone_at(3);
         game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(3)).unwrap();
+        attack(&mut game, 2, &mut roll(5)).unwrap();
         assert_eq!(enemy_wounds(&game, 2), 1);
         assert_eq!(
             game.log.last().unwrap(),
-            "Explorer 1 hits Spindle Drone 2 (rolled 3)"
+            "Explorer 1 hits Spindle Drone 2 (rolled 5)"
         );
     }
 
@@ -1484,7 +1484,7 @@ mod tests {
                 ability: slot,
                 target: Target::Unit(2),
             };
-            game.use_ability(chosen, &mut roll(3)).unwrap();
+            game.use_ability(chosen, &mut roll(5)).unwrap();
             enemy_wounds(&game, 2)
         };
         assert_eq!(damage_dealt(ATTACK_SLOT), 1);
@@ -1860,7 +1860,7 @@ mod tests {
             [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]
         );
         game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(6)).unwrap();
+        attack(&mut game, 2, &mut roll(9)).unwrap();
         assert!(game.unit(2).is_none());
         game.end_activation(&mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(3));
@@ -1930,7 +1930,7 @@ mod tests {
     #[test]
     fn a_lone_negavolt_cultist_negates_a_hit_on_a_save_of_20_only() {
         let mut game = explorer_attacking_cultists_at(&[1]);
-        attack_with(&mut game, 2, vec![d6(3), d20(20)]);
+        attack_with(&mut game, 2, vec![d6(5), d20(20)]);
         assert!(logged(
             &game,
             "Negavolt Cultist 2 rolls 20 + 0 against the wound: negated"
@@ -1938,7 +1938,7 @@ mod tests {
         assert_eq!(enemy_wounds(&game, 2), 0);
 
         let mut game = explorer_attacking_cultists_at(&[1]);
-        attack_with(&mut game, 2, vec![d6(3), d20(19)]);
+        attack_with(&mut game, 2, vec![d6(5), d20(19)]);
         assert!(logged(
             &game,
             "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
@@ -1949,7 +1949,7 @@ mod tests {
     #[test]
     fn each_other_negavolt_cultist_next_to_the_target_adds_2_to_its_save() {
         let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
-        attack_with(&mut game, 2, vec![d6(4), d20(16)]);
+        attack_with(&mut game, 2, vec![d6(5), d20(16)]);
         assert!(logged(
             &game,
             "Negavolt Cultist 2 rolls 16 + 4 against the wound: negated"
@@ -1960,7 +1960,7 @@ mod tests {
     #[test]
     fn a_crit_that_fails_the_save_deals_its_full_damage() {
         let mut game = explorer_attacking_cultists_at(&[1]);
-        attack_with(&mut game, 2, vec![d6(6), d20(19)]);
+        attack_with(&mut game, 2, vec![d6(9), d20(19)]);
         assert!(logged(
             &game,
             "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
@@ -1987,7 +1987,7 @@ mod tests {
             let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, kind, h(1))];
             let mut game = explorer_turn(units, [3, 3, 4, 5]);
             game.select_die(DieRef::Own(0));
-            attack_with(&mut game, 2, vec![d6(3)]);
+            attack_with(&mut game, 2, vec![d6(5)]);
             assert!(!game.log.iter().any(|l| l.contains("against the wound")));
             assert_eq!(enemy_wounds(&game, 2), 1, "{kind:?} takes the hit");
         }
@@ -2250,13 +2250,13 @@ mod tests {
 
     #[test]
     fn a_re_roll_tier_rolls_a_miss_again_and_the_second_roll_stands() {
-        let (miss, hit) = (0, 3);
+        let (miss, hit) = (0, 4);
         let game = scoped_shot(4, &mut Script(vec![miss, hit]));
         assert_eq!(
             roll_lines(&game),
             [
                 "Explorer 1 misses Spindle Drone 2 (rolled 1)",
-                "Explorer 1 hits Spindle Drone 2 (re-rolled 4)",
+                "Explorer 1 hits Spindle Drone 2 (re-rolled 5)",
             ]
         );
         assert_eq!(enemy_wounds(&game, 2), 1);
@@ -2505,7 +2505,7 @@ mod tests {
         game.select_die(DieRef::Destiny(1));
         assert_eq!(target_ids(&game), [2]);
         let mut game = read_back(&game);
-        attack(&mut game, 2, &mut roll(2)).unwrap();
+        attack(&mut game, 2, &mut roll(5)).unwrap();
         assert_eq!(enemy_wounds(&game, 2), 1, "a hit");
         assert_eq!(destiny_spent(&game), [false, true]);
         assert_eq!(spent_count(&game), 0, "own dice untouched");

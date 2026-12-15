@@ -391,7 +391,7 @@ mod tests {
     use crate::enemy_turn::testing::wounded;
     use crate::game::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
     use crate::hex::Hex;
-    use crate::rng::doubles::Zero;
+    use crate::rng::doubles::{Script, Zero};
     use crate::view::{
         CameraInput, Framing, OrbitCamera, card_height, hex_corner, placements, world_of,
     };
@@ -534,7 +534,7 @@ mod tests {
     fn the_ur_ghul_rules_line_names_its_three_attacks_and_reach() {
         assert_eq!(
             panel_rules(None, &[&crate::ur_ghul::CARD], Threat::default()),
-            ["Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex"]
+            ["Ur-Ghuls: move 3, 3 attacks of d8 at 1 hex"]
         );
     }
 
@@ -936,9 +936,10 @@ mod tests {
         );
         let view = cam.view(&f, c);
 
+        let mut a_hit = Script(vec![4]);
         for p in [hud.dice[0].center(), card_px(&game, &view, 1)] {
             if let Some(cmd) = Aim::resolve(p, &hud, &view, &game, &game.uses(), None).click() {
-                cmd.apply(&mut game, &mut Zero);
+                cmd.apply(&mut game, &mut a_hit);
             }
         }
         assert!(

@@ -4,43 +4,39 @@
 
 use crate::rng::Rng;
 
-/// A die whose lowest `miss_faces` miss, the next `hit_faces` hit, and the rest crit.
+/// A die that hits on 5+. Bigger dice crit on more faces: a d6 on 6, a d8 on 7+, a d12 on 9+.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ActionDie {
-    pub faces: u8,
-    pub miss_faces: u8,
-    pub hit_faces: u8,
+pub enum ActionDie {
+    D6,
+    D8,
+    D12,
 }
 
-pub const D6: ActionDie = ActionDie {
-    faces: 6,
-    miss_faces: 4,
-    hit_faces: 1,
-};
-pub const D8: ActionDie = ActionDie {
-    faces: 8,
-    miss_faces: 4,
-    hit_faces: 2,
-};
-pub const D12: ActionDie = ActionDie {
-    faces: 12,
-    miss_faces: 4,
-    hit_faces: 4,
-};
+pub use ActionDie::{D6, D8, D12};
+
+const MIN_HIT_FACE: u8 = 5;
 
 impl ActionDie {
-    const fn min_hit_face(self) -> u8 {
-        self.miss_faces + 1
+    pub const fn faces(self) -> u8 {
+        match self {
+            D6 => 6,
+            D8 => 8,
+            D12 => 12,
+        }
     }
 
     const fn min_crit_face(self) -> u8 {
-        self.miss_faces + self.hit_faces + 1
+        match self {
+            D6 => 6,
+            D8 => 7,
+            D12 => 9,
+        }
     }
 
     pub fn outcome(self, face: u8) -> Outcome {
         if face >= self.min_crit_face() {
             Outcome::Crit
-        } else if face >= self.min_hit_face() {
+        } else if face >= MIN_HIT_FACE {
             Outcome::Hit
         } else {
             Outcome::Miss
@@ -48,7 +44,7 @@ impl ActionDie {
     }
 
     pub fn roll(self, rng: &mut impl Rng) -> AttackRoll {
-        let roll = rng.below(self.faces as u32) as u8 + 1;
+        let roll = rng.below(self.faces() as u32) as u8 + 1;
         AttackRoll {
             roll,
             outcome: self.outcome(roll),
@@ -56,19 +52,13 @@ impl ActionDie {
     }
 
     pub fn rules(self) -> String {
-        let at_least = |face: u8| {
-            if face == self.faces {
-                face.to_string()
-            } else {
-                format!("{face}+")
-            }
-        };
-        let hit = if self.miss_faces == 0 {
-            "always hits".to_string()
+        let crit = self.min_crit_face();
+        let crit = if crit == self.faces() {
+            crit.to_string()
         } else {
-            format!("hit on {}", at_least(self.min_hit_face()))
+            format!("{crit}+")
         };
-        format!("{hit}, crit on {}", at_least(self.min_crit_face()))
+        format!("hit on {MIN_HIT_FACE}+, crit on {crit}")
     }
 }
 
@@ -96,17 +86,17 @@ impl Dice {
 
     fn rules(self) -> String {
         match self {
-            Dice::One(die) if die.faces == 6 => die.rules(),
-            Dice::One(die) => format!("d{}, {}", die.faces, die.rules()),
-            Dice::BestOfTwo(die) => format!("best of 2 d{}, {}", die.faces, die.rules()),
+            Dice::One(D6) => D6.rules(),
+            Dice::One(die) => format!("d{}, {}", die.faces(), die.rules()),
+            Dice::BestOfTwo(die) => format!("best of 2 d{}, {}", die.faces(), die.rules()),
         }
     }
 
     /// The dice as a table cell names them, as in "d6" or "best of 2 d8".
     pub fn name(self) -> String {
         match self {
-            Dice::One(die) => format!("d{}", die.faces),
-            Dice::BestOfTwo(die) => format!("best of 2 d{}", die.faces),
+            Dice::One(die) => format!("d{}", die.faces()),
+            Dice::BestOfTwo(die) => format!("best of 2 d{}", die.faces()),
         }
     }
 
@@ -172,12 +162,7 @@ impl AttackTable {
                     "only the last band can reach any distance in sight"
                 ),
             }
-            if let Some(dice) = band.dice {
-                let die = dice.die();
-                assert!(
-                    die.miss_faces + die.hit_faces < die.faces,
-                    "a die needs at least one face that crits"
-                );
+            if band.dice.is_some() {
                 has_dice = true;
             }
             i += 1;
@@ -375,16 +360,18 @@ mod tests {
             panic!("expected one die at {distance} hexes");
         };
         Some(
-            (0..die.faces as u32)
+            (0..die.faces() as u32)
                 .map(|f| dice.roll(&mut Script(vec![f])).outcome)
                 .collect(),
         )
     }
 
     #[test]
-    fn explorer_attack_reads_each_d6_face_by_distance() {
-        let near = [Hit, Hit, Hit, Hit, Hit, Crit];
-        let mid = [Miss, Miss, Hit, Hit, Hit, Crit];
+    fn explorer_attack_reads_each_face_by_distance() {
+        let near = [
+            Miss, Miss, Miss, Miss, Hit, Hit, Hit, Hit, Crit, Crit, Crit, Crit,
+        ];
+        let mid = [Miss, Miss, Miss, Miss, Hit, Hit, Crit, Crit];
         let far = [Miss, Miss, Miss, Miss, Hit, Crit];
         assert_eq!(faces_at(TABLE, 1).unwrap(), near);
         assert_eq!(faces_at(TABLE, 2).unwrap(), mid);
@@ -503,8 +490,8 @@ mod tests {
         assert_eq!(
             EXPLORER_ATTACK.rules_lines(),
             [
-                "  1 hex: always hits, crit on 6",
-                "  2-3 hexes: hit on 3+, crit on 6",
+                "  1 hex: d12, hit on 5+, crit on 9+",
+                "  2-3 hexes: d8, hit on 5+, crit on 7+",
                 "  4-6 hexes: hit on 5+, crit on 6",
             ]
         );
