@@ -7,7 +7,8 @@ use macroquad::input::KeyCode;
 use macroquad::math::{Rect, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::ability::{MAX_ABILITIES, Target};
+use crate::ability::{Effect, MAX_ABILITIES, Target};
+use crate::attack::Chance;
 use crate::drone::Threat;
 use crate::enemy::Card;
 use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Stats, Turn, stats};
@@ -329,6 +330,24 @@ impl Command {
     }
 }
 
+/// The chances of the attack a click would make, for the target's distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetOdds {
+    /// The loadout slot of the chosen attack.
+    pub ability: usize,
+    pub distance: u32,
+    pub hit: Chance,
+    pub crit: Chance,
+}
+
+fn hexes(n: u32) -> String {
+    if n == 1 {
+        "1 hex".to_string()
+    } else {
+        format!("{n} hexes")
+    }
+}
+
 /// What the cursor means this frame. Resolved once, used for both hover feedback and clicks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Aim {
@@ -430,6 +449,34 @@ impl Aim {
 
     /// The cursor label: the ability a click will use, then each other ability that fits the same
     /// target with the key to hold for it, such as "Attack, hold C: Heavy attack".
+    /// The roll a click here would make: the attack chosen against the unit under the cursor,
+    /// its distance from the active explorer, and the chances for that distance.
+    pub fn odds(self, game: &Game) -> Option<TargetOdds> {
+        let Aim::Board {
+            chosen: Some(chosen),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let Target::Unit(id) = chosen.target else {
+            return None;
+        };
+        let ability = game.active_loadout()?.get(chosen.ability)?;
+        let Effect::Attack(attack) = ability.effect else {
+            return None;
+        };
+        let from = game.unit(game.active_unit()?)?.pos;
+        let distance = from.distance(game.unit(id)?.pos);
+        let dice = attack.table.dice_at(distance)?;
+        Some(TargetOdds {
+            ability: chosen.ability,
+            distance,
+            hit: dice.hit_chance(),
+            crit: dice.crit_chance(),
+        })
+    }
+
     pub fn label(self, uses: &[AbilityUse], game: &Game) -> Option<String> {
         let Aim::Board {
             chosen: Some(chosen),
@@ -446,9 +493,17 @@ impl Aim {
                 let key = ABILITY_KEYS[u.ability].1;
                 format!("hold {key}: {}", abilities[u.ability].name)
             });
-        let parts: Vec<String> = std::iter::once(abilities[chosen.ability].name.to_string())
-            .chain(others)
-            .collect();
+        let name = abilities[chosen.ability].name;
+        let first = match self.odds(game) {
+            Some(o) => format!(
+                "{name} ({}: {}% hit, {}% crit)",
+                hexes(o.distance),
+                o.hit.percent(),
+                o.crit.percent()
+            ),
+            None => name.to_string(),
+        };
+        let parts: Vec<String> = std::iter::once(first).chain(others).collect();
         Some(parts.join(", "))
     }
 }
@@ -871,13 +926,13 @@ mod tests {
         let uses = game.uses();
         assert_eq!(
             aim_at(&game, drone, None).label(&uses, &game).as_deref(),
-            Some("Attack, hold C: Heavy attack")
+            Some("Attack (1 hex: 67% hit, 33% crit), hold C: Heavy attack")
         );
         assert_eq!(
             aim_at(&game, drone, Some(HEAVY_ATTACK_SLOT))
                 .label(&uses, &game)
                 .as_deref(),
-            Some("Heavy attack, hold X: Attack")
+            Some("Heavy attack (1 hex: 67% hit, 33% crit), hold X: Attack")
         );
         let (_, view) = default_view(&game);
         let open_hex = ground_px(&game, &view, Hex::from_offset(1, 2));
