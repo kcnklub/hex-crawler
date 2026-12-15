@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::ability::{MAX_ABILITIES, Target};
 use crate::drone::Threat;
 use crate::enemy::Card;
-use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Stats};
+use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Stats, Turn, stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
@@ -114,6 +114,48 @@ impl HudLayout {
             .iter()
             .any(|r| r.contains(mouse))
             .then_some(HudHit::Chrome)
+    }
+
+    /// The turns the initiative bar shows, in round order, each with its index in the round
+    /// and its card's rect. A turn whose units are all gone is not shown and takes no room.
+    pub fn initiative_cards<'a>(
+        &self,
+        game: &'a Game,
+    ) -> impl Iterator<Item = (usize, Turn, Rect)> + 'a {
+        let s = self.scale;
+        game.round
+            .order
+            .iter()
+            .enumerate()
+            .filter(|&(_, &turn)| !game.members(turn).is_empty())
+            .enumerate()
+            .map(move |(slot, (i, &turn))| {
+                let x = 130.0 * s + slot as f32 * 72.0 * s;
+                (i, turn, Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s))
+            })
+    }
+
+    /// The enemy card behind the initiative card under `mouse`, with that card's rect.
+    pub fn hovered_enemy(&self, game: &Game, mouse: Vec2) -> Option<(&'static Card, Rect)> {
+        let (_, turn, rect) = self
+            .initiative_cards(game)
+            .find(|(_, _, r)| r.contains(mouse))?;
+        let card = stats(game.members(turn).first()?.kind).card()?;
+        Some((card, rect))
+    }
+
+    /// The front and back of the hovered enemy's card, side by side just under the top bar,
+    /// starting at the hovered initiative card's left edge but kept on screen.
+    pub fn enemy_card_popup(&self, anchor: Rect) -> [Rect; 2] {
+        let s = self.scale;
+        let (face, gap, m) = (vec2(440.0, 610.0) * s, 10.0 * s, 10.0 * s);
+        let width = 2.0 * face.x + gap;
+        let x = anchor.x.min(self.screen.x - m - width).max(m);
+        let y = self.top_bar.bottom() + 4.0 * s;
+        [
+            Rect::new(x, y, face.x, face.y),
+            Rect::new(x + face.x + gap, y, face.x, face.y),
+        ]
     }
 
     pub fn panel_text(&self) -> PanelText {
@@ -434,6 +476,46 @@ mod tests {
 
     fn use_on(ability: usize, target: Target) -> Option<Command> {
         Some(Command::Use(AbilityUse { ability, target }))
+    }
+
+    #[test]
+    fn hovering_an_enemy_initiative_card_gives_its_card_and_the_popup_stays_on_screen() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(2, Kind::UR_GHUL, Hex::from_offset(12, 1)),
+            Unit::new(3, Kind::NEGAVOLT, Hex::from_offset(12, 3)),
+        ];
+        let game = Game::with_units(Board::dungeon(), units, &mut Zero);
+        for size in SIZES {
+            let hud = HudLayout::new(vec2(size.0, size.1));
+            let cards: Vec<(Turn, Rect)> = hud
+                .initiative_cards(&game)
+                .map(|(_, t, r)| (t, r))
+                .collect();
+            assert_eq!(cards.len(), 3);
+            for &(turn, rect) in &cards {
+                let unit = game.members(turn)[0];
+                let hovered = hud.hovered_enemy(&game, rect.center());
+                assert_eq!(hovered.map(|(c, _)| c), stats(unit.kind).card());
+                assert_eq!(
+                    hovered.map(|(_, r)| r),
+                    stats(unit.kind).card().map(|_| rect)
+                );
+            }
+            let rightmost = cards.last().unwrap().1;
+            let screen = Rect::new(0.0, 0.0, size.0, size.1);
+            for face in hud.enemy_card_popup(rightmost) {
+                assert!(
+                    screen.contains(face.point()) && screen.contains(face.point() + face.size()),
+                    "{size:?}: {face:?}"
+                );
+                assert!(
+                    face.y >= hud.top_bar.bottom(),
+                    "{size:?}: under the top bar"
+                );
+            }
+            assert_eq!(hud.hovered_enemy(&game, vec2(5.0, 5.0)), None);
+        }
     }
 
     #[test]

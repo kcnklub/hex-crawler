@@ -470,14 +470,10 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
         WHITE,
     );
     let active = game.active_unit();
-    let mut x = 130.0 * s;
-    for (i, &turn) in game.round.order.iter().enumerate() {
+    for (i, turn, rect) in hud.initiative_cards(game) {
         let members = game.members(turn);
-        let Some(first) = members.first() else {
-            continue;
-        };
+        let first = members[0];
         let done = i < game.round.index;
-        let rect = Rect::new(x, 8.0 * s, 60.0 * s, 80.0 * s);
         if members.iter().any(|u| Some(u.id) == active) {
             draw_rectangle_lines(
                 rect.x - 4.0 * s,
@@ -528,7 +524,6 @@ fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
                 }
             }
         }
-        x += rect.w + 12.0 * s;
     }
 }
 
