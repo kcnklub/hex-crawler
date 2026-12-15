@@ -17,6 +17,8 @@ It prints one line per ref, `green`, `red`, `pending` or `unpushed`, with the fa
 
 A cancelled check counts as pending while other checks still run. Force-pushing a stacked branch can start a second run on the same commit, which cancels the first. Once nothing is pending, a cancelled check is red.
 
+A commit with no `.github/workflows` folder, such as a branch that only holds PR screenshots, has no CI to wait for, so it is green.
+
 ## Fix red
 
 1. `gh run view <run-id> --log-failed` to read the failure.
