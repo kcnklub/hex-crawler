@@ -281,6 +281,7 @@ mod tests {
         game(&mut table).phase = Phase::EnemyActivation {
             unit: 99,
             timer: 0.0,
+            acted: false,
         };
         assert_eq!(table.controller(), None);
         assert_eq!(table.control_for("host"), Control::Enemies);
