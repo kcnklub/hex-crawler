@@ -1,13 +1,13 @@
 //! What an explorer can spend an action die on: move, attack or heal, and the loadout of
-//! abilities each explorer kind has. Pure data plus the side-panel rules text and `Facts`, the
-//! same rules as typed values for the HUD to draw; game.rs decides targets and carries the
-//! abilities out.
+//! abilities each explorer kind has. Pure data plus `Facts`, the rules as typed values for the
+//! ability cards to draw, and in tests the rules as text to check against each printed card;
+//! game.rs decides targets and carries the abilities out.
 
 use serde::{Deserialize, Serialize};
 
-use crate::attack::{Attack, Chance};
+use crate::attack::{Attack, Chance, Dice};
 #[cfg(test)]
-use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
+use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Reach};
 use crate::game::UnitId;
 use crate::hex::Hex;
 use crate::hud::ABILITY_KEYS;
@@ -48,6 +48,7 @@ pub enum Target {
     Unit(UnitId),
 }
 
+#[cfg(test)]
 fn hexes(n: u32) -> String {
     if n == 1 {
         "1 hex".to_string()
@@ -73,6 +74,7 @@ impl Cost {
         }
     }
 
+    #[cfg(test)]
     /// As in "any die", "die 3+" or "die 6".
     pub fn label(self) -> String {
         match self {
@@ -125,8 +127,7 @@ pub struct BandFacts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RollFacts {
-    /// As in "d8" or "best of 2 d8".
-    pub dice: String,
+    pub dice: Dice,
     /// A hit or a crit.
     pub hit: Chance,
     pub crit: Chance,
@@ -150,7 +151,7 @@ fn attack_facts(attack: Attack) -> AttackFacts {
             .map(|(distance, dice)| BandFacts {
                 distance,
                 roll: dice.map(|dice| RollFacts {
-                    dice: dice.name(),
+                    dice,
                     hit: dice.hit_chance(),
                     crit: dice.crit_chance(),
                 }),
@@ -190,7 +191,8 @@ impl Ability {
         }
     }
 
-    /// The side-panel lines for this ability, without an attack's damage; `Loadout::rules_lines`
+    #[cfg(test)]
+    /// The rules text for this ability, without an attack's damage; `Loadout::rules_lines`
     /// places that.
     pub fn rules_lines(self) -> Vec<String> {
         let cost = Cost::of(self.min_die).label();
@@ -221,6 +223,7 @@ impl Ability {
     }
 }
 
+#[cfg(test)]
 fn count_wounds(n: usize) -> String {
     if n == 1 {
         "1 wound".into()
@@ -283,6 +286,7 @@ impl Loadout {
         Loadout { abilities }
     }
 
+    #[cfg(test)]
     pub fn rules_lines(self) -> Vec<String> {
         let attacks = || {
             self.abilities.iter().filter_map(|a| match a.effect {
@@ -460,7 +464,7 @@ mod tests {
                     BandFacts {
                         distance: "2-3 hexes".into(),
                         roll: Some(RollFacts {
-                            dice: "best of 2 d8".into(),
+                            dice: Dice::BestOfTwo(D8),
                             hit: chance(48, 64),
                             crit: chance(28, 64),
                         }),
@@ -468,7 +472,7 @@ mod tests {
                     BandFacts {
                         distance: "4+ hexes".into(),
                         roll: Some(RollFacts {
-                            dice: "d8".into(),
+                            dice: Dice::One(D8),
                             hit: chance(1, 2),
                             crit: chance(1, 4),
                         }),

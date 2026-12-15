@@ -583,13 +583,7 @@ pub const GENERIC: Character = Character {
 mod tests {
     use std::collections::HashSet;
 
-    use macroquad::math::vec2;
-
     use super::*;
-    use crate::drone::Threat;
-    use crate::enemy::CARDS;
-    use crate::game::{Kind, stats};
-    use crate::hud::{HudLayout, panel_rules, wrap};
     use crate::rng::doubles::Lcg;
 
     struct NoDraws;
@@ -750,24 +744,6 @@ mod tests {
                 "Every attack: hit 1 damage, crit 3",
             ]
         );
-    }
-
-    /// macroquad's default font, ProggyClean, is monospace: every glyph advances 896/2048 em.
-    const GLYPH_WIDTH_EM: f32 = 896.0 / 2048.0;
-
-    #[test]
-    fn every_roster_panel_leaves_the_log_a_row_at_1280x800() {
-        let text = HudLayout::new(vec2(1280.0, 800.0)).panel_text();
-        let width = |t: &str| t.chars().count() as f32 * GLYPH_WIDTH_EM * text.size;
-        let every_enemy: Vec<_> = CARDS.iter().collect();
-        for c in ROSTER.characters {
-            let explorer = Some(stats(Kind::Character(c)));
-            let rows: usize = panel_rules(explorer, &every_enemy, Threat::default())
-                .iter()
-                .map(|line| wrap(line, text.width, width).len())
-                .sum();
-            assert!(text.log_rows(rows) >= 1, "{} takes {rows} rows", c.name);
-        }
     }
 
     #[test]

@@ -35,7 +35,7 @@ mod view;
 mod walls;
 
 use game::{DESTINY_DICE, DieRef, Game, Phase};
-use hud::{ABILITY_KEYS, Aim, Command, HudLayout, LogScroll};
+use hud::{ABILITY_KEYS, Aim, Command, HudHit, HudLayout, LogFeed, LogScroll};
 use macroquad::prelude::*;
 use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
@@ -43,19 +43,33 @@ use menu::{
 };
 use net::DEFAULT_PORT;
 use render::{
-    Art, Fonts, SKY, Scenery, draw_connecting, draw_cursor_label, draw_hud, draw_lobby, draw_menu,
-    draw_nameplates, draw_select, draw_world,
+    Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
+    draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
 };
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Screen, Session};
 use table::Control;
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
+/// `HEX_CRAWLER_SIZE=<w>x<h>` opens the window at that size instead of 1280x800.
+fn window_size() -> (i32, i32) {
+    std::env::var("HEX_CRAWLER_SIZE")
+        .ok()
+        .map(|s| parse_size(&s).expect("HEX_CRAWLER_SIZE=<w>x<h>"))
+        .unwrap_or((1280, 800))
+}
+
+fn parse_size(s: &str) -> Option<(i32, i32)> {
+    let (w, h) = s.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 fn window_conf() -> Conf {
+    let (window_width, window_height) = window_size();
     Conf {
         window_title: "Hex Crawler".into(),
-        window_width: 1280,
-        window_height: 800,
+        window_width,
+        window_height,
         sample_count: 4,
         ..Default::default()
     }
@@ -184,6 +198,7 @@ async fn play() {
     let solo_hooks = [
         "HEX_CRAWLER_DIE",
         "HEX_CRAWLER_HOVER",
+        "HEX_CRAWLER_LOG_OPEN",
         "HEX_CRAWLER_LOG_SCROLL",
         "HEX_CRAWLER_PICKCHECK",
         "HEX_CRAWLER_PROBE",
@@ -197,12 +212,16 @@ async fn play() {
         (Some(Start::Host), _) => Some(Choice::Host(me, Party::Random)),
         (Some(Start::Join(address)), _) => Some(Choice::Join(me, address)),
         (None, Some("menu")) => None,
+        (None, Some("join")) => {
+            menu.click(MenuHit::Join);
+            None
+        }
         (None, Some("select")) => {
             menu.open_select(sample_pick(), PickFor::Alone);
             None
         }
         (None, Some("lobby")) => Some(Choice::Host(me, Party::Random)),
-        (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|select|lobby"),
+        (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|join|select|lobby"),
         (None, None) => solo_hooks.then_some(Choice::Alone(me, Party::Random)),
     };
     // The lobby shot hosts on a free port, so it never fails on a port in use.
@@ -217,7 +236,7 @@ async fn play() {
     loop {
         let choice = match start.take() {
             Some(choice) => choice,
-            None => run_menu(&mut menu, &art, &fonts, menu_shot.as_deref()).await,
+            None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
             Choice::Alone(me, party) => Session::local(me, party, seed()),
@@ -235,7 +254,7 @@ async fn play() {
         {
             stack_first_two(game);
         }
-        if let Some(why) = run_table(session, &scenery, &art, probe).await {
+        if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
         }
     }
@@ -314,7 +333,13 @@ fn save_shot(path: &str) -> ! {
 
 /// The menu until the player opens a table. Device reads only; `Menu` decides. `shot` saves
 /// the screen after `SHOT_FRAME` frames and quits.
-async fn run_menu(menu: &mut Menu, art: &Art, fonts: &Fonts, shot: Option<&str>) -> Choice {
+async fn run_menu(
+    menu: &mut Menu,
+    scenery: &Scenery,
+    art: &Art,
+    fonts: &Fonts,
+    shot: Option<&str>,
+) -> Choice {
     let mut frames = 0;
     loop {
         let screen = vec2(screen_width(), screen_height());
@@ -322,8 +347,9 @@ async fn run_menu(menu: &mut Menu, art: &Art, fonts: &Fonts, shot: Option<&str>)
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         clear_background(SKY);
+        draw_backdrop(scenery, screen, get_time());
         let choice = match menu.screen() {
-            MenuScreen::Title => title_frame(menu, screen, cursor, enter, clicked),
+            MenuScreen::Title => title_frame(menu, screen, cursor, enter, clicked, fonts),
             MenuScreen::Select { .. } => {
                 select_frame(menu, screen, cursor, enter, clicked, art, fonts)
             }
@@ -347,8 +373,12 @@ fn title_frame(
     cursor: Vec2,
     enter: bool,
     clicked: bool,
+    fonts: &Fonts,
 ) -> Option<Choice> {
-    let layout = MenuLayout::new(screen);
+    if is_key_pressed(KeyCode::Escape) {
+        menu.close_join();
+    }
+    let layout = MenuLayout::new(screen, menu.joining());
     let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
     while let Some(c) = get_char_pressed() {
         if !ctrl {
@@ -380,7 +410,8 @@ fn title_frame(
         None
     };
     if matches!(menu.screen(), MenuScreen::Title) {
-        draw_menu(menu, &layout, hover);
+        let layout = MenuLayout::new(screen, menu.joining());
+        draw_menu(menu, &layout, hover, fonts);
     }
     choice
 }
@@ -419,6 +450,7 @@ async fn run_table(
     mut session: Session,
     scenery: &Scenery,
     art: &Art,
+    fonts: &Fonts,
     probe: Option<OrbitCamera>,
 ) -> Option<String> {
     let pickcheck = std::env::var("HEX_CRAWLER_PICKCHECK").is_ok();
@@ -435,34 +467,53 @@ async fn run_table(
     let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
+    // `HEX_CRAWLER_LOG_OPEN`: start with the log drawer open.
+    let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
+    let mut feed = LogFeed::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
         if let Err(Ended(why)) = session.tick(get_frame_time()) {
             return Some(why);
         }
+        let in_play = matches!(session.screen(), Screen::Play(_));
         if is_key_pressed(KeyCode::Escape) {
-            return None;
+            if !(in_play && log_open) {
+                return None;
+            }
+            log_open = false;
         }
-        let hud = HudLayout::new(vec2(screen_width(), screen_height()));
         let cursor: Vec2 = mouse_position().into();
+        if in_play {
+            let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open).hit(cursor);
+            let tab_clicked =
+                is_mouse_button_pressed(MouseButton::Left) && tab == Some(HudHit::LogTab);
+            if is_key_pressed(KeyCode::L) || tab_clicked {
+                log_open = !log_open;
+            }
+        }
+        let hud = HudLayout::new(vec2(screen_width(), screen_height()), log_open);
         let mut deal = false;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
-            Screen::Connecting(address) => draw_connecting(address, &hud),
+            Screen::Connecting(address) => {
+                draw_backdrop(scenery, hud.screen, get_time());
+                draw_connecting(address, hud.screen, fonts);
+            }
             Screen::Lobby(lobby) => {
+                draw_backdrop(scenery, hud.screen, get_time());
                 let layout = LobbyLayout::new(hud.screen);
                 let on_start = layout.start.contains(cursor);
                 let start = is_mouse_button_pressed(MouseButton::Left) && on_start;
                 let start = start || is_key_pressed(KeyCode::Enter);
                 deal = lobby.control == Control::You && start;
-                draw_lobby(&lobby, &layout, on_start);
+                draw_lobby(&lobby, &layout, on_start, fonts);
                 lobby_frames += 1;
                 if let Some(path) = &shot
                     && lobby_frames == SHOT_FRAME
@@ -477,7 +528,9 @@ async fn run_table(
                     camera = probe_camera(probe, game);
                     turns = TurnCamera::default();
                     log = LogScroll::default();
+                    feed = LogFeed::default();
                 }
+                feed.update(game.log.len(), get_time());
                 let framing = Framing::of(&game.board);
                 let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
@@ -525,7 +578,7 @@ async fn run_table(
                 set_camera(&view);
                 draw_world(game, scenery, focus, &uses, aim.hover(), art, &view);
                 set_default_camera();
-                draw_nameplates(&play, &view, &hud);
+                draw_nameplates(&play, &view, &hud, fonts);
                 let hover_at = match hover_hook {
                     Some(n) => hud
                         .initiative_cards(game)
@@ -534,10 +587,13 @@ async fn run_table(
                     None => Some(cursor),
                 };
                 let hovered = hover_at.and_then(|at| hud.hovered_enemy(game, at));
-                draw_hud(&play, &hud, aim, art, hovered, &mut log);
-                if let Some(label) = aim.label(&uses, game) {
-                    draw_cursor_label(&label, cursor, &hud);
-                }
+                let state = HudState {
+                    log: &mut log,
+                    feed: &feed,
+                    now: get_time(),
+                };
+                draw_hud(&play, &hud, aim, art, fonts, hovered, state);
+                draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
                 play_frames += 1;
                 if play_frames == 1 {
                     if let (Some(n), true) = (die_hook, yours) {
@@ -577,6 +633,14 @@ mod tests {
         assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
         for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
             assert_eq!(parse_probe(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn size_parses_width_x_height() {
+        assert_eq!(parse_size(" 800x600 "), Some((800, 600)));
+        for bad in ["", "800", "800x", "ax600", "800*600"] {
+            assert_eq!(parse_size(bad), None, "{bad:?}");
         }
     }
 

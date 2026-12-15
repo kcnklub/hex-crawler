@@ -539,19 +539,6 @@ impl Game {
         game
     }
 
-    /// The cards of the enemy kinds still on the board, in `enemy::CARDS` order.
-    pub fn enemy_cards(&self) -> Vec<&'static Card> {
-        let on_board: Vec<&Card> = self
-            .units
-            .iter()
-            .filter_map(|u| stats(u.kind).card())
-            .collect();
-        enemy::CARDS
-            .iter()
-            .filter(|card| on_board.contains(card))
-            .collect()
-    }
-
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
         self.units.iter().find(|u| u.id == id)
     }
@@ -753,7 +740,7 @@ impl Game {
         }
     }
 
-    /// The explorer whose rules the side panel shows: the acting one, else the lowest id alive.
+    /// The explorer whose hand the HUD shows: the acting one, else the lowest id alive.
     pub fn shown_explorer(&self) -> Option<&Unit> {
         let explorer = |u: &&Unit| stats(u.kind).side() == Side::Explorers;
         self.active_unit()

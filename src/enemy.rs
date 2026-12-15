@@ -20,7 +20,7 @@ pub type Bands = &'static [(u8, Action)];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card {
     pub name: &'static str,
-    /// The side panel names the kind by this, as in "Drones".
+    /// The kind named as a group, as in "Drones".
     pub plural: &'static str,
     /// Never the same as an explorer's roster label.
     pub label: &'static str,
@@ -71,7 +71,8 @@ impl Card {
             .expect("the bands of every column reach 20")
     }
 
-    /// The side panel line, as in "Drones: move 2, threat 0 (d6)" or
+    #[cfg(test)]
+    /// The card in one line, as in "Drones: move 2, threat 0 (d6)" or
     /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex".
     pub fn rules_line(&self, threat: Threat) -> String {
         let faces = self.weapon.faces(threat);
@@ -127,6 +128,7 @@ impl Cards {
         Cards { cards }
     }
 
+    #[cfg(test)]
     pub fn iter(self) -> impl Iterator<Item = &'static Card> {
         self.cards.iter()
     }
@@ -259,6 +261,7 @@ impl Weapon {
         }
     }
 
+    #[cfg(test)]
     /// The faces of the die the weapon rolls at an adjacent explorer.
     pub fn faces(self, threat: Threat) -> u8 {
         self.attack(threat)
