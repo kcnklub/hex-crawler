@@ -19,8 +19,9 @@ the log drawer open.
    - It runs under `xvfb-run` when installed (Arch package `xorg-server-xvfb`). Otherwise it
      opens a normal window for about a second per shot. `--window` forces that.
    - `--all-screens` adds `screen-menu`, `screen-join`, `screen-select`, `screen-lobby`,
-     `screen-play-die` (own die 1 selected, so the ability cards show which are ready) and
-     `screen-play-log` (log drawer open, scrolled up 3 rows) after the pose shots.
+     `screen-play-die` (own die 1 selected, so the ability cards show which are ready),
+     `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory` and `screen-defeat`
+     after the pose shots.
    - Output goes to `target/screens` by default, cleared each run. It prints the small shots'
      paths at the end.
 2. Read every image in `small/` (at most 1024 px wide). Open a full-size `shot-<n>.png` only
@@ -49,6 +50,7 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the ability
   cards show each one's state.
 - `HEX_CRAWLER_LOG_OPEN` starts with the log drawer open.
+- `HEX_CRAWLER_END=victory|defeat` starts the solo game already over, to see the banner.
 - `HEX_CRAWLER_LOG_SCROLL=<n>` scrolls the log drawer up n rows after the first frame.
 - `HEX_CRAWLER_PICKCHECK` prints what a click on each unit's card hits, and quits.
 - `HEX_CRAWLER_HOVER=<n>` treats the n-th initiative card in the top bar, from 0, as hovered,

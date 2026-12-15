@@ -197,6 +197,7 @@ async fn play() {
     // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
     let solo_hooks = [
         "HEX_CRAWLER_DIE",
+        "HEX_CRAWLER_END",
         "HEX_CRAWLER_HOVER",
         "HEX_CRAWLER_LOG_OPEN",
         "HEX_CRAWLER_LOG_SCROLL",
@@ -253,6 +254,16 @@ async fn play() {
             && let Some(game) = session.solo_game_mut()
         {
             stack_first_two(game);
+        }
+        // `HEX_CRAWLER_END=victory|defeat`: start the solo game already over, to see the banner.
+        if let Ok(end) = std::env::var("HEX_CRAWLER_END")
+            && let Some(game) = session.solo_game_mut()
+        {
+            game.phase = match end.as_str() {
+                "victory" => Phase::Victory,
+                "defeat" => Phase::Defeat,
+                _ => panic!("HEX_CRAWLER_END=victory|defeat"),
+            };
         }
         if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);

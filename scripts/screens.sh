@@ -83,6 +83,9 @@ if [[ -n $all_screens ]]; then
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
   shoot screen-play-log "play, log drawer open and scrolled up 3 rows" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_OPEN=1 HEX_CRAWLER_LOG_SCROLL=3
+  for end in victory defeat; do
+    shoot "screen-$end" "$end banner" "${common[@]}" HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_END="$end"
+  done
 fi
 
 if ! run "${common[@]}" HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="${poses[0]}" 2>"$out/pickcheck.txt"; then
