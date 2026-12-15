@@ -71,6 +71,7 @@ impl Card {
             .expect("the bands of every column reach 20")
     }
 
+    #[cfg(test)]
     /// The side panel line, as in "Drones: move 2, threat 0 (d6)" or
     /// "Ur-Ghuls: move 3, 3 attacks of d6 at 1 hex".
     pub fn rules_line(&self, threat: Threat) -> String {
@@ -127,6 +128,7 @@ impl Cards {
         Cards { cards }
     }
 
+    #[cfg(test)]
     pub fn iter(self) -> impl Iterator<Item = &'static Card> {
         self.cards.iter()
     }
@@ -259,6 +261,7 @@ impl Weapon {
         }
     }
 
+    #[cfg(test)]
     /// The faces of the die the weapon rolls at an adjacent explorer.
     pub fn faces(self, threat: Threat) -> u8 {
         self.attack(threat)

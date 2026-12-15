@@ -51,11 +51,17 @@ use session::{Ended, MacroRng, Screen, Session};
 use table::Control;
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
+/// `HEX_CRAWLER_WINDOW=<w>x<h>` opens the window at that size, so a screenshot shows a small
+/// window.
 fn window_conf() -> Conf {
+    let (window_width, window_height) = std::env::var("HEX_CRAWLER_WINDOW")
+        .ok()
+        .map(|s| parse_pair(&s, 'x').expect("HEX_CRAWLER_WINDOW=<w>x<h>"))
+        .map_or((1280, 800), |(w, h)| (w as i32, h as i32));
     Conf {
         window_title: "Hex Crawler".into(),
-        window_width: 1280,
-        window_height: 800,
+        window_width,
+        window_height,
         sample_count: 4,
         ..Default::default()
     }
@@ -102,6 +108,41 @@ fn parse_probe(s: &str) -> Option<OrbitCamera> {
         pitch.to_radians(),
         zoom,
     ))
+}
+
+/// Two numbers split by `sep`, such as "700x500" or "640,400".
+fn parse_pair(s: &str, sep: char) -> Option<(f32, f32)> {
+    let (a, b) = s.split_once(sep)?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// `HEX_CRAWLER_CURSOR=x,y` puts the cursor there on every screen, so a screenshot shows a
+/// hover.
+fn cursor_hook() -> Option<Vec2> {
+    let at = std::env::var("HEX_CRAWLER_CURSOR").ok()?;
+    let (x, y) = parse_pair(&at, ',').expect("HEX_CRAWLER_CURSOR=x,y");
+    Some(vec2(x, y))
+}
+
+fn cursor() -> Vec2 {
+    cursor_hook().unwrap_or_else(|| mouse_position().into())
+}
+
+/// `HEX_CRAWLER_AIM`: the pixel of the first unit the selected die can attack, so a screenshot
+/// shows the aimed ability row and the cursor label.
+fn aim_hook(game: &Game, view: &view::View, uses: &[game::AbilityUse]) -> Option<Vec2> {
+    std::env::var_os("HEX_CRAWLER_AIM")?;
+    let abilities = game.active_loadout()?.abilities();
+    let id = uses.iter().find_map(|u| match u.target {
+        ability::Target::Unit(id)
+            if matches!(abilities[u.ability].effect, ability::Effect::Attack(_)) =>
+        {
+            Some(id)
+        }
+        _ => None,
+    })?;
+    let p = view::placements(game).into_iter().find(|p| p.id == id)?;
+    view.project(p.base + vec3(0.0, 0.6 * view::card_height(p.radius), 0.0))
 }
 
 fn parse_seed(s: &str) -> Option<u64> {
@@ -182,11 +223,15 @@ async fn play() {
     let me = menu.name().to_string();
     // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
     let solo_hooks = [
+        "HEX_CRAWLER_AIM",
         "HEX_CRAWLER_DIE",
+        "HEX_CRAWLER_HELP",
         "HEX_CRAWLER_HOVER",
+        "HEX_CRAWLER_LOG_FOLD",
         "HEX_CRAWLER_LOG_SCROLL",
         "HEX_CRAWLER_PICKCHECK",
         "HEX_CRAWLER_PROBE",
+        "HEX_CRAWLER_ROUNDS",
         "HEX_CRAWLER_SHOT",
         "HEX_CRAWLER_STACK",
     ]
@@ -230,12 +275,21 @@ async fn play() {
             },
             Choice::Join(me, address) => Session::join(me, &address),
         };
-        if std::env::var("HEX_CRAWLER_STACK").is_ok()
-            && let Some(game) = session.solo_game_mut()
-        {
-            stack_first_two(game);
+        if let Some(game) = session.solo_game_mut() {
+            if std::env::var("HEX_CRAWLER_STACK").is_ok() {
+                stack_first_two(game);
+            }
+            if std::env::var("HEX_CRAWLER_AIM").is_ok() {
+                enemy_two_hexes_away(game);
+            }
         }
-        if let Some(why) = run_table(session, &scenery, &art, probe).await {
+        if let Ok(rounds) = std::env::var("HEX_CRAWLER_ROUNDS") {
+            play_rounds(
+                &mut session,
+                rounds.trim().parse().expect("HEX_CRAWLER_ROUNDS=<n>"),
+            );
+        }
+        if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
         }
     }
@@ -274,6 +328,50 @@ fn stack_first_two(game: &mut Game) {
         .filter(|&i| view::is_explorer(game, game.units[i].id))
         .collect();
     game.units[explorers[1]].pos = game.units[explorers[0]].pos;
+}
+
+/// `HEX_CRAWLER_ROUNDS=<n>`: end every explorer activation at once and let the enemies act
+/// until round n + 1 starts, so the log fills before a screenshot.
+fn play_rounds(session: &mut Session, rounds: u32) {
+    for _ in 0..100_000 {
+        let Screen::Play(play) = session.screen() else {
+            return;
+        };
+        let game = &play.deal.game;
+        if game.round.number > rounds || matches!(game.phase, Phase::Victory | Phase::Defeat) {
+            return;
+        }
+        if matches!(game.phase, Phase::ExplorerActivation { .. }) {
+            session.submit(Command::EndActivation);
+        }
+        let _ = session.tick(0.25);
+    }
+}
+
+/// Screenshot hook: put the first enemy two hexes from the active explorer, in its sight, so
+/// it has something to attack.
+fn enemy_two_hexes_away(game: &mut Game) {
+    let Some(from) = game
+        .active_unit()
+        .and_then(|id| game.unit(id))
+        .map(|u| u.pos)
+    else {
+        return;
+    };
+    let taken: Vec<_> = game.units.iter().map(|u| u.pos).collect();
+    let spot = game.board.cells().map(|(h, _)| h).find(|&h| {
+        from.distance(h) == 2
+            && game.board.terrain(h) == Some(board::Terrain::Open)
+            && game.board.has_line_of_sight(from, h)
+            && !taken.contains(&h)
+    });
+    let enemy = game
+        .units
+        .iter()
+        .position(|u| !view::is_explorer(game, u.id));
+    if let (Some(spot), Some(i)) = (spot, enemy) {
+        game.units[i].pos = spot;
+    }
 }
 
 /// The camera a new deal starts with: the probe pose, aimed at the explorers when
@@ -318,7 +416,7 @@ async fn run_menu(menu: &mut Menu, art: &Art, fonts: &Fonts, shot: Option<&str>)
     let mut frames = 0;
     loop {
         let screen = vec2(screen_width(), screen_height());
-        let cursor: Vec2 = mouse_position().into();
+        let cursor = cursor();
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         clear_background(SKY);
@@ -419,6 +517,7 @@ async fn run_table(
     mut session: Session,
     scenery: &Scenery,
     art: &Art,
+    fonts: &Fonts,
     probe: Option<OrbitCamera>,
 ) -> Option<String> {
     let pickcheck = std::env::var("HEX_CRAWLER_PICKCHECK").is_ok();
@@ -435,13 +534,16 @@ async fn run_table(
     let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
+    // `HEX_CRAWLER_HELP`: the controls show as if the help key were held.
+    let help_hook = std::env::var_os("HEX_CRAWLER_HELP").is_some();
+    let mut log_open = std::env::var_os("HEX_CRAWLER_LOG_FOLD").is_none();
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
     let mut framed_deal = None;
-    let mut last_cursor: Vec2 = mouse_position().into();
+    let mut last_cursor = cursor();
     loop {
         if let Err(Ended(why)) = session.tick(get_frame_time()) {
             return Some(why);
@@ -449,17 +551,22 @@ async fn run_table(
         if is_key_pressed(KeyCode::Escape) {
             return None;
         }
-        let hud = HudLayout::new(vec2(screen_width(), screen_height()));
-        let cursor: Vec2 = mouse_position().into();
+        let mut cursor = cursor();
+        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open).log_tab;
+        if is_key_pressed(KeyCode::L) || (clicked && tab.contains(cursor)) {
+            log_open = !log_open;
+        }
+        let hud = HudLayout::new(vec2(screen_width(), screen_height()), log_open);
         let mut deal = false;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
-            Screen::Connecting(address) => draw_connecting(address, &hud),
+            Screen::Connecting(address) => draw_connecting(address, &hud, fonts),
             Screen::Lobby(lobby) => {
                 let layout = LobbyLayout::new(hud.screen);
                 let on_start = layout.start.contains(cursor);
-                let start = is_mouse_button_pressed(MouseButton::Left) && on_start;
+                let start = clicked && on_start;
                 let start = start || is_key_pressed(KeyCode::Enter);
                 deal = lobby.control == Control::You && start;
                 draw_lobby(&lobby, &layout, on_start);
@@ -507,6 +614,7 @@ async fn run_table(
                 // acts. The host checks the same rule again.
                 let yours = play.control == Control::You;
                 let uses = game.uses();
+                cursor = aim_hook(game, &view, &uses).unwrap_or(cursor);
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
                 let aim = match yours {
                     true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
@@ -515,17 +623,14 @@ async fn run_table(
                 if matches!(game.phase, Phase::Victory | Phase::Defeat) {
                     deal = yours && is_key_pressed(KeyCode::R);
                 } else if yours {
-                    command = read_keyboard_command(game).or_else(|| {
-                        is_mouse_button_pressed(MouseButton::Left)
-                            .then(|| aim.click())
-                            .flatten()
-                    });
+                    command = read_keyboard_command(game)
+                        .or_else(|| clicked.then(|| aim.click()).flatten());
                 }
 
                 set_camera(&view);
                 draw_world(game, scenery, focus, &uses, aim.hover(), art, &view);
                 set_default_camera();
-                draw_nameplates(&play, &view, &hud);
+                draw_nameplates(&play, &view, &hud, fonts);
                 let hover_at = match hover_hook {
                     Some(n) => hud
                         .initiative_cards(game)
@@ -534,9 +639,11 @@ async fn run_table(
                     None => Some(cursor),
                 };
                 let hovered = hover_at.and_then(|at| hud.hovered_enemy(game, at));
-                draw_hud(&play, &hud, aim, art, hovered, &mut log);
+                let help =
+                    help_hook || is_key_down(KeyCode::Slash) || hud.help_key.contains(cursor);
+                draw_hud(&play, &hud, aim, &uses, art, fonts, hovered, &mut log, help);
                 if let Some(label) = aim.label(&uses, game) {
-                    draw_cursor_label(&label, cursor, &hud);
+                    draw_cursor_label(&label, cursor, &hud, fonts);
                 }
                 play_frames += 1;
                 if play_frames == 1 {

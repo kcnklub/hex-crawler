@@ -48,6 +48,7 @@ pub enum Target {
     Unit(UnitId),
 }
 
+#[cfg(test)]
 fn hexes(n: u32) -> String {
     if n == 1 {
         "1 hex".to_string()
@@ -73,6 +74,7 @@ impl Cost {
         }
     }
 
+    #[cfg(test)]
     /// As in "any die", "die 3+" or "die 6".
     pub fn label(self) -> String {
         match self {
@@ -190,6 +192,7 @@ impl Ability {
         }
     }
 
+    #[cfg(test)]
     /// The side-panel lines for this ability, without an attack's damage; `Loadout::rules_lines`
     /// places that.
     pub fn rules_lines(self) -> Vec<String> {
@@ -221,6 +224,7 @@ impl Ability {
     }
 }
 
+#[cfg(test)]
 fn count_wounds(n: usize) -> String {
     if n == 1 {
         "1 wound".into()
@@ -283,6 +287,7 @@ impl Loadout {
         Loadout { abilities }
     }
 
+    #[cfg(test)]
     pub fn rules_lines(self) -> Vec<String> {
         let attacks = || {
             self.abilities.iter().filter_map(|a| match a.effect {

@@ -79,8 +79,16 @@ if [[ -n $all_screens ]]; then
   done
   shoot screen-play-die "play, die 1 selected" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
-  shoot screen-play-log "play, log scrolled up 1 row" "${common[@]}" \
-    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_SCROLL=1
+  shoot screen-play-log "play after 2 rounds, log scrolled up 4 rows" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_ROUNDS=2 HEX_CRAWLER_LOG_SCROLL=4
+  shoot screen-play-aim "play, aiming an attack" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE="${HEX_CRAWLER_AIM_DIE:-0}" HEX_CRAWLER_AIM=1
+  shoot screen-play-help "play, controls shown" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_HELP=1
+  shoot screen-play-fold "play, log folded" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_FOLD=1
+  shoot screen-play-small "play, 800x500 window" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0 HEX_CRAWLER_WINDOW=800x500
 fi
 
 if ! run "${common[@]}" HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="${poses[0]}" 2>"$out/pickcheck.txt"; then

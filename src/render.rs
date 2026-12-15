@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
-use crate::ability::{Effect, EffectFacts, Facts, HealReach, Target};
+use crate::ability::{AttackFacts, Cost, Effect, EffectFacts, Facts, HealReach, Target};
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
@@ -17,8 +17,8 @@ use crate::game::{
     AbilityUse, DieRef, Game, Kind, MAX_DESTINY_PER_TURN, Phase, Pip, Turn, UnitId, stats,
 };
 use crate::hud::{
-    AbilityState, Aim, HudHit, HudLayout, LogScroll, ability_states, panel_rules, visible_log_rows,
-    wrap,
+    AbilityRow, AbilityState, Aim, HudHit, HudLayout, LogScroll, TargetOdds, ability_rows,
+    ability_states, log_round, visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
 use crate::menu::{
@@ -151,7 +151,6 @@ const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
 const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
 const HEAL_FRIENDS_HINT: Color = Color::new(0.72, 0.52, 1.0, 1.0);
 const SHADOW: Color = Color::new(0.0, 0.0, 0.0, 0.35);
-const PANEL: Color = Color::new(0.12, 0.12, 0.15, 1.0);
 pub const SKY: Color = Color::new(0.07, 0.07, 0.09, 1.0);
 
 pub fn kind_color(kind: Kind) -> Color {
@@ -439,7 +438,7 @@ fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3)
 
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each card by projection,
 /// far to near so closer units paint over farther ones.
-pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
+pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout, fonts: &Fonts) {
     let game = &play.deal.game;
     let shared = play.table.players().len() > 1;
     let s = hud.scale;
@@ -451,87 +450,934 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout) {
         })
         .collect();
     plates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let font = &fonts.numbers_bold;
     for (_, top, slot, u) in plates {
         let label = match play.deal.seats.get(&u.id) {
-            Some(owner) if shared => format!("{} ({owner})", short_label(u.kind, u.id)),
+            Some(owner) if shared => format!("{} {owner}", short_label(u.kind, u.id)),
             _ => short_label(u.kind, u.id),
         };
-        let size = (18.0 * s).round() as u16;
-        let dims = measure_text(&label, None, size, 1.0);
+        let size = 16.0 * s;
+        let text_w = text_width_in(font, &label, size);
         let pips = u.pips();
-        let max = pips.len();
         let pip_w = 7.0 * s;
-        let w = dims.width.max(max as f32 * pip_w) + 8.0 * s;
-        let h = dims.height + 5.0 * s + 8.0 * s;
+        let w = text_w.max(pips.len() as f32 * pip_w) + 10.0 * s;
+        let h = 26.0 * s;
         let stagger = (slot % 2) as f32 * (h + 2.0 * s);
         let (x, y) = (top.x - w / 2.0, top.y - h - 4.0 * s - stagger);
-        draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
-        draw_text(
-            &label,
-            top.x - dims.width / 2.0,
-            y + 4.0 * s + dims.height,
-            size as f32,
-            WHITE,
-        );
-        let start = top.x - max as f32 * pip_w / 2.0;
+        draw_rectangle(x, y, w, h, with_alpha(BG, 0.8));
+        draw_rectangle(x, y, w, 2.0 * s, kind_color(u.kind));
+        draw_text_in(font, &label, top.x - text_w / 2.0, y + 15.0 * s, size, TEXT);
+        let start = top.x - pips.len() as f32 * pip_w / 2.0;
         for (i, &pip) in pips.iter().enumerate() {
-            let color = pip_color(pip, 1.0);
-            draw_rectangle(
+            let r = Rect::new(
                 start + i as f32 * pip_w,
                 y + h - 7.0 * s,
                 pip_w - 2.0 * s,
-                5.0 * s,
-                color,
+                4.0 * s,
             );
+            draw_rectangle(r.x, r.y, r.w, r.h, pip_color(pip, 1.0));
         }
     }
 }
 
-/// Green for a wound not yet taken, grey for an explorer's normal wound, bright red for a
-/// grievous wound, and dark red for an enemy's wound.
+/// Light for a wound not yet taken, red for a wound, bright red for a grievous wound, and dark
+/// red for an enemy's wound.
 fn pip_color(pip: Pip, alpha: f32) -> Color {
-    let (r, g, b) = match pip {
-        Pip::Full => (0.2, 0.85, 0.3),
-        Pip::Wound => (0.45, 0.45, 0.45),
-        Pip::GrievousWound => (0.95, 0.1, 0.1),
-        Pip::EnemyWound => (0.3, 0.1, 0.1),
+    let c = match pip {
+        Pip::Full => Color::new(0.80, 0.84, 0.88, 1.0),
+        Pip::Wound => RED_C,
+        Pip::GrievousWound => Color::new(1.0, 0.25, 0.2, 1.0),
+        Pip::EnemyWound => Color::new(0.42, 0.12, 0.1, 1.0),
     };
-    Color::new(r, g, b, alpha)
+    with_alpha(c, alpha)
 }
 
 fn short_label(kind: Kind, id: UnitId) -> String {
     format!("{}{id}", stats(kind).label)
 }
 
+const fn hex(rgb: u32) -> Color {
+    Color::new(
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+        1.0,
+    )
+}
+
+/// The near-black behind the panels.
+const BG: Color = hex(0x101318);
+const PANEL: Color = hex(0x171b22);
+const RAISED: Color = hex(0x1e232c);
+const EDGE: Color = hex(0x2c333f);
+const TEXT: Color = hex(0xe8eaee);
+const SOFT: Color = hex(0xa9afba);
+const DIM: Color = hex(0x6b7280);
+const TEAL: Color = hex(0x3fd0c0);
+const AMBER: Color = hex(0xf0b43c);
+const RED_C: Color = hex(0xe0503c);
+
+fn with_alpha(c: Color, a: f32) -> Color {
+    Color::new(c.r, c.g, c.b, c.a * a)
+}
+
+/// `a` moved toward `b` by `t`.
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+fn fill(r: Rect, c: Color) {
+    draw_rectangle(r.x, r.y, r.w, r.h, c);
+}
+
+fn edge(r: Rect, thickness: f32, c: Color) {
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, thickness, c);
+}
+
+/// A panel: slate with a 1 px edge.
+fn panel(r: Rect) {
+    fill(r, PANEL);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, EDGE);
+}
+
+/// The baseline that centres capitals of `size` in `r`.
+fn mid_baseline(r: Rect, size: f32) -> f32 {
+    r.y + r.h / 2.0 + 0.34 * size
+}
+
+fn text_centred(font: &Font, text: &str, r: Rect, size: f32, color: Color) {
+    let x = r.x + (r.w - text_width_in(font, text, size)) / 2.0;
+    draw_text_in(font, text, x, mid_baseline(r, size), size, color);
+}
+
+/// Draws `text` ending at `right` and returns where it starts.
+fn text_right(font: &Font, text: &str, right: f32, y: f32, size: f32, color: Color) -> f32 {
+    let x = right - text_width_in(font, text, size);
+    draw_text_in(font, text, x, y, size, color);
+    x
+}
+
+/// A key cap: a small raised square with the key's name on it.
+fn key_cap(r: Rect, label: &str, fonts: &Fonts, lit: bool, s: f32) {
+    fill(r, if lit { EDGE } else { RAISED });
+    edge(r, 1.0, if lit { SOFT } else { EDGE });
+    fill(Rect::new(r.x, r.bottom() - 2.0 * s, r.w, 2.0 * s), BG);
+    let size = (r.h * 0.62).min(15.0 * s);
+    text_centred(
+        &fonts.numbers_bold,
+        label,
+        r,
+        size,
+        if lit { TEXT } else { SOFT },
+    );
+}
+
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
 /// `hovered` is the enemy card whose initiative card is under the mouse, drawn on top of all.
-/// `log` learns how many rows the log has, so its scroll stays inside it.
+/// `log` learns how many rows the log has, so its scroll stays inside it. `help` shows the
+/// controls.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_hud(
     play: &Play,
     hud: &HudLayout,
     aim: Aim,
+    uses: &[AbilityUse],
     art: &Art,
+    fonts: &Fonts,
     hovered: Option<(&'static Card, Rect)>,
     log: &mut LogScroll,
+    help: bool,
 ) {
     let game = &play.deal.game;
-    draw_initiative(game, hud, art);
-    draw_side_panel(play, hud, log);
-    draw_controls(play, hud, aim);
+    draw_top_bar(game, hud, art, fonts, help);
+    draw_sheet(play, hud, aim, uses, art, fonts);
+    draw_log(game, hud, fonts, log);
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
-        draw_banner(play, hud);
+        draw_banner(play, hud, fonts);
+    }
+    if help {
+        draw_help(hud, fonts);
     }
     if let Some((card, anchor)) = hovered {
         draw_enemy_card(
             &card.sheet(game.threat),
             hud.enemy_card_popup(anchor),
             hud.scale,
+            fonts,
         );
     }
 }
 
-const CARD_FACE: Color = Color::new(0.09, 0.09, 0.11, 1.0);
-const CARD_EDGE: Color = Color::new(0.55, 0.50, 0.42, 1.0);
+/// After a game: what starts the next one, as this window sees it.
+fn next_game_line(play: &Play) -> String {
+    match play.control {
+        Control::You => "Press R to play again".to_string(),
+        _ => format!("Waiting for {} to start a new game", play.table.host()),
+    }
+}
+
+fn draw_top_bar(game: &Game, hud: &HudLayout, art: &Art, fonts: &Fonts, help: bool) {
+    let s = hud.scale;
+    let bar = hud.top_bar;
+    // Bars are opaque because the board renders full-window and bars swallow clicks.
+    fill(bar, BG);
+    fill(Rect::new(bar.x, bar.bottom() - 1.0, bar.w, 1.0), EDGE);
+    draw_text_in(&fonts.numbers, "ROUND", 20.0 * s, 30.0 * s, 14.0 * s, DIM);
+    let number = game.round.number.to_string();
+    draw_text_in(
+        &fonts.numbers_bold,
+        &number,
+        20.0 * s,
+        58.0 * s,
+        32.0 * s,
+        TEXT,
+    );
+    let active = game.active_unit();
+    for (i, turn, rect) in hud.initiative_cards(game) {
+        let members = game.members(turn);
+        let first = members[0];
+        let done = i < game.round.index;
+        let acting = members.iter().any(|u| Some(u.id) == active);
+        let fade = if done { 0.35 } else { 1.0 };
+        let caption = match turn {
+            Turn::Unit(id) => short_label(first.kind, id),
+            Turn::Group(_) => format!("{} ×{}", stats(first.kind).label, members.len()),
+        };
+        draw_initiative_card(rect, first.kind, &caption, fade, art, fonts, s);
+        let strip = Rect::new(
+            rect.x + 3.0 * s,
+            rect.bottom() - 6.0 * s,
+            rect.w - 6.0 * s,
+            3.0 * s,
+        );
+        match turn {
+            Turn::Unit(_) => {
+                let pips = first.pips();
+                for (&pip, r) in pips.iter().zip(split(strip, pips.len(), s)) {
+                    fill(r, pip_color(pip, fade));
+                }
+            }
+            Turn::Group(_) => {
+                for (u, r) in members.iter().zip(split(strip, members.len(), s)) {
+                    let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
+                    let c = if Some(u.id) == active {
+                        TEXT
+                    } else if acted {
+                        EDGE
+                    } else {
+                        with_alpha(kind_color(first.kind), fade)
+                    };
+                    fill(r, c);
+                }
+            }
+        }
+        if acting {
+            let lit = Rect::new(
+                rect.x - 2.0 * s,
+                rect.y - 2.0 * s,
+                rect.w + 4.0 * s,
+                rect.h + 4.0 * s,
+            );
+            edge(lit, 2.0 * s, kind_color(first.kind));
+            fill(
+                Rect::new(rect.x, bar.bottom() - 3.0 * s, rect.w, 3.0 * s),
+                kind_color(first.kind),
+            );
+        }
+    }
+    key_cap(hud.help_key, "?", fonts, help, s);
+}
+
+/// `n` equal slots along `strip`, one per wound or group member.
+fn split(strip: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
+    let w = strip.w / n.max(1) as f32;
+    (0..n).map(move |k| Rect::new(strip.x + k as f32 * w, strip.y, w - 1.5 * s, strip.h))
+}
+
+/// An initiative card: the portrait with its caption over the foot, leaving the bottom strip to
+/// the caller.
+fn draw_initiative_card(
+    rect: Rect,
+    kind: Kind,
+    caption: &str,
+    fade: f32,
+    art: &Art,
+    fonts: &Fonts,
+    s: f32,
+) {
+    panel(rect);
+    let pic = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 9.0 * s);
+    draw_portrait(pic, kind, art, fade);
+    let foot = Rect::new(pic.x, pic.bottom() - 14.0 * s, pic.w, 14.0 * s);
+    fill(foot, with_alpha(BG, 0.75));
+    text_centred(
+        &fonts.numbers_bold,
+        caption,
+        foot,
+        13.0 * s,
+        with_alpha(TEXT, fade),
+    );
+}
+
+/// The unit's portrait filling `r`, or a block in its colour when there is no art.
+fn draw_portrait(r: Rect, kind: Kind, art: &Art, alpha: f32) {
+    match art.portraits.get(stats(kind).label) {
+        Some(t) => draw_texture_ex(
+            t,
+            r.x,
+            r.y,
+            Color::new(1.0, 1.0, 1.0, alpha),
+            DrawTextureParams {
+                dest_size: Some(r.size()),
+                ..Default::default()
+            },
+        ),
+        None => fill(r, with_alpha(kind_color(kind), alpha)),
+    }
+}
+
+/// The header's second line: whose turn it is, and what the player does next.
+fn status_line(play: &Play) -> (String, Color) {
+    let game = &play.deal.game;
+    match &game.phase {
+        Phase::ExplorerActivation { selected_die, .. } => match play.control {
+            Control::Waiting(player) => (format!("WAITING FOR {}", player.to_uppercase()), AMBER),
+            _ if selected_die.is_some() => ("YOUR TURN · PICK A LIT TARGET".into(), TEAL),
+            _ => ("YOUR TURN · PICK A DIE".into(), TEAL),
+        },
+        Phase::EnemyActivation { unit, .. } => {
+            let u = game.unit(*unit).unwrap();
+            let name = u.label().to_uppercase();
+            match u.group {
+                Some(_) => {
+                    let members = game.members(u.turn());
+                    let k = members.iter().position(|m| m.id == u.id).unwrap() + 1;
+                    (format!("{name} ACTING · {k}/{}", members.len()), RED_C)
+                }
+                None => (format!("{name} ACTING"), RED_C),
+            }
+        }
+        Phase::Victory => ("VICTORY".into(), TEAL),
+        Phase::Defeat => ("DEFEAT".into(), RED_C),
+    }
+}
+
+fn draw_sheet(
+    play: &Play,
+    hud: &HudLayout,
+    aim: Aim,
+    uses: &[AbilityUse],
+    art: &Art,
+    fonts: &Fonts,
+) {
+    let game = &play.deal.game;
+    let s = hud.scale;
+    fill(hud.sheet, PANEL);
+    fill(
+        Rect::new(hud.sheet.right() - 1.0, hud.sheet.y, 1.0, hud.sheet.h),
+        EDGE,
+    );
+    let Some(explorer) = game.shown_explorer() else {
+        return;
+    };
+    let kind = explorer.kind;
+    let accent = kind_color(kind);
+    let h = hud.header;
+    fill(h, mix(PANEL, accent, 0.22));
+    fill(Rect::new(h.x, h.bottom() - 3.0 * s, h.w, 3.0 * s), accent);
+    draw_portrait(hud.portrait, kind, art, 1.0);
+    edge(hud.portrait, 1.0, accent);
+    let x = hud.portrait.right() + 12.0 * s;
+    let name = stats(kind).name.to_uppercase();
+    draw_text_in(
+        &fonts.numbers_bold,
+        &name,
+        x,
+        h.y + 32.0 * s,
+        22.0 * s,
+        TEXT,
+    );
+    let (status, status_color) = status_line(play);
+    draw_text_in(
+        &fonts.numbers_bold,
+        &status,
+        x,
+        h.y + 52.0 * s,
+        14.0 * s,
+        status_color,
+    );
+    let pips = explorer.pips();
+    for (i, &pip) in pips.iter().enumerate() {
+        let r = Rect::new(x + i as f32 * 18.0 * s, h.y + 62.0 * s, 15.0 * s, 7.0 * s);
+        fill(r, pip_color(pip, 1.0));
+    }
+
+    let yours = play.control == Control::You;
+    let activation = match &game.phase {
+        Phase::ExplorerActivation {
+            unit,
+            dice,
+            selected_die,
+            destiny_spent,
+        } => Some((*unit, dice, *selected_die, *destiny_spent)),
+        _ => None,
+    };
+    for (i, &rect) in hud.dice.iter().enumerate() {
+        match activation.and_then(|(_, dice, selected, _)| Some((dice.get(i)?, selected))) {
+            Some((d, selected)) => {
+                let lit = selected == Some(DieRef::Own(i));
+                let lift = if lit { 4.0 * s } else { 0.0 };
+                let r = Rect::new(rect.x, rect.y - lift, rect.w, rect.h);
+                let (face, pip) = if d.spent { (RAISED, EDGE) } else { (TEXT, BG) };
+                let hover = yours && aim == Aim::Hud(HudHit::Die(DieRef::Own(i))) && !d.spent;
+                draw_die(r, d.value, if hover { WHITE } else { face }, pip);
+                if lit {
+                    edge(grow(r, 3.0 * s), 3.0 * s, accent);
+                }
+            }
+            None => {
+                let pips = explorer.pips();
+                let lost = activation.map_or(0, |(_, dice, _, _)| dice.len());
+                match pips.get(i).filter(|_| activation.is_some() && i >= lost) {
+                    Some(&pip) => draw_lost_die(rect, pip, s),
+                    None => edge(rect, 1.0, EDGE),
+                }
+            }
+        }
+    }
+
+    let label = hud.destiny_label;
+    let after = draw_text_in_returning(
+        &fonts.numbers_bold,
+        "DESTINY",
+        label.x,
+        label.y,
+        15.0 * s,
+        AMBER,
+    );
+    let spent = activation.map_or(0, |(_, _, _, spent)| spent);
+    let used = format!("{spent}/{MAX_DESTINY_PER_TURN}");
+    draw_text_in(
+        &fonts.numbers,
+        &used,
+        after + 6.0 * s,
+        label.y,
+        15.0 * s,
+        SOFT,
+    );
+    let at_limit = spent >= MAX_DESTINY_PER_TURN;
+    let selected = activation.and_then(|(_, _, selected, _)| selected);
+    for (i, &rect) in hud.destiny.iter().enumerate() {
+        let Some(d) = game.round.destiny.get(i) else {
+            edge(rect, 1.0, EDGE);
+            continue;
+        };
+        let lit = selected == Some(DieRef::Destiny(i));
+        let (face, pip) = if d.spent {
+            (RAISED, EDGE)
+        } else if at_limit || activation.is_none() {
+            (mix(PANEL, AMBER, 0.35), PANEL)
+        } else {
+            (AMBER, BG)
+        };
+        let lift = if lit { 3.0 * s } else { 0.0 };
+        let r = Rect::new(rect.x, rect.y - lift, rect.w, rect.h);
+        draw_die(r, d.value, face, pip);
+        if lit {
+            edge(grow(r, 2.0 * s), 2.0 * s, accent);
+        }
+    }
+
+    if let Some(loadout) = stats(kind).loadout() {
+        let facts = loadout.facts();
+        let states = match activation {
+            Some(_) => ability_states(game, uses),
+            None => vec![AbilityState::NoDieSelected; facts.len()],
+        };
+        let rows = ability_rows(hud.abilities, &facts, s);
+        let sheet = AbilitySheet {
+            facts: &facts,
+            states: &states,
+            aimed: aim.odds(game),
+            selected: game.selected_value(),
+        };
+        sheet.draw(&rows, fonts, s);
+    }
+
+    let b = hud.end_button;
+    match (activation, play.control) {
+        (Some(_), Control::You) => {
+            let hover = aim == Aim::Hud(HudHit::EndButton);
+            fill(
+                b,
+                if hover {
+                    mix(RAISED, accent, 0.35)
+                } else {
+                    mix(RAISED, accent, 0.18)
+                },
+            );
+            edge(b, 1.0, accent);
+            text_centred(&fonts.numbers_bold, "END ACTIVATION", b, 19.0 * s, TEXT);
+            let key = Rect::new(b.right() - 62.0 * s, b.y + 12.0 * s, 50.0 * s, 22.0 * s);
+            key_cap(key, "SPACE", fonts, false, s);
+        }
+        _ => {
+            fill(b, RAISED);
+            edge(b, 1.0, EDGE);
+            let line = match game.phase {
+                Phase::Victory | Phase::Defeat => next_game_line(play).to_uppercase(),
+                _ => status_line(play).0,
+            };
+            text_centred(&fonts.numbers_bold, &line, b, 15.0 * s, DIM);
+        }
+    }
+}
+
+/// `r` grown by `by` on every side.
+fn grow(r: Rect, by: f32) -> Rect {
+    Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by)
+}
+
+/// Like `draw_text_in`, returning where the text ends.
+fn draw_text_in_returning(font: &Font, text: &str, x: f32, y: f32, size: f32, color: Color) -> f32 {
+    draw_text_in(font, text, x, y, size, color);
+    x + text_width_in(font, text, size)
+}
+
+/// As in "1 hex" or "2 hexes".
+fn hexes(n: u32) -> String {
+    match n {
+        1 => "1 hex".to_string(),
+        n => format!("{n} hexes"),
+    }
+}
+
+/// The cost badge's text: ANY, 4+ or 6.
+fn cost_badge(cost: Cost) -> String {
+    match cost {
+        Cost::AnyDie => "ANY".to_string(),
+        Cost::AtLeast(min_die) => format!("{min_die}+"),
+        Cost::Six => "6".to_string(),
+    }
+}
+
+/// What a move or a heal says on its header line.
+fn header_detail(effect: &EffectFacts) -> Option<String> {
+    match effect {
+        EffectFacts::Move { max_distance } => Some(format!("up to {}", hexes(*max_distance))),
+        EffectFacts::Heal { wounds, reach } => {
+            let n = match wounds {
+                1 => "+1 wound".to_string(),
+                n => format!("+{n} wounds"),
+            };
+            Some(match reach {
+                HealReach::SelfOnly => format!("{n}, self"),
+                HealReach::Friends { max_distance } => {
+                    format!("{n}, up to {}", hexes(*max_distance))
+                }
+            })
+        }
+        EffectFacts::Attack(_) => None,
+    }
+}
+
+/// The tags under an attack's bands: its damage, what each die face buys, and torrent. A
+/// volley the selected die buys is lit.
+fn attack_tags(a: &AttackFacts, selected: Option<u8>) -> Vec<(String, bool)> {
+    let damage = format!("DMG {} · CRIT {}", a.hit_damage, a.crit_damage);
+    let volleys = a.volleys.iter().map(|v| {
+        let faces = if v.min_die == v.max_die {
+            v.min_die.to_string()
+        } else {
+            format!("{}-{}", v.min_die, v.max_die)
+        };
+        let reroll = if v.reroll_misses { " RE-ROLL MISS" } else { "" };
+        let lit = selected.is_some_and(|d| (v.min_die..=v.max_die).contains(&d));
+        (format!("{faces}: ×{}{reroll}", v.attacks), lit)
+    });
+    std::iter::once((damage, false))
+        .chain(volleys)
+        .chain(a.torrent.then(|| ("TORRENT".to_string(), false)))
+        .collect()
+}
+
+/// One explorer's abilities as the sheet shows them, in game and on the select screen.
+struct AbilitySheet<'a> {
+    facts: &'a [Facts],
+    states: &'a [AbilityState],
+    /// The roll a click would make, which lights its row and band.
+    aimed: Option<TargetOdds>,
+    /// The selected die's face, which lights the volley it buys.
+    selected: Option<u8>,
+}
+
+impl AbilitySheet<'_> {
+    fn draw(&self, rows: &[AbilityRow], fonts: &Fonts, s: f32) {
+        for (slot, ((f, &state), row)) in self.facts.iter().zip(self.states).zip(rows).enumerate() {
+            let aimed = self.aimed.filter(|o| o.ability == slot);
+            self.draw_row(f, state, aimed, row, fonts, s);
+        }
+    }
+
+    fn draw_row(
+        &self,
+        f: &Facts,
+        state: AbilityState,
+        aimed: Option<TargetOdds>,
+        row: &AbilityRow,
+        fonts: &Fonts,
+        s: f32,
+    ) {
+        use AbilityState::{NoDieSelected, NoTarget, Ready, TooLow};
+        let r = row.rect;
+        let ready = state == Ready;
+        let back = match (aimed.is_some(), ready) {
+            (true, _) => mix(RAISED, TEAL, 0.16),
+            (false, true) => mix(RAISED, TEAL, 0.07),
+            (false, false) => RAISED,
+        };
+        fill(r, back);
+        if aimed.is_some() {
+            edge(r, 1.0, TEAL);
+        }
+        if ready || aimed.is_some() {
+            fill(Rect::new(r.x, r.y, 3.0 * s, r.h), TEAL);
+        }
+        let (name_color, detail_color) = match state {
+            Ready => (TEXT, SOFT),
+            NoDieSelected => (mix(TEXT, SOFT, 0.4), SOFT),
+            TooLow | NoTarget => (DIM, DIM),
+        };
+        let h = row.header;
+        let key = Rect::new(
+            h.x + 9.0 * s,
+            h.y + (h.h - 19.0 * s) / 2.0,
+            19.0 * s,
+            19.0 * s,
+        );
+        key_cap(key, f.key, fonts, ready, s);
+        let base = mid_baseline(h, 16.0 * s) + 1.0 * s;
+        draw_text_in(
+            &fonts.body_bold,
+            f.name,
+            key.right() + 9.0 * s,
+            base,
+            16.0 * s,
+            name_color,
+        );
+        let badge = Rect::new(
+            h.right() - 46.0 * s,
+            h.y + (h.h - 18.0 * s) / 2.0,
+            38.0 * s,
+            18.0 * s,
+        );
+        let (badge_edge, badge_text) = match state {
+            TooLow => (RED_C, RED_C),
+            Ready => (TEAL, TEAL),
+            NoDieSelected | NoTarget => (EDGE, SOFT),
+        };
+        fill(
+            badge,
+            if state == TooLow {
+                mix(RAISED, RED_C, 0.15)
+            } else {
+                PANEL
+            },
+        );
+        edge(badge, 1.0, badge_edge);
+        text_centred(
+            &fonts.numbers_bold,
+            &cost_badge(f.cost),
+            badge,
+            14.0 * s,
+            badge_text,
+        );
+        let right = badge.x - 8.0 * s;
+        if state == NoTarget {
+            let tag = "NO TARGET";
+            let w = text_width_in(&fonts.numbers_bold, tag, 12.0 * s) + 10.0 * s;
+            let t = Rect::new(right - w, h.y + (h.h - 16.0 * s) / 2.0, w, 16.0 * s);
+            edge(t, 1.0, DIM);
+            text_centred(&fonts.numbers_bold, tag, t, 12.0 * s, DIM);
+        } else if let Some(detail) = header_detail(&f.effect) {
+            text_right(&fonts.body, &detail, right, base, 14.0 * s, detail_color);
+        }
+        let EffectFacts::Attack(a) = &f.effect else {
+            return;
+        };
+        for (i, (band, line)) in a.bands.iter().zip(&row.bands).enumerate() {
+            let lit = aimed.is_some_and(|o| o.band == i);
+            if lit {
+                fill(
+                    Rect::new(line.x + 3.0 * s, line.y, line.w - 3.0 * s, line.h),
+                    with_alpha(TEAL, 0.22),
+                );
+            }
+            let base = mid_baseline(*line, 14.0 * s);
+            let (strong, weak) = if lit {
+                (TEXT, TEXT)
+            } else {
+                (detail_color, DIM)
+            };
+            draw_text_in(
+                &fonts.body,
+                &band.distance,
+                line.x + 12.0 * s,
+                base,
+                13.5 * s,
+                weak,
+            );
+            let Some(roll) = &band.roll else {
+                draw_text_in(
+                    &fonts.body,
+                    "no attack",
+                    line.x + 74.0 * s,
+                    base,
+                    13.5 * s,
+                    DIM,
+                );
+                continue;
+            };
+            draw_text_in(
+                &fonts.body,
+                &roll.dice,
+                line.x + 74.0 * s,
+                base,
+                13.5 * s,
+                strong,
+            );
+            let crit = format!("crit {}%", roll.crit.percent());
+            text_right(
+                &fonts.numbers,
+                &crit,
+                line.right() - 8.0 * s,
+                base,
+                14.0 * s,
+                if lit { AMBER } else { weak },
+            );
+            let hit = format!("{}%", roll.hit.percent());
+            text_right(
+                &fonts.numbers_bold,
+                &hit,
+                line.right() - 60.0 * s,
+                base,
+                15.0 * s,
+                strong,
+            );
+            let bar_right = line.right() - 96.0 * s;
+            let bar_w = (bar_right - line.x - 166.0 * s).clamp(30.0 * s, 130.0 * s);
+            let bar = Rect::new(
+                bar_right - bar_w,
+                line.y + line.h / 2.0 - 3.0 * s,
+                bar_w,
+                6.0 * s,
+            );
+            fill(bar, BG);
+            let hit_w = bar.w * roll.hit.percent() as f32 / 100.0;
+            let crit_w = bar.w * roll.crit.percent() as f32 / 100.0;
+            let hit_color = if lit || ready { TEAL } else { SOFT };
+            fill(
+                Rect::new(bar.x, bar.y, hit_w, bar.h),
+                with_alpha(hit_color, 0.75),
+            );
+            fill(
+                Rect::new(bar.x, bar.y, crit_w, bar.h),
+                if lit { AMBER } else { hit_color },
+            );
+        }
+        if let Some(line) = row.tags {
+            let mut x = line.x + 12.0 * s;
+            for (tag, lit) in attack_tags(a, self.selected) {
+                let size = 12.0 * s;
+                let w = text_width_in(&fonts.numbers_bold, &tag, size) + 10.0 * s;
+                let t = Rect::new(x, line.y + 2.0 * s, w, line.h - 4.0 * s);
+                let (edge_c, text_c) = if lit {
+                    (AMBER, AMBER)
+                } else {
+                    (EDGE, detail_color)
+                };
+                fill(t, PANEL);
+                edge(t, 1.0, edge_c);
+                text_centred(&fonts.numbers_bold, &tag, t, size, text_c);
+                x += w + 5.0 * s;
+            }
+        }
+    }
+}
+
+/// The log column: newest at the bottom and brightest, a rule at each new round, and a cue
+/// while scrolled up. Folded, just its tab.
+fn draw_log(game: &Game, hud: &HudLayout, fonts: &Fonts, scroll: &mut LogScroll) {
+    let s = hud.scale;
+    let l = hud.log;
+    fill(l, PANEL);
+    fill(Rect::new(l.x, l.y, 1.0, l.h), EDGE);
+    if !hud.log_open {
+        for (i, c) in ["L", "O", "G"].iter().enumerate() {
+            let r = Rect::new(l.x, l.y + 14.0 * s + i as f32 * 18.0 * s, l.w, 18.0 * s);
+            text_centred(&fonts.numbers_bold, c, r, 15.0 * s, SOFT);
+        }
+        let c = vec2(l.center().x, l.y + 84.0 * s);
+        let k = 5.0 * s;
+        draw_triangle(
+            c + vec2(k * 0.6, -k),
+            c + vec2(k * 0.6, k),
+            c + vec2(-k * 0.6, 0.0),
+            DIM,
+        );
+        return;
+    }
+    let tab = hud.log_tab;
+    fill(Rect::new(tab.x, tab.bottom() - 1.0, tab.w, 1.0), EDGE);
+    draw_text_in(
+        &fonts.numbers_bold,
+        "LOG",
+        tab.x + 12.0 * s,
+        mid_baseline(tab, 16.0 * s),
+        16.0 * s,
+        TEXT,
+    );
+    let key = Rect::new(tab.right() - 52.0 * s, tab.y + 7.0 * s, 20.0 * s, 20.0 * s);
+    key_cap(key, "L", fonts, false, s);
+    let c = vec2(tab.right() - 18.0 * s, tab.center().y);
+    let k = 5.0 * s;
+    draw_triangle(
+        c + vec2(-k * 0.6, -k),
+        c + vec2(-k * 0.6, k),
+        c + vec2(k * 0.6, 0.0),
+        DIM,
+    );
+
+    let body = hud.log_body;
+    let size = 14.5 * s;
+    let rows: Vec<(usize, LogRow)> = game
+        .log
+        .iter()
+        .enumerate()
+        .flat_map(|(i, line)| {
+            let rows = match log_round(line) {
+                Some(n) => vec![LogRow::Round(n)],
+                None => wrap(line, body.w, |t| text_width_in(&fonts.body, t, size))
+                    .into_iter()
+                    .map(LogRow::Text)
+                    .collect(),
+            };
+            rows.into_iter().map(move |r| (i, r))
+        })
+        .collect();
+    let window = hud.log_rows();
+    scroll.update(rows.len(), window);
+    let shown = visible_log_rows(rows.len(), window, scroll.rows_up());
+    let newest = game.log.len().saturating_sub(1);
+    for (k, (line, row)) in rows[shown].iter().enumerate() {
+        let r = Rect::new(
+            body.x,
+            body.y + k as f32 * hud.log_step,
+            body.w,
+            hud.log_step,
+        );
+        match row {
+            LogRow::Round(n) => {
+                let label = format!("ROUND {n}");
+                let w = text_width_in(&fonts.numbers_bold, &label, 12.0 * s);
+                let mid = r.center().y;
+                let gap = 6.0 * s;
+                let lx = r.center().x - w / 2.0;
+                draw_line(r.x, mid, lx - gap, mid, 1.0, EDGE);
+                draw_line(lx + w + gap, mid, r.right(), mid, 1.0, EDGE);
+                draw_text_in(
+                    &fonts.numbers_bold,
+                    &label,
+                    lx,
+                    mid_baseline(r, 12.0 * s),
+                    12.0 * s,
+                    DIM,
+                );
+            }
+            LogRow::Text(text) => {
+                let age = (newest - line) as f32;
+                let color = if age == 0.0 {
+                    WHITE
+                } else {
+                    mix(SOFT, DIM, (age / 10.0).min(1.0))
+                };
+                let font = if age == 0.0 {
+                    &fonts.body_semibold
+                } else {
+                    &fonts.body
+                };
+                draw_text_in(font, text, r.x, r.y + 0.75 * hud.log_step, size, color);
+            }
+        }
+    }
+    if scroll.rows_up() > 0 {
+        let cue = Rect::new(l.x + 1.0, l.bottom() - 26.0 * s, l.w - 1.0, 26.0 * s);
+        fill(cue, mix(PANEL, AMBER, 0.12));
+        fill(Rect::new(cue.x, cue.y, cue.w, 1.0), AMBER);
+        let n = scroll.rows_up();
+        let text = format!(
+            "{n} NEWER {} · SCROLL DOWN",
+            if n == 1 { "ROW" } else { "ROWS" }
+        );
+        text_centred(&fonts.numbers_bold, &text, cue, 13.0 * s, AMBER);
+    }
+}
+
+/// One wrapped row of the log as drawn.
+enum LogRow {
+    Round(u32),
+    Text(String),
+}
+
+/// The controls, over the board below the help key.
+fn draw_help(hud: &HudLayout, fonts: &Fonts) {
+    let s = hud.scale;
+    let r = hud.help;
+    fill(r, with_alpha(BG, 0.94));
+    edge(r, 1.0, EDGE);
+    draw_text_in(
+        &fonts.numbers_bold,
+        "CONTROLS",
+        r.x + 16.0 * s,
+        r.y + 26.0 * s,
+        16.0 * s,
+        TEXT,
+    );
+    let destiny = format!("Destiny die, shared, {MAX_DESTINY_PER_TURN} per activation");
+    let lines = [
+        ("1-4", "Pick an action die"),
+        ("5-9", destiny.as_str()),
+        ("CLICK", "Use the die on a lit target"),
+        ("Z X C V B", "Hold to use that ability instead"),
+        ("SPACE", "End the activation"),
+        ("L", "Fold or unfold the log"),
+        ("RIGHT-DRAG, ARROWS", "Orbit the camera"),
+        ("MIDDLE-DRAG, WASD", "Pan"),
+        ("WHEEL, - =", "Zoom at the cursor"),
+        ("HOME", "Frame the whole board"),
+        ("ESC", "Leave the table"),
+    ];
+    for (i, (keys, what)) in lines.iter().enumerate() {
+        let y = r.y + 52.0 * s + i as f32 * 17.0 * s;
+        draw_text_in(
+            &fonts.numbers_bold,
+            keys,
+            r.x + 16.0 * s,
+            y,
+            13.0 * s,
+            AMBER,
+        );
+        draw_text_in(&fonts.body, what, r.x + 160.0 * s, y, 14.0 * s, SOFT);
+    }
+}
+
+const CARD_FACE: Color = PANEL;
+const CARD_EDGE: Color = EDGE;
 const CARD_GRID: Color = Color::new(0.38, 0.36, 0.33, 1.0);
 const CARD_TEXT: Color = Color::new(0.90, 0.88, 0.84, 1.0);
 const CARD_DIM: Color = Color::new(0.66, 0.64, 0.60, 1.0);
@@ -546,15 +1392,16 @@ struct CardRow<'a> {
 }
 
 /// Writes top to bottom down one face of an enemy card.
-struct CardPen {
+struct CardPen<'f> {
     x: f32,
     y: f32,
     width: f32,
     s: f32,
+    fonts: &'f Fonts,
 }
 
-impl CardPen {
-    fn new(face: Rect, s: f32) -> CardPen {
+impl<'f> CardPen<'f> {
+    fn new(face: Rect, s: f32, fonts: &'f Fonts) -> CardPen<'f> {
         draw_rectangle(face.x, face.y, face.w, face.h, CARD_FACE);
         draw_rectangle_lines(face.x, face.y, face.w, face.h, 2.0 * s, CARD_EDGE);
         let pad = 12.0 * s;
@@ -563,6 +1410,7 @@ impl CardPen {
             y: face.y + pad,
             width: face.w - 2.0 * pad,
             s,
+            fonts,
         }
     }
 
@@ -571,11 +1419,14 @@ impl CardPen {
         let s = self.s;
         let h = 24.0 * s;
         draw_rectangle(self.x, self.y, self.width, h, BLACK);
-        draw_text(
-            heading,
-            self.x + 8.0 * s,
-            self.y + 17.0 * s,
-            18.0 * s,
+        let heading = heading.to_uppercase();
+        let (x, y) = (self.x + 8.0 * s, self.y + 17.0 * s);
+        draw_text_in(
+            &self.fonts.numbers_bold,
+            &heading,
+            x,
+            y,
+            17.0 * s,
             CARD_TEXT,
         );
         self.y += h + 6.0 * s;
@@ -584,8 +1435,9 @@ impl CardPen {
     /// Wrapped lines of text across the full width.
     fn paragraph(&mut self, line: &str, size: f32, color: Color) {
         let step = size * 1.15;
-        for row in wrap(line, self.width, |t| text_width(t, size)) {
-            draw_text(&row, self.x, self.y + size * 0.8, size, color);
+        let font = &self.fonts.body;
+        for row in wrap(line, self.width, |t| text_width_in(font, t, size)) {
+            draw_text_in(font, &row, self.x, self.y + size * 0.8, size, color);
             self.y += step;
         }
         self.y += 4.0 * self.s;
@@ -595,13 +1447,14 @@ impl CardPen {
     fn table(&mut self, widths: &[f32], rows: &[CardRow]) {
         let pad = 4.0 * self.s;
         let top = self.y;
+        let font = &self.fonts.body;
         for row in rows {
             let wrapped: Vec<Vec<String>> = row
                 .cells
                 .iter()
                 .zip(widths)
                 .map(|(cell, &w)| {
-                    let rows = wrap(cell, w - 2.0 * pad, |t| text_width(t, row.size));
+                    let rows = wrap(cell, w - 2.0 * pad, |t| text_width_in(font, t, row.size));
                     rows.iter().map(|r| r.trim_start().to_string()).collect()
                 })
                 .collect();
@@ -615,7 +1468,7 @@ impl CardPen {
             for (cell, &w) in wrapped.iter().zip(widths) {
                 for (k, line) in cell.iter().enumerate() {
                     let baseline = self.y + pad + row.size * 0.8 + k as f32 * step;
-                    draw_text(line, x + pad, baseline, row.size, row.color);
+                    draw_text_in(font, line, x + pad, baseline, row.size, row.color);
                 }
                 x += w;
             }
@@ -639,10 +1492,6 @@ impl CardPen {
     }
 }
 
-fn text_width(text: &str, size: f32) -> f32 {
-    measure_text(text, None, size as u16, 1.0).width
-}
-
 /// `first` for the leftmost column, and the rest of `width` shared by the other `n - 1`.
 fn column_widths(width: f32, first: f32, n: usize) -> Vec<f32> {
     let rest = (width - first) / (n - 1) as f32;
@@ -652,10 +1501,12 @@ fn column_widths(width: f32, first: f32, n: usize) -> Vec<f32> {
 }
 
 /// The hovered enemy's card, its front and back side by side.
-fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32) {
+fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Fonts) {
     let text = 15.0 * s;
-    let mut pen = CardPen::new(front, s);
-    draw_text(sheet.name, pen.x, pen.y + 22.0 * s, 28.0 * s, CARD_TEXT);
+    let mut pen = CardPen::new(front, s, fonts);
+    let name = sheet.name.to_uppercase();
+    let (x, y) = (pen.x, pen.y + 22.0 * s);
+    draw_text_in(&fonts.numbers_bold, &name, x, y, 28.0 * s, CARD_TEXT);
     pen.y += 34.0 * s;
     let stat_row = CardRow {
         cells: sheet
@@ -710,7 +1561,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32) {
         pen.paragraph(line, text, CARD_TEXT);
     }
 
-    let mut pen = CardPen::new(back, s);
+    let mut pen = CardPen::new(back, s, fonts);
     pen.bar("Behaviour");
     pen.paragraph(
         "Roll a d20 and read the first column, from the left, whose situation holds.",
@@ -753,426 +1604,6 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32) {
     for line in &sheet.action_lines {
         pen.paragraph(line, 14.0 * s, CARD_TEXT);
     }
-}
-
-/// After a game: what starts the next one, as this window sees it.
-fn next_game_line(play: &Play) -> String {
-    match play.control {
-        Control::You => "Press R to play again".to_string(),
-        _ => format!("Waiting for {} to start a new game", play.table.host()),
-    }
-}
-
-fn draw_initiative(game: &Game, hud: &HudLayout, art: &Art) {
-    let s = hud.scale;
-    let bar = hud.top_bar;
-    // Bars are opaque because the board renders full-window and bars swallow clicks.
-    draw_rectangle(bar.x, bar.y, bar.w, bar.h, PANEL);
-    draw_text(
-        format!("Round {}", game.round.number),
-        20.0 * s,
-        54.0 * s,
-        26.0 * s,
-        WHITE,
-    );
-    let active = game.active_unit();
-    for (i, turn, rect) in hud.initiative_cards(game) {
-        let members = game.members(turn);
-        let first = members[0];
-        let done = i < game.round.index;
-        if members.iter().any(|u| Some(u.id) == active) {
-            draw_rectangle_lines(
-                rect.x - 4.0 * s,
-                rect.y - 4.0 * s,
-                rect.w + 8.0 * s,
-                rect.h + 8.0 * s,
-                4.0 * s,
-                WHITE,
-            );
-        }
-        let fade = if done { 0.4 } else { 1.0 };
-        match turn {
-            Turn::Unit(id) => {
-                let label = short_label(first.kind, id);
-                draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
-                let pips = first.pips();
-                for (&pip, r) in pips.iter().zip(initiative_card_pips(rect, pips.len(), s)) {
-                    draw_rectangle(r.x, r.y, r.w, r.h, pip_color(pip, fade));
-                }
-            }
-            Turn::Group(_) => {
-                let label = format!("{} x{}", stats(first.kind).label, members.len());
-                draw_initiative_card_face(rect, first.kind, &label, fade, art, s);
-                // A strip in the kind colour, so the black markers of waiting members show.
-                let mut strip = kind_color(first.kind);
-                strip.a = fade;
-                let b = INITIATIVE_CARD_BORDER * s;
-                draw_rectangle(
-                    rect.x + b,
-                    rect.bottom() - b - 8.0 * s,
-                    rect.w - 2.0 * b,
-                    8.0 * s,
-                    strip,
-                );
-                for (u, pip) in members
-                    .iter()
-                    .zip(initiative_card_pips(rect, members.len(), s))
-                {
-                    let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
-                    let c = if Some(u.id) == active {
-                        WHITE
-                    } else if acted {
-                        Color::new(0.0, 0.0, 0.0, 0.25)
-                    } else {
-                        BLACK
-                    };
-                    draw_rectangle(pip.x, pip.y, pip.w, pip.h, c);
-                }
-            }
-        }
-    }
-}
-
-const INITIATIVE_CARD_BORDER: f32 = 3.0;
-
-/// Draws an initiative card's portrait, frame, and caption, leaving the bottom row to the caller.
-fn draw_initiative_card_face(rect: Rect, kind: Kind, caption: &str, fade: f32, art: &Art, s: f32) {
-    let label = stats(kind).label;
-    let color = kind_color(kind);
-    let frame = Color::new(color.r, color.g, color.b, fade);
-    draw_rectangle(
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-        Color::new(0.05, 0.05, 0.06, 1.0),
-    );
-    let b = INITIATIVE_CARD_BORDER * s;
-    let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
-    match art.portraits.get(label) {
-        Some(t) => draw_texture_ex(
-            t,
-            pic.x,
-            pic.y,
-            Color::new(1.0, 1.0, 1.0, fade),
-            DrawTextureParams {
-                dest_size: Some(vec2(pic.w, pic.h)),
-                ..Default::default()
-            },
-        ),
-        None => {
-            draw_rectangle(pic.x, pic.y, pic.w, pic.h, frame);
-            draw_text(label, pic.x + 10.0 * s, pic.y + 34.0 * s, 28.0 * s, BLACK);
-        }
-    }
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, b * 2.0, frame);
-    let size = 16.0 * s;
-    let d = measure_text(caption, None, size as u16, 1.0);
-    draw_text(
-        caption,
-        rect.x + (rect.w - d.width) / 2.0,
-        pic.bottom() + 12.0 * s,
-        size,
-        Color::new(1.0, 1.0, 1.0, fade),
-    );
-}
-
-/// `n` equal slots along an initiative card's bottom edge, one per wound or group member.
-fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Rect> {
-    let b = INITIATIVE_CARD_BORDER * s;
-    let w = (rect.w - 2.0 * b - 4.0 * s) / n as f32;
-    let (x, y) = (rect.x + b + 2.0 * s, rect.bottom() - b - 7.0 * s);
-    (0..n).map(move |k| Rect::new(x + k as f32 * w, y, w - 1.5 * s, 5.0 * s))
-}
-
-fn draw_side_panel(play: &Play, hud: &HudLayout, scroll: &mut LogScroll) {
-    let game = &play.deal.game;
-    let s = hud.scale;
-    let p = hud.side_panel;
-    let text = hud.panel_text();
-    let fit = |line: &str| {
-        wrap(line, text.width, |t| {
-            measure_text(t, None, text.size as u16, 1.0).width
-        })
-    };
-    draw_rectangle(p.x, p.y, p.w, p.h, PANEL);
-    draw_text("Log", text.x, p.y + 28.0 * s, 24.0 * s, WHITE);
-    let status = match &game.phase {
-        Phase::ExplorerActivation { unit, .. } => {
-            let label = game.unit(*unit).unwrap().label();
-            match play.control {
-                Control::Waiting(player) => format!("{label}'s activation ({player})"),
-                _ => format!("{label}'s activation"),
-            }
-        }
-        Phase::EnemyActivation { unit, .. } => {
-            let u = game.unit(*unit).unwrap();
-            match u.group {
-                Some(_) => {
-                    let members = game.members(u.turn());
-                    let k = members.iter().position(|m| m.id == u.id).unwrap() + 1;
-                    format!("{} is acting... ({k}/{})", u.label(), members.len())
-                }
-                None => format!("{} is acting...", u.label()),
-            }
-        }
-        Phase::Victory if play.control == Control::You => "VICTORY! Press R to play again".into(),
-        Phase::Defeat if play.control == Control::You => "DEFEAT. Press R to try again".into(),
-        Phase::Victory => format!("VICTORY! {}", next_game_line(play)),
-        Phase::Defeat => format!("DEFEAT. {}", next_game_line(play)),
-    };
-    let explorer = game.shown_explorer().map(|u| stats(u.kind));
-    let (mut lines, shown): (Vec<(String, Color)>, _) = match (game.active_loadout(), explorer) {
-        (Some(loadout), Some(explorer)) => {
-            let states = ability_states(game, &game.uses());
-            let lines = std::iter::once((format!("{}:", explorer.name), GRAY))
-                .chain(ability_lines(&loadout.facts(), &states))
-                .collect();
-            (lines, None)
-        }
-        (_, explorer) => (Vec::new(), explorer),
-    };
-    lines.extend(
-        panel_rules(shown, &game.enemy_cards(), game.threat)
-            .into_iter()
-            .map(|line| (line, GRAY)),
-    );
-    let rules: Vec<(String, Color)> = lines
-        .iter()
-        .flat_map(|(line, color)| fit(line).into_iter().map(|row| (row, *color)))
-        .collect();
-    let rules_top = text.rules_top(rules.len());
-    for (i, (line, color)) in rules.iter().enumerate() {
-        draw_text(
-            line,
-            text.x,
-            rules_top + i as f32 * text.rule_step,
-            text.size,
-            *color,
-        );
-    }
-    let status_y = text.status_y(rules.len());
-    draw_text(&status, text.x, status_y, 20.0 * s, YELLOW);
-    let log_rows = text.log_rows(rules.len());
-    let log: Vec<String> = game.log.iter().flat_map(|line| fit(line)).collect();
-    scroll.update(log.len(), log_rows);
-    let shown = visible_log_rows(log.len(), log_rows, scroll.rows_up());
-    for (i, line) in log[shown].iter().enumerate() {
-        draw_text(
-            line,
-            text.x,
-            text.log_top + i as f32 * text.log_step,
-            text.size,
-            LIGHTGRAY,
-        );
-    }
-    if scroll.rows_up() > 0 {
-        let cue = format!(
-            "{} below, scroll down",
-            count(scroll.rows_up() as u64, "newer row")
-        );
-        let at = p.right() - 14.0 * s - text_width(&cue, 16.0 * s);
-        draw_text(&cue, at, p.y + 28.0 * s, 16.0 * s, YELLOW);
-    }
-}
-
-/// As in "1 wound" or "2 wounds".
-fn count(n: impl Into<u64>, noun: &str) -> String {
-    match n.into() {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
-    }
-}
-
-/// As in "1 hex" or "2 hexes".
-fn hexes(n: u32) -> String {
-    match n {
-        1 => "1 hex".to_string(),
-        n => format!("{n} hexes"),
-    }
-}
-
-/// The active explorer's abilities as panel lines, each header lit when it is ready to use.
-fn ability_lines(facts: &[Facts], states: &[AbilityState]) -> Vec<(String, Color)> {
-    let mut lines = Vec::new();
-    for (f, state) in facts.iter().zip(states) {
-        let (now, color) = match state {
-            AbilityState::NoDieSelected => ("", LIGHTGRAY),
-            AbilityState::TooLow => (" (die too low)", DARKGRAY),
-            AbilityState::NoTarget => (" (no target)", DARKGRAY),
-            AbilityState::Ready => (" (ready)", WHITE),
-        };
-        let (reach, details): (String, Vec<String>) = match &f.effect {
-            EffectFacts::Move { max_distance } => {
-                (format!("up to {}", hexes(*max_distance)), vec![])
-            }
-            EffectFacts::Heal { wounds, reach } => {
-                let reach = match reach {
-                    HealReach::SelfOnly => "yourself only".to_string(),
-                    HealReach::Friends { max_distance } => {
-                        format!("you and explorers up to {} away", hexes(*max_distance))
-                    }
-                };
-                (
-                    reach,
-                    vec![format!("  removes {}", count(*wounds as u64, "wound"))],
-                )
-            }
-            EffectFacts::Attack(a) => {
-                let volleys = (!a.volleys.is_empty()).then(|| {
-                    let parts: Vec<String> = (a.volleys.iter())
-                        .map(|v| {
-                            let reroll = if v.reroll_misses {
-                                ", re-roll a miss"
-                            } else {
-                                ""
-                            };
-                            let attacks = count(v.attacks, "attack");
-                            format!("{}-{}: {attacks}{reroll}", v.min_die, v.max_die)
-                        })
-                        .collect();
-                    format!("  {}", parts.join(", "))
-                });
-                let bands = a.bands.iter().map(|b| match &b.roll {
-                    Some(r) => format!(
-                        "  {}: {}, hit {}%, crit {}%",
-                        b.distance,
-                        r.dice,
-                        r.hit.percent(),
-                        r.crit.percent()
-                    ),
-                    None => format!("  {}: no attack", b.distance),
-                });
-                let torrent = a
-                    .torrent
-                    .then(|| "  also attacks others in the target's hex".to_string());
-                let damage = format!("  hit {} damage, crit {}", a.hit_damage, a.crit_damage);
-                let details = volleys
-                    .into_iter()
-                    .chain(bands)
-                    .chain(torrent)
-                    .chain([damage]);
-                (a.reach.clone(), details.collect())
-            }
-        };
-        let header = format!("{} {}: {}, {reach}{now}", f.key, f.name, f.cost.label());
-        lines.push((header, color));
-        lines.extend(details.into_iter().map(|line| (line, GRAY)));
-    }
-    lines
-}
-
-fn draw_controls(play: &Play, hud: &HudLayout, aim: Aim) {
-    let game = &play.deal.game;
-    let s = hud.scale;
-    let t = hud.tray;
-    draw_rectangle(t.x, t.y, t.w, t.h, PANEL);
-    let mut how_to_play = format!(
-        "Click a die, then a highlighted target. Gold Destiny dice are shared, {MAX_DESTINY_PER_TURN} per activation. Space ends the activation."
-    );
-    draw_destiny(game, hud);
-    if let Phase::ExplorerActivation {
-        unit,
-        dice,
-        selected_die,
-        ..
-    } = &game.phase
-    {
-        for (i, d) in dice.iter().enumerate() {
-            let selected = *selected_die == Some(DieRef::Own(i));
-            let (face, pip) = if d.spent {
-                (GRAY, DARKGRAY)
-            } else {
-                (WHITE, BLACK)
-            };
-            draw_die(hud.dice[i], d.value, face, pip, selected, s);
-        }
-        let pips = game.unit(*unit).map(|u| u.pips()).unwrap_or_default();
-        for (&pip, &rect) in pips.iter().zip(&hud.dice).skip(dice.len()) {
-            draw_lost_die(rect, pip, s);
-        }
-        let b = hud.end_button;
-        if let Control::Waiting(player) = play.control {
-            let label = game.unit(*unit).map(|u| u.label()).unwrap_or_default();
-            how_to_play = format!("{player} is playing {label}.");
-            let waiting = format!("Waiting for {player}");
-            draw_text(&waiting, b.x, b.y + 29.0 * s, 26.0 * s, LIGHTGRAY);
-        } else {
-            let fill = if aim == Aim::Hud(HudHit::EndButton) {
-                Color::new(0.45, 0.30, 0.20, 1.0)
-            } else {
-                Color::new(0.35, 0.22, 0.15, 1.0)
-            };
-            draw_rectangle(b.x, b.y, b.w, b.h, fill);
-            draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0 * s, ORANGE);
-            draw_text(
-                "End Activation",
-                b.x + 18.0 * s,
-                b.y + 29.0 * s,
-                26.0 * s,
-                WHITE,
-            );
-        }
-    }
-    let help = [
-        how_to_play.as_str(),
-        "Camera: right-drag orbit, middle-drag or WASD pan, wheel zoom at cursor, arrows orbit, -/= zoom, Home re-frame.",
-    ];
-    for (line, at) in help.iter().zip(hud.help) {
-        draw_text(line, at.x, at.y, 18.0 * s, GRAY);
-    }
-}
-
-/// The round's Destiny pool in gold, and how many the active explorer has used. Once they have
-/// used their limit the unspent ones dim, since they cannot pick more.
-fn draw_destiny(game: &Game, hud: &HudLayout) {
-    let s = hud.scale;
-    let gold = Color::new(0.95, 0.74, 0.3, 1.0);
-    let [name_at, used_at] = hud.destiny_label;
-    draw_text("Destiny", name_at.x, name_at.y, 20.0 * s, gold);
-    let (selected, at_limit) = match &game.phase {
-        Phase::ExplorerActivation {
-            selected_die,
-            destiny_spent,
-            ..
-        } => {
-            let used = format!("{destiny_spent}/{MAX_DESTINY_PER_TURN} used");
-            draw_text(&used, used_at.x, used_at.y, 18.0 * s, LIGHTGRAY);
-            (*selected_die, *destiny_spent >= MAX_DESTINY_PER_TURN)
-        }
-        _ => (None, false),
-    };
-    for (i, &rect) in hud.destiny.iter().enumerate() {
-        let Some(d) = game.round.destiny.get(i) else {
-            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0 * s, DARKGRAY);
-            continue;
-        };
-        let (face, pip) = if d.spent {
-            (GRAY, DARKGRAY)
-        } else if at_limit {
-            (
-                Color::new(0.42, 0.34, 0.18, 1.0),
-                Color::new(0.2, 0.16, 0.1, 1.0),
-            )
-        } else {
-            (gold, BLACK)
-        };
-        let is_selected = selected == Some(DieRef::Destiny(i));
-        draw_die(rect, d.value, face, pip, is_selected, s);
-    }
-}
-
-/// A small tag beside the cursor naming what a click there will do.
-pub fn draw_cursor_label(label: &str, cursor: Vec2, hud: &HudLayout) {
-    let s = hud.scale;
-    let size = (18.0 * s).round() as u16;
-    let dims = measure_text(label, None, size, 1.0);
-    let pad = 5.0 * s;
-    let (w, h) = (dims.width + 2.0 * pad, dims.height + 2.0 * pad);
-    let x = (cursor.x + 16.0 * s).min(hud.screen.x - w);
-    let y = cursor.y + 16.0 * s;
-    draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.7));
-    draw_text(label, x + pad, y + pad + dims.offset_y, size as f32, WHITE);
 }
 
 /// The slot of a die the explorer did not roll. A wound shows the board game's wound tile: a
@@ -1251,20 +1682,39 @@ fn draw_skull(center: Vec2, r: f32) {
     }
 }
 
-fn draw_die(rect: Rect, value: u8, face: Color, pip: Color, selected: bool, s: f32) {
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, face);
-    if selected {
-        draw_rectangle_lines(
-            rect.x - 3.0 * s,
-            rect.y - 3.0 * s,
-            rect.w + 6.0 * s,
-            rect.h + 6.0 * s,
-            4.0 * s,
-            ATTACK_HINT,
-        );
-    }
+/// A small tag beside the cursor naming what a click there will do.
+pub fn draw_cursor_label(label: &str, cursor: Vec2, hud: &HudLayout, fonts: &Fonts) {
+    let s = hud.scale;
+    let size = 16.0 * s;
+    let pad = 7.0 * s;
+    let (w, h) = (
+        text_width_in(&fonts.body_semibold, label, size) + 2.0 * pad,
+        26.0 * s,
+    );
+    let x = (cursor.x + 18.0 * s).min(hud.screen.x - w);
+    let y = cursor.y + 18.0 * s;
+    let r = Rect::new(x, y, w, h);
+    fill(r, with_alpha(BG, 0.92));
+    edge(r, 1.0, EDGE);
+    fill(Rect::new(r.x, r.y, 3.0 * s, r.h), TEAL);
+    draw_text_in(
+        &fonts.body_semibold,
+        label,
+        x + pad,
+        mid_baseline(r, size),
+        size,
+        TEXT,
+    );
+}
+
+fn draw_die(rect: Rect, value: u8, face: Color, pip: Color) {
+    fill(rect, face);
+    fill(
+        Rect::new(rect.x, rect.bottom() - rect.h * 0.08, rect.w, rect.h * 0.08),
+        mix(face, BLACK, 0.3),
+    );
     let c = rect.center();
-    let o = rect.w * 0.27;
+    let o = rect.w * 0.26;
     let pips: &[(f32, f32)] = match value {
         1 => &[(0.0, 0.0)],
         2 => &[(-1.0, -1.0), (1.0, 1.0)],
@@ -1287,57 +1737,47 @@ fn draw_die(rect: Rect, value: u8, face: Color, pip: Color, selected: bool, s: f
         ],
     };
     for (dx, dy) in pips {
-        draw_circle(c.x + dx * o, c.y + dy * o, rect.w * 0.08, pip);
+        draw_circle(c.x + dx * o, c.y + dy * o, rect.w * 0.085, pip);
     }
 }
 
-/// The outcome over the stage centre; the panel status line alone is easy to miss in 3D.
-fn draw_banner(play: &Play, hud: &HudLayout) {
+/// The outcome as a wide band across the middle of the board.
+fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts) {
     let game = &play.deal.game;
     let s = hud.scale;
     let (title, color) = if game.phase == Phase::Victory {
-        ("VICTORY", GREEN)
+        ("VICTORY", TEAL)
     } else {
-        ("DEFEAT", RED)
+        ("DEFEAT", RED_C)
     };
-    let centre = hud.canvas().stage.center();
-    let next = next_game_line(play);
-    let lines = [
-        (title, (64.0 * s) as u16, color),
-        (next.as_str(), (24.0 * s) as u16, WHITE),
-    ];
-    let w = lines
-        .iter()
-        .map(|(t, size, _)| measure_text(t, None, *size, 1.0).width)
-        .fold(0.0, f32::max)
-        + 48.0 * s;
-    draw_rectangle(
-        centre.x - w / 2.0,
-        centre.y - 70.0 * s,
-        w,
-        120.0 * s,
-        Color::new(0.0, 0.0, 0.0, 0.7),
+    let stage = hud.canvas().stage;
+    let band = Rect::new(stage.x, stage.center().y - 70.0 * s, stage.w, 130.0 * s);
+    fill(band, with_alpha(BG, 0.88));
+    fill(Rect::new(band.x, band.y, band.w, 2.0 * s), color);
+    fill(
+        Rect::new(band.x, band.bottom() - 2.0 * s, band.w, 2.0 * s),
+        color,
     );
-    for ((text, size, color), y) in lines.into_iter().zip([0.0, 36.0 * s]) {
-        let d = measure_text(text, None, size, 1.0);
-        draw_text(
-            text,
-            centre.x - d.width / 2.0,
-            centre.y + y,
-            size as f32,
-            color,
-        );
-    }
+    let head = Rect::new(band.x, band.y + 14.0 * s, band.w, 64.0 * s);
+    text_centred(&fonts.numbers_bold, title, head, 68.0 * s, color);
+    let next = Rect::new(band.x, band.y + 88.0 * s, band.w, 24.0 * s);
+    text_centred(
+        &fonts.body_semibold,
+        &next_game_line(play),
+        next,
+        20.0 * s,
+        TEXT,
+    );
 }
 
 /// One line while a joiner dials or waits for the host's first table.
-pub fn draw_connecting(address: &str, hud: &HudLayout) {
+pub fn draw_connecting(address: &str, hud: &HudLayout, fonts: &Fonts) {
     let s = hud.scale;
-    let line = format!("Connecting to {address}...   Esc goes back.");
-    let size = (28.0 * s) as u16;
-    let d = measure_text(&line, None, size, 1.0);
-    let at = hud.screen / 2.0;
-    draw_text(&line, at.x - d.width / 2.0, at.y, size as f32, WHITE);
+    let line = format!("CONNECTING TO {address}");
+    let mid = Rect::new(0.0, hud.screen.y / 2.0 - 40.0 * s, hud.screen.x, 40.0 * s);
+    text_centred(&fonts.numbers_bold, &line, mid, 30.0 * s, TEXT);
+    let below = Rect::new(0.0, mid.bottom() + 6.0 * s, hud.screen.x, 24.0 * s);
+    text_centred(&fonts.body, "Esc goes back", below, 18.0 * s, SOFT);
 }
 
 fn draw_button(rect: Rect, label: &str, lit: bool, s: f32) {
@@ -1515,23 +1955,14 @@ pub fn draw_select(
     draw_text_in(&fonts.numbers, &dice, at.x, at.y, 20.0 * s, LIGHTGRAY);
     let facts = shown.loadout.facts();
     let states = vec![AbilityState::NoDieSelected; facts.len()];
-    let (size, step) = (17.0 * s, 19.0 * s);
-    let width = d.w - 2.0 * pad;
-    let rows: Vec<(String, Color)> = ability_lines(&facts, &states)
-        .into_iter()
-        .flat_map(|(line, color)| {
-            let rows = wrap(&line, width, |t| text_width_in(&fonts.body, t, size));
-            rows.into_iter().map(move |row| (row, color))
-        })
-        .collect();
-    let first = d.y + 84.0 * s;
-    for (i, (row, color)) in rows.iter().enumerate() {
-        let y = first + i as f32 * step;
-        if y > d.bottom() - 6.0 * s {
-            break;
-        }
-        draw_text_in(&fonts.body, row, d.x + pad, y, size, *color);
-    }
+    let area = Rect::new(d.x + pad, d.y + 84.0 * s, d.w - 2.0 * pad, d.h - 90.0 * s);
+    let sheet = AbilitySheet {
+        facts: &facts,
+        states: &states,
+        aimed: None,
+        selected: None,
+    };
+    sheet.draw(&ability_rows(area, &facts, s), fonts, s);
 
     let lit = |hit: SelectHit| hover == Some(hit);
     draw_button(layout.back, "Back", lit(SelectHit::Back), s);

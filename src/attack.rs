@@ -117,6 +117,7 @@ impl Dice {
         }
     }
 
+    #[cfg(test)]
     fn rules(self) -> String {
         match self {
             Dice::One(D6) => D6.rules(),
@@ -260,6 +261,13 @@ impl AttackTable {
             .map(|(from, band)| (distance_label(from, band.max_distance), band.dice))
     }
 
+    /// Which of `labelled_bands` covers `distance`, counted from 0.
+    pub fn labelled_band_at(self, distance: u32) -> Option<usize> {
+        self.bands_with_min_distance()
+            .skip_while(|(_, band)| band.dice.is_none())
+            .position(|(from, band)| from <= distance && band.max_distance.covers(distance))
+    }
+
     fn bands_with_min_distance(self) -> impl Iterator<Item = (u32, AttackBand)> {
         self.bands.iter().scan(1, |min_distance, &band| {
             let from = *min_distance;
@@ -288,6 +296,7 @@ impl AttackTable {
         }
     }
 
+    #[cfg(test)]
     pub fn rules_lines(self) -> Vec<String> {
         self.labelled_bands()
             .map(|(label, dice)| {
@@ -341,6 +350,7 @@ impl Attack {
         self.volleys.iter().copied().zip(max_dies)
     }
 
+    #[cfg(test)]
     fn volley_line(self) -> Option<String> {
         if self.volleys.is_empty() {
             return None;
@@ -373,10 +383,12 @@ impl Attack {
         }
     }
 
+    #[cfg(test)]
     pub fn damage_line(self) -> String {
         format!("hit {} damage, crit {}", self.hit_damage, self.crit_damage)
     }
 
+    #[cfg(test)]
     pub fn rules_lines(self) -> Vec<String> {
         let torrent = self
             .torrent
@@ -606,6 +618,17 @@ mod tests {
                 "  4-6 hexes: hit on 5+, crit on 6",
             ]
         );
+    }
+
+    #[test]
+    fn the_labelled_band_at_a_distance_counts_from_the_first_band_that_rolls() {
+        let at = |d| NO_ADJACENT_ATTACK.labelled_band_at(d);
+        assert_eq!(
+            [at(2), at(3), at(4), at(9)],
+            [Some(0), Some(0), Some(1), Some(1)]
+        );
+        assert_eq!(at(1), None, "the band with no attack is not labelled");
+        assert_eq!(EXPLORER_ATTACK.table.labelled_band_at(5), Some(2));
     }
 
     #[test]
