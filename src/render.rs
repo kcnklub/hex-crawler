@@ -17,6 +17,7 @@ use crate::lighting::Lighting;
 use crate::menu::{Field, LobbyLayout, Menu, MenuHit, MenuLayout};
 use crate::roster::Rgb;
 use crate::session::{Lobby, Play};
+use crate::sky::Sky;
 use crate::table::Control;
 use crate::view::{
     HEX_R, Pick, Placement, View, card_height, facing, placements, screen_right, wall_span,
@@ -190,6 +191,7 @@ pub struct Scenery {
     floor: FloorModels,
     walls: WallModels,
     lighting: Lighting,
+    sky: Sky,
 }
 
 impl Scenery {
@@ -198,14 +200,15 @@ impl Scenery {
             floor: FloorModels::load(),
             walls: WallModels::load(),
             lighting: Lighting::load(),
+            sky: Sky::load(),
         }
     }
 }
 
-/// Pass 1, under `set_camera(view)`. Draws solid things first (floor, cover, walls)
-/// and see-through things last (hints, shadows, rings), because everything writes the depth
-/// buffer and a see-through mark drawn early would hide what is behind it. The solid things
-/// use the lit material, the rest do not.
+/// Pass 1, under `set_camera(view)`. Draws the sky behind everything, then solid things
+/// (floor, cover, walls), then see-through things (hints, shadows, rings), because everything
+/// writes the depth buffer and a see-through mark drawn early would hide what is behind it.
+/// The solid things use the lit material, the rest do not.
 pub fn draw_world(
     game: &Game,
     scenery: &Scenery,
@@ -213,8 +216,9 @@ pub fn draw_world(
     uses: &[AbilityUse],
     hover: Option<Pick>,
     art: &Art,
-    eye: Vec3,
+    view: &View,
 ) {
+    let eye = view.eye;
     let hex = DrawCylinderParams {
         sides: 6,
         ..Default::default()
@@ -223,7 +227,9 @@ pub fn draw_world(
         floor,
         walls,
         lighting,
+        sky,
     } = scenery;
+    sky.draw(view);
     lighting.begin(game, focus);
     floor.draw(game, lighting);
     for e in game.board.cover_edges() {
