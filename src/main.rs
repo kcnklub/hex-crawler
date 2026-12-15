@@ -46,7 +46,7 @@ use render::{
 use roster::MAX_ACTION_DICE;
 use session::{Ended, Screen, Session};
 use table::Control;
-use view::{CameraInput, Framing, OrbitCamera};
+use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
 fn window_conf() -> Conf {
     Conf {
@@ -319,6 +319,7 @@ async fn run_table(
     let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
     let mut play_frames = 0;
     let mut camera = None;
+    let mut turns = TurnCamera::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
@@ -348,20 +349,23 @@ async fn run_table(
                 if framed_deal != Some(play.deal.number) {
                     framed_deal = Some(play.deal.number);
                     camera = probe_camera(probe, game);
+                    turns = TurnCamera::default();
                 }
                 let framing = Framing::of(&game.board);
                 let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
                 if probe.is_none() {
+                    let input = read_camera_input(cursor, last_cursor);
+                    turns.watch(game);
                     if is_key_pressed(KeyCode::Home) {
                         *cam = framed();
+                        turns.stop();
                     }
-                    cam.apply(
-                        &read_camera_input(cursor, last_cursor),
-                        get_frame_time(),
-                        &framing,
-                        hud.canvas(),
-                    );
+                    if input.pan_drag_px != Vec2::ZERO || input.key_pan != Vec2::ZERO {
+                        turns.stop();
+                    }
+                    turns.steer(cam, &framing, get_frame_time());
+                    cam.apply(&input, get_frame_time(), &framing, hud.canvas());
                 }
                 let view = cam.view(&framing, hud.canvas());
                 let focus = cam.target(&framing);

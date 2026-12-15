@@ -1,4 +1,5 @@
-//! Pure 3D view math: world mapping, orbit camera, projection, picking.
+//! Pure 3D view math: world mapping, orbit camera, projection, picking, and the camera
+//! glide to the unit whose turn it is.
 //! Depends on `macroquad::math` types only, so every test here runs without a window.
 
 use macroquad::camera::Camera;
@@ -6,7 +7,7 @@ use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
 use crate::board::{Board, Terrain};
-use crate::game::{Game, HEX_SHARES, Size, UnitId, stats};
+use crate::game::{Game, HEX_SHARES, Side, Size, UnitId, stats};
 use crate::hex::{Edge, Hex};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
@@ -34,6 +35,10 @@ const KEY_ZOOM_PER_S: f32 = 1.5;
 /// Held-key pan speed, in window heights per second measured at the orbit target. Scaling by
 /// view size (not world units) makes the board slide at the same on-screen rate at any zoom.
 const KEY_PAN_SCREENS_PER_S: f32 = 0.8;
+/// How fast a glide closes on its goal: each second the gap shrinks by a factor of e^this.
+const GLIDE_RATE: f32 = 5.0;
+/// A glide within this world distance of its goal snaps there and stops.
+const GLIDE_DONE: f32 = 0.02;
 
 /// World position of a hex centre (on the tile top, y = 0). The only hex -> world mapping.
 pub fn world_of(h: Hex) -> Vec3 {
@@ -330,6 +335,19 @@ impl OrbitCamera {
         at(lo)
     }
 
+    /// Moves the point the camera looks at part of the way to `at`, keeping angle and zoom.
+    /// True once it is there.
+    pub fn glide(&mut self, f: &Framing, at: Vec3, dt: f32) -> bool {
+        let goal =
+            vec2(at.x - f.centre.x, at.z - f.centre.z).clamp(-f.half_extents, f.half_extents);
+        self.pan += (goal - self.pan) * (1.0 - (-GLIDE_RATE * dt).exp());
+        let there = self.pan.distance(goal) < GLIDE_DONE;
+        if there {
+            self.pan = goal;
+        }
+        there
+    }
+
     /// The point on the board the camera looks at.
     pub fn target(&self, f: &Framing) -> Vec3 {
         f.centre + vec3(self.pan.x, 0.0, self.pan.y)
@@ -362,6 +380,45 @@ impl OrbitCamera {
             inv: view_proj.as_dmat4().inverse(),
             canvas: c,
         }
+    }
+}
+
+/// Where the camera should glide as turns pass: to each unit when its turn starts, and after
+/// an enemy moves, to the hex it moved to. An explorer's own moves are not followed, so the
+/// player keeps the view they chose.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TurnCamera {
+    /// The active unit, and its hex if it is an enemy, as last seen.
+    seen: Option<(UnitId, Option<Hex>)>,
+    goal: Option<Vec3>,
+}
+
+impl TurnCamera {
+    /// Sets a new goal when the turn passes to another unit or the active enemy moves.
+    pub fn watch(&mut self, game: &Game) {
+        let Some(unit) = game.active_unit().and_then(|id| game.unit(id)) else {
+            return;
+        };
+        let enemy_hex = (stats(unit.kind).side() == Side::Enemies).then_some(unit.pos);
+        let now = Some((unit.id, enemy_hex));
+        if now != self.seen {
+            self.seen = now;
+            self.goal = Some(world_of(unit.pos));
+        }
+    }
+
+    /// Glides `cam` toward the goal, if there is one, and drops the goal once it is reached.
+    pub fn steer(&mut self, cam: &mut OrbitCamera, f: &Framing, dt: f32) {
+        if let Some(at) = self.goal
+            && cam.glide(f, at, dt)
+        {
+            self.goal = None;
+        }
+    }
+
+    /// Drops the goal, so the player's own panning is not pulled back.
+    pub fn stop(&mut self) {
+        self.goal = None;
     }
 }
 
@@ -464,7 +521,7 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::board::Cell;
-    use crate::game::{Kind, Unit, fits};
+    use crate::game::{Kind, Phase, Unit, fits};
     use crate::map;
     use crate::rng::doubles::{Lcg, Zero};
 
@@ -524,6 +581,99 @@ mod tests {
 
     fn game_with(units: Vec<Unit>) -> Game {
         Game::with_units(Board::dungeon(), units, &mut Zero)
+    }
+
+    /// Gives unit `id` the turn.
+    fn activate(game: &mut Game, id: UnitId) {
+        game.phase = match stats(game.unit(id).unwrap().kind).side() {
+            Side::Explorers => Phase::ExplorerActivation {
+                unit: id,
+                dice: vec![],
+                selected_die: None,
+            },
+            Side::Enemies => Phase::EnemyActivation {
+                unit: id,
+                timer: 0.0,
+                acted: false,
+            },
+        };
+    }
+
+    /// Runs `turns` until it has no goal left, as main.rs does each frame.
+    fn settle(turns: &mut TurnCamera, cam: &mut OrbitCamera, f: &Framing) {
+        for _ in 0..600 {
+            turns.steer(cam, f, 1.0 / 60.0);
+        }
+        assert_eq!(turns.goal, None);
+    }
+
+    #[test]
+    fn glide_reaches_the_goal_and_keeps_angle_and_zoom() {
+        let game = bare_game();
+        let f = Framing::of(&game.board);
+        let start = OrbitCamera::posed(1.0, 0.7, 2.0);
+        let mut cam = start;
+        let at = world_of(Hex::from_offset(3, 2));
+        let first = cam.glide(&f, at, 1.0 / 60.0);
+        assert!(!first, "one frame is only part of the way");
+        while !cam.glide(&f, at, 1.0 / 60.0) {}
+        assert!(cam.target(&f).distance(at) < 1e-4);
+        assert_eq!(
+            (cam.yaw, cam.pitch, cam.zoom),
+            (start.yaw, start.pitch, start.zoom)
+        );
+    }
+
+    #[test]
+    fn turn_camera_goes_to_each_unit_whose_turn_starts() {
+        let mut game = game_with(vec![
+            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
+        ]);
+        let f = Framing::of(&game.board);
+        let (mut turns, mut cam) = (TurnCamera::default(), OrbitCamera::default());
+        for id in [1, 2] {
+            activate(&mut game, id);
+            turns.watch(&game);
+            settle(&mut turns, &mut cam, &f);
+            let at = world_of(game.unit(id).unwrap().pos);
+            assert!(cam.target(&f).distance(at) < 1e-4, "unit {id}");
+        }
+    }
+
+    #[test]
+    fn turn_camera_follows_an_enemy_move_but_not_an_explorer_move() {
+        let mut game = game_with(vec![
+            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
+        ]);
+        let f = Framing::of(&game.board);
+        let (mut turns, mut cam) = (TurnCamera::default(), OrbitCamera::default());
+        for (id, to) in [(1, Hex::from_offset(2, 1)), (2, Hex::from_offset(10, 1))] {
+            activate(&mut game, id);
+            turns.watch(&game);
+            settle(&mut turns, &mut cam, &f);
+            let start = world_of(game.unit(id).unwrap().pos);
+            game.units.iter_mut().find(|u| u.id == id).unwrap().pos = to;
+            turns.watch(&game);
+            settle(&mut turns, &mut cam, &f);
+            let expected = if id == 1 { start } else { world_of(to) };
+            assert!(cam.target(&f).distance(expected) < 1e-4, "unit {id}");
+        }
+    }
+
+    #[test]
+    fn stopping_leaves_the_camera_where_the_player_put_it() {
+        let game = game_with(vec![
+            Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
+            Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
+        ]);
+        let f = Framing::of(&game.board);
+        let (mut turns, mut cam) = (TurnCamera::default(), OrbitCamera::default());
+        turns.watch(&game);
+        turns.stop();
+        settle(&mut turns, &mut cam, &f);
+        assert_eq!(cam, OrbitCamera::default());
     }
 
     #[test]

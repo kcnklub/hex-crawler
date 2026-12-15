@@ -244,7 +244,10 @@ const EXPLORERS: usize = 4;
 const GROUP_SIZE: usize = 4;
 const MIN_GROUPS: usize = 2;
 const MAX_GROUPS: usize = 4;
+/// Seconds an enemy waits before it acts, so the camera can reach it first.
 const ENEMY_DELAY: f32 = 0.7;
+/// Seconds an enemy stays active after it acts, so the camera can show where it ended up.
+const ENEMY_HOLD: f32 = 0.6;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -392,6 +395,10 @@ pub enum Phase {
         /// change while the enemy delay counts down.
         #[serde(skip)]
         timer: f32,
+        /// Whether it has acted; the timer then counts down `ENEMY_HOLD` before the next
+        /// unit's turn. Host only, like `timer`.
+        #[serde(skip)]
+        acted: bool,
     },
     Victory,
     Defeat,
@@ -607,6 +614,7 @@ impl Game {
             Role::Enemy(_) => Phase::EnemyActivation {
                 unit: id,
                 timer: ENEMY_DELAY,
+                acted: false,
             },
         };
     }
@@ -990,14 +998,21 @@ impl Game {
         }
     }
 
-    /// Ticks the enemy delay; the enemy acts once its timer runs out.
+    /// Ticks the enemy's timers: it acts once `ENEMY_DELAY` runs out, and the next turn
+    /// starts once `ENEMY_HOLD` runs out after that.
     pub fn update(&mut self, dt: f32, rng: &mut impl Rng) {
-        if let Phase::EnemyActivation { unit, timer } = &mut self.phase {
+        if let Phase::EnemyActivation { unit, timer, acted } = &mut self.phase {
             *timer -= dt;
-            if *timer <= 0.0 {
-                let id = *unit;
-                enemy_turn::act(self, id, rng);
+            if *timer > 0.0 {
+                return;
+            }
+            if *acted {
                 self.advance(rng);
+            } else {
+                let id = *unit;
+                *timer = ENEMY_HOLD;
+                *acted = true;
+                enemy_turn::act(self, id, rng);
             }
         }
     }
@@ -1689,11 +1704,18 @@ mod tests {
             game.phase,
             Phase::EnemyActivation {
                 unit: 2,
-                timer: ENEMY_DELAY
+                timer: ENEMY_DELAY,
+                acted: false,
             }
         );
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16), d6(1)]));
         assert_eq!(game.unit(2).unwrap().pos, h(6));
+        assert_eq!(
+            game.active_unit(),
+            Some(2),
+            "it stays active while the camera shows it"
+        );
+        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(
             game.unit(3).unwrap().pos,
             h(10),
@@ -1703,11 +1725,13 @@ mod tests {
             game.phase,
             Phase::EnemyActivation {
                 unit: 3,
-                timer: ENEMY_DELAY
+                timer: ENEMY_DELAY,
+                acted: false,
             }
         );
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16)]));
         assert_eq!(game.unit(3).unwrap().pos, h(8));
+        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(1));
     }
 
@@ -1721,6 +1745,7 @@ mod tests {
         ]);
         game.wound_enemy(3, 3);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(4));
     }
 
@@ -1732,6 +1757,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(10), d6(5)]));
+        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.phase, Phase::Defeat);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.unit(3).unwrap().pos, h(5));
