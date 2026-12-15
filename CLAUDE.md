@@ -4,8 +4,6 @@ This is a hex dungeon crawler game inspired by Warhammer Quest: Blackstone Fortr
 
 ## Agent Dev workflow
 
-Strictly use the poteto mode collection of skills to ensure that this code base evolves in an efficient and verified way.
-
 `head -3 src/*.rs` maps the modules: each file opens with a doc saying what it owns.
 
 To see the game, run `scripts/screens.sh`; see `.claude/skills/screens/SKILL.md`.
