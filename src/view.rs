@@ -460,6 +460,11 @@ impl Camera for View {
 }
 
 impl View {
+    /// Clip space -> world, for shaders that turn a screen point back into a ray.
+    pub fn unproject(&self) -> Mat4 {
+        self.inv.as_mat4()
+    }
+
     /// World -> window pixels (logical, y down, same space as `mouse_position`).
     /// `None` for points behind the eye or nearer than the near plane, which zooming in
     /// close makes reachable for parts of the board.

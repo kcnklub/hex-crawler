@@ -27,6 +27,7 @@ mod render;
 mod rng;
 mod roster;
 mod session;
+mod sky;
 mod table;
 mod ur_ghul;
 mod view;
@@ -393,7 +394,7 @@ async fn run_table(
                 }
 
                 set_camera(&view);
-                draw_world(game, scenery, focus, &uses, aim.hover(), art, view.eye);
+                draw_world(game, scenery, focus, &uses, aim.hover(), art, &view);
                 set_default_camera();
                 draw_nameplates(&play, &view, &hud);
                 draw_hud(&play, &hud, aim, art);
