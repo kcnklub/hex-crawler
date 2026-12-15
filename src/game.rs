@@ -434,13 +434,40 @@ pub struct Round {
     pub destiny: Vec<Die>,
 }
 
+/// What a log line marks, so the log can set the start of each round and each activation
+/// apart from the events in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineKind {
+    Round,
+    Activation,
+    Event,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub kind: LineKind,
+    pub text: String,
+}
+
+impl PartialEq<str> for LogLine {
+    fn eq(&self, other: &str) -> bool {
+        self.text == other
+    }
+}
+
+impl PartialEq<&str> for LogLine {
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Game {
     pub board: Board,
     pub units: Vec<Unit>,
     pub round: Round,
     pub phase: Phase,
-    pub log: Vec<String>,
+    pub log: Vec<LogLine>,
     pub threat: Threat,
 }
 
@@ -574,8 +601,12 @@ impl Game {
             .collect()
     }
 
-    pub(crate) fn say(&mut self, line: String) {
-        self.log.push(line);
+    pub(crate) fn say(&mut self, text: String) {
+        self.say_as(LineKind::Event, text);
+    }
+
+    pub(crate) fn say_as(&mut self, kind: LineKind, text: String) {
+        self.log.push(LogLine { kind, text });
     }
 
     fn start_round(&mut self, rng: &mut impl Rng) {
@@ -601,7 +632,7 @@ impl Game {
             destiny,
         };
         let n = self.round.number;
-        self.say(format!("-- Round {n} --"));
+        self.say_as(LineKind::Round, format!("Round {n}"));
         let faces: Vec<String> = self
             .round
             .destiny
@@ -641,9 +672,12 @@ impl Game {
                 let faces: Vec<String> = dice.iter().map(|d| d.value.to_string()).collect();
                 let label = self.unit(id).unwrap().label();
                 if faces.is_empty() {
-                    self.say(format!("{label} has no dice to roll"));
+                    self.say_as(LineKind::Activation, format!("{label} has no dice to roll"));
                 } else {
-                    self.say(format!("{label} rolls {}", faces.join(" ")));
+                    self.say_as(
+                        LineKind::Activation,
+                        format!("{label} rolls {}", faces.join(" ")),
+                    );
                 }
                 Phase::ExplorerActivation {
                     unit: id,
@@ -1879,8 +1913,8 @@ mod tests {
         let rises: Vec<&str> = game
             .log
             .iter()
-            .filter(|l| l.starts_with("Threat level"))
-            .map(String::as_str)
+            .filter(|l| l.text.starts_with("Threat level"))
+            .map(|l| l.text.as_str())
             .collect();
         assert_eq!(
             rises,
@@ -1977,7 +2011,12 @@ mod tests {
         let mut rng = Script(vec![d6(1), d20(20)]);
         attack(&mut game, 2, &mut rng).unwrap();
         assert_eq!(rng.0, [d20(20)], "the save die is not drawn");
-        assert!(!game.log.iter().any(|l| l.contains("against the wound")));
+        assert!(
+            !game
+                .log
+                .iter()
+                .any(|l| l.text.contains("against the wound"))
+        );
         assert_eq!(enemy_wounds(&game, 2), 0);
     }
 
@@ -1988,7 +2027,12 @@ mod tests {
             let mut game = explorer_turn(units, [3, 3, 4, 5]);
             game.select_die(DieRef::Own(0));
             attack_with(&mut game, 2, vec![d6(5)]);
-            assert!(!game.log.iter().any(|l| l.contains("against the wound")));
+            assert!(
+                !game
+                    .log
+                    .iter()
+                    .any(|l| l.text.contains("against the wound"))
+            );
             assert_eq!(enemy_wounds(&game, 2), 1, "{kind:?} takes the hit");
         }
     }
@@ -2004,7 +2048,7 @@ mod tests {
         game.wound_enemy(2, stats(Kind::UR_GHUL).max_wounds());
         assert!(logged(&game, "Ur-Ghul 2 is destroyed"));
         assert_eq!(game.threat.level(), 0);
-        assert!(!game.log.iter().any(|l| l.starts_with("Threat level")));
+        assert!(!game.log.iter().any(|l| l.text.starts_with("Threat level")));
     }
 
     #[test]
@@ -2158,7 +2202,7 @@ mod tests {
     fn attack_lines(game: &Game) -> Vec<&str> {
         game.log
             .iter()
-            .map(String::as_str)
+            .map(|l| l.text.as_str())
             .filter(|l| l.contains(" (rolled ") && l.starts_with("Janus Draik 1 "))
             .collect()
     }
@@ -2243,7 +2287,7 @@ mod tests {
     fn roll_lines(game: &Game) -> Vec<&str> {
         game.log
             .iter()
-            .map(String::as_str)
+            .map(|l| l.text.as_str())
             .filter(|l| l.contains("rolled "))
             .collect()
     }
@@ -2310,7 +2354,7 @@ mod tests {
         let rolls: Vec<&str> = game
             .log
             .iter()
-            .map(String::as_str)
+            .map(|l| l.text.as_str())
             .filter(|l| l.contains(" (rolled "))
             .collect();
         assert_eq!(
@@ -2670,5 +2714,22 @@ mod tests {
         assert!(serde_json::from_str::<Game>("{}").is_err());
         let unknown = json.replacen(r#""Character":""#, r#""Character":"Z"#, 1);
         assert!(serde_json::from_str::<Game>(&unknown).is_err());
+    }
+
+    #[test]
+    fn the_log_marks_each_round_start_and_each_activation() {
+        let units = vec![Unit::new(1, Kind::Explorer, h(0))];
+        let game = Game::with_units(line_board(12), units, &mut crate::rng::doubles::Zero);
+        let kinds: Vec<(LineKind, &str)> = (game.log.iter())
+            .map(|l| (l.kind, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (LineKind::Round, "Round 1"),
+                (LineKind::Event, "Destiny dice: none"),
+                (LineKind::Activation, "Explorer 1 rolls 1 1 1 1"),
+            ]
+        );
     }
 }

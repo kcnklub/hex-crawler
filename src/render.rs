@@ -954,7 +954,7 @@ fn draw_side_panel(play: &Play, hud: &HudLayout, scroll: &mut LogScroll) {
     let status_y = text.status_y(rules.len());
     draw_text(&status, text.x, status_y, 20.0 * s, YELLOW);
     let log_rows = text.log_rows(rules.len());
-    let log: Vec<String> = game.log.iter().flat_map(|line| fit(line)).collect();
+    let log: Vec<String> = game.log.iter().flat_map(|line| fit(&line.text)).collect();
     scroll.update(log.len(), log_rows);
     let shown = visible_log_rows(log.len(), log_rows, scroll.rows_up());
     for (i, line) in log[shown].iter().enumerate() {
