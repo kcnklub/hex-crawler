@@ -212,6 +212,34 @@ pub fn panel_rules(explorer: Option<Stats>, enemies: &[&Card], threat: Threat) -
         .collect()
 }
 
+/// Whether one of the active explorer's abilities can be used with the selected die right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbilityState {
+    NoDieSelected,
+    /// The selected die is below the ability's cost.
+    TooLow,
+    /// The die pays, but nothing is in reach.
+    NoTarget,
+    Ready,
+}
+
+/// One state per loadout slot of the active explorer, in loadout order. Empty outside an
+/// explorer's activation. `uses` is `game.uses()`.
+pub fn ability_states(game: &Game, uses: &[AbilityUse]) -> Vec<AbilityState> {
+    let Some(loadout) = game.active_loadout() else {
+        return Vec::new();
+    };
+    let die = game.selected_value();
+    (loadout.abilities().iter().enumerate())
+        .map(|(slot, ability)| match die {
+            None => AbilityState::NoDieSelected,
+            Some(value) if !ability.can_pay(value) => AbilityState::TooLow,
+            Some(_) if uses.iter().any(|u| u.ability == slot) => AbilityState::Ready,
+            Some(_) => AbilityState::NoTarget,
+        })
+        .collect()
+}
+
 /// The key to hold while clicking to use that loadout slot's ability instead of the default one,
 /// and its label.
 pub const ABILITY_KEYS: [(KeyCode, &str); MAX_ABILITIES] = [
@@ -596,6 +624,40 @@ mod tests {
         assert_eq!(cmd, move_there);
         cmd.unwrap().apply(&mut game, &mut Zero);
         assert_eq!(game.unit(2).unwrap().pos, dest);
+    }
+
+    #[test]
+    fn ability_states_follow_the_selected_die_and_what_is_in_reach() {
+        use AbilityState::{NoDieSelected, NoTarget, Ready, TooLow};
+        // Test explorer: Move any, Attack 3+, Heavy attack 3+ (1 hex), Heal any, Heal friends 6.
+        let units = |drone: Hex| {
+            vec![
+                Unit::new(1, Kind::DRONE, drone),
+                Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
+            ]
+        };
+        let states = |game: &Game| ability_states(game, &game.uses());
+
+        let mut game = explorer_2_holds(units(Hex::from_offset(2, 1)), 2);
+        assert_eq!(
+            states(&game),
+            [Ready, TooLow, TooLow, NoTarget, TooLow],
+            "a 2 moves; nobody is wounded"
+        );
+        if let Phase::ExplorerActivation { selected_die, .. } = &mut game.phase {
+            *selected_die = None;
+        }
+        assert_eq!(states(&game), [NoDieSelected; 5]);
+
+        let far = explorer_2_holds(units(Hex::from_offset(4, 1)), 6);
+        assert_eq!(
+            states(&far),
+            [Ready, Ready, NoTarget, NoTarget, NoTarget],
+            "the drone is out of the heavy attack's 1 hex"
+        );
+        assert_eq!(states(&explorer_turn()).len(), 3, "one per slot");
+        game.phase = Phase::Victory;
+        assert_eq!(states(&game), []);
     }
 
     #[test]

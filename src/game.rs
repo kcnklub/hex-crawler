@@ -736,6 +736,11 @@ impl Game {
         stats(self.unit(unit)?.kind).loadout()
     }
 
+    /// The face of the active explorer's selected die, own or Destiny.
+    pub fn selected_value(&self) -> Option<u8> {
+        self.selected_die().map(|(_, die)| die.value)
+    }
+
     fn selected_die(&self) -> Option<(UnitId, Die)> {
         let Phase::ExplorerActivation {
             unit,
