@@ -34,8 +34,11 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use game::{DESTINY_DICE, DieRef, Game, Phase};
-use hud::{ABILITY_KEYS, Aim, Command, HudHit, HudLayout, LogFeed, LogScroll};
+use game::{DESTINY_DICE, DieRef, Game, Phase, stats};
+use hud::{
+    ABILITY_KEYS, AbilityState, Aim, Command, HandLift, HudHit, HudLayout, LogFeed, LogScroll,
+    ability_states,
+};
 use macroquad::prelude::*;
 use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
@@ -470,6 +473,10 @@ async fn run_table(
     let hover_hook: Option<usize> = std::env::var("HEX_CRAWLER_HOVER")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_HOVER=<n>"));
+    // `HEX_CRAWLER_CARD_HOVER=<n>`: ability card n, from 0, counts as hovered.
+    let card_hover_hook: Option<usize> = std::env::var("HEX_CRAWLER_CARD_HOVER")
+        .ok()
+        .map(|s| s.trim().parse().expect("HEX_CRAWLER_CARD_HOVER=<n>"));
     // `HEX_CRAWLER_DIE=<n>`: select own die n, from 0, on the first play frame.
     let die_hook: Option<usize> = std::env::var("HEX_CRAWLER_DIE")
         .ok()
@@ -486,6 +493,7 @@ async fn run_table(
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
     let mut feed = LogFeed::default();
+    let mut lift = HandLift::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
@@ -501,7 +509,9 @@ async fn run_table(
         }
         let cursor: Vec2 = mouse_position().into();
         if in_play {
-            let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open).hit(cursor);
+            let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
+                .with_lift(lift)
+                .hit(cursor);
             let tab_clicked =
                 is_mouse_button_pressed(MouseButton::Left) && tab == Some(HudHit::LogTab);
             if is_key_pressed(KeyCode::L) || tab_clicked {
@@ -540,8 +550,25 @@ async fn run_table(
                     turns = TurnCamera::default();
                     log = LogScroll::default();
                     feed = LogFeed::default();
+                    lift = HandLift::default();
                 }
                 feed.update(game.log.len(), get_time());
+                let uses = game.uses();
+                let hovered_card =
+                    card_hover_hook.or_else(|| hud.with_lift(lift).hovered_card(cursor));
+                let states = ability_states(game, &uses);
+                let cards = (game.shown_explorer())
+                    .and_then(|e| stats(e.kind).loadout())
+                    .map_or(0, |l| l.abilities().len());
+                let raise: Vec<bool> = (0..cards)
+                    .map(|i| hovered_card == Some(i) || states.get(i) == Some(&AbilityState::Ready))
+                    .collect();
+                // A screenshot is taken a few frames in, too soon for a card to finish rising.
+                match shot {
+                    Some(_) => lift = HandLift::settled(&raise),
+                    None => lift.step(&raise, get_frame_time()),
+                }
+                let hud = hud.with_lift(lift);
                 let framing = Framing::of(&game.board);
                 let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
@@ -570,7 +597,6 @@ async fn run_table(
                 // The ownership gate: off your turn the cursor aims at nothing and no key
                 // acts. The host checks the same rule again.
                 let yours = play.control == Control::You;
-                let uses = game.uses();
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
                 let aim = match yours {
                     true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
