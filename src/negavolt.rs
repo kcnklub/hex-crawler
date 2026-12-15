@@ -17,9 +17,9 @@ const ELECTRO_GOAD: Attack = Attack {
     torrent: false,
 };
 
-/// Removes 1 wound when wounded, or else makes an Advance.
 pub const RECHARGE: Action = Action {
     name: "Recharge",
+    rules: "Removes 1 of its wounds when it has taken any, or else makes an Advance.",
     steps: &[Step::If {
         when: Condition::Wounded,
         then: &[Step::Heal {
@@ -33,9 +33,9 @@ pub const RECHARGE: Action = Action {
     }],
 };
 
-/// An Onslaught that re-rolls each miss.
 pub const FURY: Action = Action {
     name: "Fury",
+    rules: "Makes an Onslaught that re-rolls each miss.",
     steps: &[Step::Do {
         action: &ONSLAUGHT,
         reroll_misses: true,
@@ -57,6 +57,7 @@ pub const CARD: Card = Card {
         (Engaged, &[(3, RECHARGE), (19, ONSLAUGHT), (20, FURY)]),
         (Other, &[(3, RECHARGE), (19, CHARGE), (20, RUSH)]),
     ],
+    weapon_name: "Electro-goad",
     weapon: Weapon::Fixed(ELECTRO_GOAD),
     rolls_per_attack: 1,
     raises_threat_when_destroyed: false,

@@ -14,6 +14,8 @@ use crate::rng::Rng;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Action {
     pub name: &'static str,
+    /// What the steps do, in one plain sentence, for the enemy card popup.
+    pub rules: &'static str,
     pub steps: &'static [Step],
 }
 
@@ -67,22 +69,25 @@ pub enum Condition {
 
 pub const HOLD: Action = Action {
     name: "Hold",
+    rules: "Stays where it is and does nothing.",
     steps: &[],
 };
 
 pub const SNEAK: Action = Action {
     name: "Sneak",
+    rules: "Moves up to its move closer to an explorer, only through hexes no explorer can see.",
     steps: &[Step::Sneak],
 };
 
 pub const ADVANCE: Action = Action {
     name: "Advance",
+    rules: "Moves up to its move toward the closest explorer, then attacks the closest explorer in reach and sight.",
     steps: &[Step::MoveToward("advances"), Step::Attack(Pick::Closest)],
 };
 
-/// Moves, then attacks if it is now next to an explorer, or else moves again.
 pub const CHARGE: Action = Action {
     name: "Charge",
+    rules: "Moves up to its move toward the closest explorer, then attacks the closest explorer if it is now next to one it sees, or else moves up to its move again.",
     steps: &[
         Step::MoveToward("charges"),
         Step::If {
@@ -93,9 +98,9 @@ pub const CHARGE: Action = Action {
     ],
 };
 
-/// Moves, then makes a Charge.
 pub const RUSH: Action = Action {
     name: "Rush",
+    rules: "Moves up to its move toward the closest explorer, then makes a Charge.",
     steps: &[
         Step::MoveToward("rushes"),
         Step::Do {
@@ -107,12 +112,13 @@ pub const RUSH: Action = Action {
 
 pub const FALL_BACK: Action = Action {
     name: "Fall back",
+    rules: "Moves up to twice its move to the hex no explorer sees that is farthest from the explorers, or attacks the closest explorer in reach and sight when there is no such hex.",
     steps: &[Step::FallBack],
 };
 
-/// Two attacks at the closest explorer, picked again for the second in case the first died.
 pub const ONSLAUGHT: Action = Action {
     name: "Onslaught",
+    rules: "Attacks the closest explorer in reach and sight twice, picking the closest again for the second attack.",
     steps: &[Step::Attack(Pick::Closest), Step::Attack(Pick::Closest)],
 };
 

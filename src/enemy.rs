@@ -2,7 +2,7 @@
 
 use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
-use crate::enemy_turn::Action;
+use crate::enemy_turn::{Action, Step};
 use crate::game::{Role, Size, Stats};
 use crate::negavolt;
 use crate::rng::Rng;
@@ -30,6 +30,7 @@ pub struct Card {
     /// The card's columns in the order they are checked. The first whose situation holds is
     /// read. The last is always `Other`.
     pub columns: &'static [(Column, Bands)],
+    pub weapon_name: &'static str,
     pub weapon: Weapon,
     pub rolls_per_attack: u32,
     pub raises_threat_when_destroyed: bool,
@@ -112,6 +113,7 @@ impl Cards {
             assert!(c.max_move_distance >= 1, "a card moves at least 1 hex");
             assert!(c.rolls_per_attack >= 1, "an attack makes at least 1 roll");
             check_columns(c.columns);
+            assert!(!c.weapon_name.is_empty(), "a card names its weapon");
             assert!(c.weapon.has_range(), "an enemy weapon has a range in hexes");
             let mut j = i + 1;
             while j < cards.len() {
@@ -158,6 +160,12 @@ const fn check_columns(columns: &[(Column, Bands)]) {
             b += 1;
         }
         assert!(bands[bands.len() - 1].0 == 20, "a column's bands end at 20");
+        let mut b = 0;
+        while b < bands.len() {
+            check_rules(bands[b].1.steps);
+            assert!(!bands[b].1.rules.is_empty(), "every action has rules text");
+            b += 1;
+        }
         let mut j = i + 1;
         while j < columns.len() {
             assert!(
@@ -170,16 +178,33 @@ const fn check_columns(columns: &[(Column, Bands)]) {
     }
 }
 
+/// Every action another action does through `Step::Do` has rules text too, as the popup lists it.
+const fn check_rules(steps: &[Step]) {
+    let mut i = 0;
+    while i < steps.len() {
+        match steps[i] {
+            Step::Do { action, .. } => {
+                assert!(!action.rules.is_empty(), "every action has rules text");
+                check_rules(action.steps);
+            }
+            Step::If {
+                then, otherwise, ..
+            } => {
+                check_rules(then);
+                check_rules(otherwise);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
 /// The situations a card can have a column for. A card lists the ones it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
-    /// No line of sight to any explorer.
     Hidden,
-    /// Adjacent to a visible explorer.
     Engaged,
-    /// In cover from every visible explorer.
     InCover,
-    /// The closest visible explorer is 2 or 3 hexes away.
     Close,
     Other,
 }
@@ -192,6 +217,16 @@ impl Column {
             Column::InCover => "In cover",
             Column::Close => "Close",
             Column::Other => "Other",
+        }
+    }
+
+    pub fn situation(self) -> &'static str {
+        match self {
+            Column::Hidden => "No line of sight to any explorer.",
+            Column::Engaged => "Adjacent to a visible explorer.",
+            Column::InCover => "In cover from every visible explorer.",
+            Column::Close => "The closest visible explorer is 2 or 3 hexes away.",
+            Column::Other => "None of the columns before it applies.",
         }
     }
 }

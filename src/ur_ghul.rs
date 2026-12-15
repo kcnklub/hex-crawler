@@ -19,9 +19,9 @@ const CLAWS: Attack = Attack {
     torrent: false,
 };
 
-/// An Onslaught when next to an explorer, else a Charge. Either way each miss is rolled again.
 pub const POUNCE: Action = Action {
     name: "Pounce",
+    rules: "Makes an Onslaught when next to an explorer it sees, or else a Charge; either way each attack roll that misses is rolled again.",
     steps: &[Step::If {
         when: Condition::Engaged,
         then: &[Step::Do {
@@ -48,6 +48,7 @@ pub const CARD: Card = Card {
         (Close, &[(6, FALL_BACK), (19, CHARGE), (20, POUNCE)]),
         (Other, &[(9, FALL_BACK), (20, RUSH)]),
     ],
+    weapon_name: "Claws",
     weapon: Weapon::Fixed(CLAWS),
     // Frenzied: each time an Ur-Ghul attacks, it makes three attacks.
     rolls_per_attack: 3,

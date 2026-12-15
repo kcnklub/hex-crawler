@@ -55,7 +55,7 @@ impl ActionDie {
         }
     }
 
-    fn rules(self) -> String {
+    pub fn rules(self) -> String {
         let at_least = |face: u8| {
             if face == self.faces {
                 face.to_string()
@@ -99,6 +99,14 @@ impl Dice {
             Dice::One(die) if die.faces == 6 => die.rules(),
             Dice::One(die) => format!("d{}, {}", die.faces, die.rules()),
             Dice::BestOfTwo(die) => format!("best of 2 d{}, {}", die.faces, die.rules()),
+        }
+    }
+
+    /// The dice as a table cell names them, as in "d6" or "best of 2 d8".
+    pub fn name(self) -> String {
+        match self {
+            Dice::One(die) => format!("d{}", die.faces),
+            Dice::BestOfTwo(die) => format!("best of 2 d{}", die.faces),
         }
     }
 
@@ -194,6 +202,11 @@ impl AttackTable {
             .iter()
             .find(|band| band.max_distance.covers(distance))
             .and_then(|band| band.dice)
+    }
+
+    /// Where each band ends, nearest first.
+    pub fn band_ends(self) -> impl Iterator<Item = Reach> {
+        self.bands.iter().map(|band| band.max_distance)
     }
 
     fn bands_with_min_distance(self) -> impl Iterator<Item = (u32, AttackBand)> {
