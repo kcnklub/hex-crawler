@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::ability::{MAX_ABILITIES, Target};
 use crate::drone::Threat;
 use crate::enemy::Card;
-use crate::game::{AbilityUse, DieRef, Game, Stats};
+use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
@@ -24,6 +24,10 @@ pub struct HudLayout {
     pub tray: Rect,
     pub dice: [Rect; MAX_ACTION_DICE],
     pub end_button: Rect,
+    /// The round's Destiny pool, right of the End button and its label.
+    pub destiny: [Rect; DESTINY_DICE],
+    /// Baselines of the Destiny label's two lines: its name, then how many are used.
+    pub destiny_label: [Vec2; 2],
     /// Baselines of the two help lines (game controls, camera controls), under the dice.
     pub help: [Vec2; 2],
 }
@@ -50,6 +54,17 @@ impl HudLayout {
         let panel_w = (400.0 * s).min(0.4 * screen.x);
         let panel_top = top_bar.h + m;
         let tray = Rect::new(0.0, dice_y - m, screen.x, screen.y - dice_y + m);
+        let end_button = Rect::new(end_x, dice_y + 10.0 * s, 190.0 * s, 44.0 * s);
+        let label_x = end_button.right() + 30.0 * s;
+        let small_die = 44.0 * s;
+        let destiny = std::array::from_fn(|i| {
+            Rect::new(
+                label_x + 84.0 * s + i as f32 * (small_die + 8.0 * s),
+                end_button.y,
+                small_die,
+                small_die,
+            )
+        });
         HudLayout {
             screen,
             scale: s,
@@ -62,7 +77,12 @@ impl HudLayout {
             ),
             tray,
             dice,
-            end_button: Rect::new(end_x, dice_y + 10.0 * s, 190.0 * s, 44.0 * s),
+            end_button,
+            destiny,
+            destiny_label: [
+                vec2(label_x, end_button.y + 18.0 * s),
+                vec2(label_x, end_button.y + 40.0 * s),
+            ],
             help: [
                 vec2(20.0 * s, screen.y - 30.0 * s),
                 vec2(20.0 * s, screen.y - 10.0 * s),
@@ -83,6 +103,9 @@ impl HudLayout {
     pub fn hit(&self, mouse: Vec2) -> Option<HudHit> {
         if let Some(i) = self.dice.iter().position(|r| r.contains(mouse)) {
             return Some(HudHit::Die(DieRef::Own(i)));
+        }
+        if let Some(i) = self.destiny.iter().position(|r| r.contains(mouse)) {
+            return Some(HudHit::Die(DieRef::Destiny(i)));
         }
         if self.end_button.contains(mouse) {
             return Some(HudHit::EndButton);
@@ -653,6 +676,7 @@ mod tests {
             let screen = Rect::new(0.0, 0.0, w, h);
             let mut rects = vec![l.side_panel, l.end_button];
             rects.extend(l.dice);
+            rects.extend(l.destiny);
             for r in &rects {
                 assert!(
                     screen.contains(r.point()) && screen.contains(vec2(r.right(), r.bottom())),
@@ -667,6 +691,7 @@ mod tests {
             let buttons_bottom = l
                 .dice
                 .iter()
+                .chain(&l.destiny)
                 .chain([&l.end_button])
                 .map(|r| r.bottom())
                 .fold(0.0, f32::max);
@@ -679,7 +704,13 @@ mod tests {
             let c = l.canvas();
             assert!(c.stage.right() <= l.side_panel.x && c.stage.y >= l.top_bar.bottom());
             assert!(c.stage.bottom() <= l.tray.y && l.side_panel.bottom() <= l.tray.y);
-            for r in l.dice.iter().chain([&l.end_button]) {
+            assert!(
+                l.destiny_label
+                    .iter()
+                    .all(|p| p.x > l.end_button.right() && p.x < l.destiny[0].x),
+                "{w}x{h} the Destiny label sits between the End button and the pool"
+            );
+            for r in l.dice.iter().chain(&l.destiny).chain([&l.end_button]) {
                 assert!(
                     l.tray.contains(r.point()) && l.tray.contains(vec2(r.right(), r.bottom())),
                     "{w}x{h} {r:?}"
@@ -705,6 +736,12 @@ mod tests {
                 Aim::resolve(d2, &hud, &view, &game, &[], None).click(),
                 Some(Command::SelectDie(DieRef::Own(2)))
             );
+            for i in 0..DESTINY_DICE {
+                assert_eq!(
+                    Aim::resolve(hud.destiny[i].center(), &hud, &view, &game, &[], None).click(),
+                    Some(Command::SelectDie(DieRef::Destiny(i)))
+                );
+            }
             let e = hud.end_button.center();
             assert_eq!(
                 Aim::resolve(e, &hud, &view, &game, &[], None).click(),
