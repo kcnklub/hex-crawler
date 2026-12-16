@@ -1752,14 +1752,22 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
                 let bounce = (progress * PI * 3.0).sin().abs() * settle * 14.0 * s;
                 let tilt = |f: u8| settle * if f.is_multiple_of(2) { 0.5 } else { -0.45 };
                 let die_rect = moved(kept, 0.0, -bounce);
-                draw_roll_die(die_rect, sides, face, tilt(face), a, fonts, s);
+                draw_roll_die(
+                    die_rect,
+                    sides,
+                    face,
+                    tilt(face),
+                    faded(PARCHMENT, a),
+                    fonts,
+                    s,
+                );
                 if let Some(f) = set_aside {
                     draw_roll_die(
                         moved(other, 0.0, -bounce),
                         sides,
                         f,
                         tilt(f + 1),
-                        a,
+                        faded(PARCHMENT, a),
                         fonts,
                         s,
                     );
@@ -1775,9 +1783,9 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
                 let kept = grown(kept, (pop - 1.0) * die / 2.0);
                 let round = if sides == 6 { 0.2 } else { 0.5 };
                 glow(kept, round * kept.w, faded(color, a), spread * s * pop);
-                draw_roll_die(kept, sides, face, 0.0, a, fonts, s);
+                draw_roll_die(kept, sides, face, 0.0, faded(PARCHMENT, a), fonts, s);
                 if let Some(f) = set_aside {
-                    draw_roll_die(other, sides, f, 0.0, 0.45 * a, fonts, s);
+                    draw_roll_die(other, sides, f, 0.0, faded(SET_ASIDE_FACE, a), fonts, s);
                 }
                 let size = 24.0 * s * pop;
                 let word_w = text_width_in(&fonts.display, word, size);
@@ -1788,10 +1796,22 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     }
 }
 
-/// One die in the roll banner, `alpha` see-through and turned `tilt` radians: a d6 with pips,
-/// any other die a numbered face in its own outline (a d8 a diamond, a d12 a pentagon, a d20
-/// a hexagon with a triangle facet).
-fn draw_roll_die(rect: Rect, sides: u8, face: u8, tilt: f32, alpha: f32, fonts: &Fonts, s: f32) {
+/// The face of the die best of two did not keep: dull but solid, so its number stays readable.
+const SET_ASIDE_FACE: Color = Color::new(0.55, 0.53, 0.48, 1.0);
+
+/// One die in the roll banner on a `face_color` face, as see-through as that colour, turned
+/// `tilt` radians: a d6 with pips, any other die a numbered face in its own outline (a d8 a
+/// diamond, a d12 a pentagon, a d20 a hexagon with a triangle facet).
+fn draw_roll_die(
+    rect: Rect,
+    sides: u8,
+    face: u8,
+    tilt: f32,
+    face_color: Color,
+    fonts: &Fonts,
+    s: f32,
+) {
+    let alpha = face_color.a;
     let c = rect.center();
     let turned = |p: Vec2| c + Vec2::from_angle(tilt).rotate(p - c);
     let drop = vec2(0.0, 4.0 * s);
@@ -1806,7 +1826,7 @@ fn draw_roll_die(rect: Rect, sides: u8, face: u8, tilt: f32, alpha: f32, fonts: 
             &outline.iter().map(|&p| p + drop).collect::<Vec<_>>(),
             shadow_color,
         );
-        fill_poly(&outline, faded(PARCHMENT, alpha));
+        fill_poly(&outline, face_color);
         let o = rect.w * 0.26;
         for &(dx, dy) in pip_offsets(face) {
             let p = turned(c + vec2(dx, dy) * o);
@@ -1828,7 +1848,7 @@ fn draw_roll_die(rect: Rect, sides: u8, face: u8, tilt: f32, alpha: f32, fonts: 
         &outline.iter().map(|&p| p + drop).collect::<Vec<_>>(),
         shadow_color,
     );
-    fill_poly(&outline, faded(PARCHMENT, alpha));
+    fill_poly(&outline, face_color);
     let edge = faded(BRASS, alpha);
     stroke_poly(&outline, 1.5 * s, edge);
     let facet = faded(BRASS, 0.45 * alpha);
