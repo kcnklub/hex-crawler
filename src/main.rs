@@ -261,7 +261,10 @@ async fn play() {
             None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
-            Choice::Alone(me, party) => Session::local(me, party, seed(), stats_dir()),
+            // A hook's game is made up, so it saves no stats file to mix in with real games.
+            Choice::Alone(me, party) => {
+                Session::local(me, party, seed(), stats_dir().filter(|_| !solo_hooks))
+            }
             Choice::Host(me, party) => match Session::host(me, party, seed(), port, stats_dir()) {
                 Ok(session) => session,
                 Err(error) => {
