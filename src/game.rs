@@ -574,6 +574,12 @@ impl Game {
         game
     }
 
+    /// The game as the board shows it while the dice of every strike after the first `landed`
+    /// are still rolling. `None` when every strike has landed.
+    pub fn as_shown(&self, _landed: usize) -> Option<Game> {
+        None
+    }
+
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
         self.units.iter().find(|u| u.id == id)
     }
@@ -1533,6 +1539,57 @@ mod tests {
             "{:?}",
             game.log
         );
+    }
+
+    #[test]
+    fn the_board_shows_a_hit_only_once_its_dice_have_landed() {
+        let mut game = drone_at(3);
+        game.select_die(DieRef::Own(0));
+        let lines_before = game.log.clone();
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), 1);
+        let shown = game.as_shown(0).expect("a strike still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
+        assert_eq!(shown.log, lines_before, "no line about the hit yet");
+        assert!(game.as_shown(game.strikes.len()).is_none());
+    }
+
+    #[test]
+    fn the_board_shows_a_kill_and_victory_only_once_its_dice_have_landed() {
+        let mut game = drone_at(1);
+        game.select_die(DieRef::Own(0));
+        let lines_before = game.log.clone();
+        attack(&mut game, 2, &mut roll(9)).unwrap();
+        assert_eq!(game.phase, Phase::Victory);
+        let shown = game.as_shown(0).expect("a strike still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
+        assert_eq!(
+            shown.units.iter().map(|u| u.id).collect::<Vec<_>>(),
+            [1, 2],
+            "the drone is back in its place"
+        );
+        assert_eq!(shown.log, lines_before);
+        assert!(matches!(
+            shown.phase,
+            Phase::ExplorerActivation { unit: 1, .. }
+        ));
+        assert!(game.as_shown(game.strikes.len()).is_none());
+    }
+
+    #[test]
+    fn each_strike_shows_once_its_own_dice_have_landed() {
+        let mut game = drone_at(3);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        let after_first = game.log.clone();
+        game.select_die(DieRef::Own(1));
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), 2);
+        let shown = game.as_shown(1).expect("the second strike still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(1));
+        assert_eq!(shown.log, after_first);
+        let shown = game.as_shown(0).expect("both strikes still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
     }
 
     #[test]

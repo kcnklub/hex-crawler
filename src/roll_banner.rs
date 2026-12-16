@@ -103,6 +103,11 @@ impl RollBanner {
         }
     }
 
+    /// How many strikes, from the start of `strikes`, have every die landed at `now`.
+    pub fn landed(&self, _strikes: &[Strike], _now: f64) -> usize {
+        0
+    }
+
     /// The banner at `now`, or `None` when no strike is playing.
     pub fn shown<'a>(&self, strikes: &'a [Strike], now: f64) -> Option<Frame<'a>> {
         let (i, t) = self.queue.iter().find_map(|&(i, at)| {
@@ -339,6 +344,48 @@ mod tests {
         strikes.push(strike(vec![attack(5, None, false)]));
         banner.update(&strikes, 1.0);
         assert_eq!(banner.shown(&strikes, 1.5).unwrap().strike, &strikes[1]);
+    }
+
+    #[test]
+    fn a_strike_has_landed_once_its_last_die_lands() {
+        let strikes = [three_throws()];
+        let mut banner = started(&strikes);
+        let landed_at = |banner: &mut RollBanner, now| {
+            banner.update(&strikes, now);
+            banner.landed(&strikes, now)
+        };
+        assert_eq!(landed_at(&mut banner, 2.6), 0, "the save is still tumbling");
+        assert_eq!(landed_at(&mut banner, 3.5), 1, "before the banner fades");
+        let end = play_seconds(&strikes[0]) as f64;
+        assert_eq!(landed_at(&mut banner, end + 1.0), 1);
+    }
+
+    #[test]
+    fn strikes_land_one_after_another() {
+        let strikes = [
+            strike(vec![attack(5, None, false)]),
+            strike(vec![attack(8, None, false)]),
+        ];
+        let mut banner = started(&strikes);
+        assert_eq!(banner.landed(&strikes, 0.5), 0);
+        let first = play_seconds(&strikes[0]) as f64;
+        banner.update(&strikes, first - 0.01);
+        assert_eq!(banner.landed(&strikes, first - 0.01), 1);
+        banner.update(&strikes, first + 0.5);
+        assert_eq!(banner.landed(&strikes, first + 0.5), 1);
+        banner.update(&strikes, first + 1.1);
+        assert_eq!(banner.landed(&strikes, first + 1.1), 2);
+    }
+
+    #[test]
+    fn strikes_from_before_the_banner_count_as_landed() {
+        let mut strikes = vec![three_throws(), three_throws()];
+        let mut banner = RollBanner::past(strikes.len());
+        assert_eq!(banner.landed(&strikes, 0.0), 2);
+        strikes.push(strike(vec![attack(5, None, false)]));
+        assert_eq!(banner.landed(&strikes, 0.0), 2, "a strike not seen yet");
+        banner.update(&strikes, 0.0);
+        assert_eq!(banner.landed(&strikes, 0.5), 2);
     }
 
     #[test]
