@@ -143,6 +143,7 @@ pub struct KindTally {
     pub wounds_healed_received: u32,
     pub kills: u32,
     pub times_destroyed: u32,
+    pub destiny_dice_spent: u32,
 }
 
 /// One round's counts, or the whole game's.
@@ -159,6 +160,17 @@ pub struct Tally {
 pub struct Summary {
     pub rounds: Vec<Tally>,
     pub total: Tally,
+}
+
+/// A finished game as its end screen shows it, kept in the game's ended phase so every
+/// window at the table has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Finished {
+    pub outcome: Ending,
+    pub party: Vec<String>,
+    /// The enemy card name of each group, in group order.
+    pub enemies: Vec<String>,
+    pub summary: Summary,
 }
 
 /// The stats file for one finished game. The summary is for reading; the events are kept so
@@ -197,6 +209,7 @@ impl KindTally {
         self.wounds_healed_received += other.wounds_healed_received;
         self.kills += other.kills;
         self.times_destroyed += other.times_destroyed;
+        self.destiny_dice_spent += other.destiny_dice_spent;
     }
 }
 
@@ -238,7 +251,9 @@ impl Tally {
                 destiny,
                 ..
             } => {
-                *self.of(unit).abilities.entry(ability.clone()).or_default() += 1;
+                let kind = self.of(unit);
+                *kind.abilities.entry(ability.clone()).or_default() += 1;
+                kind.destiny_dice_spent += u32::from(*destiny);
                 self.destiny_dice_spent += u32::from(*destiny);
             }
             Event::Attacked {
@@ -315,14 +330,8 @@ pub fn summarize(events: &[Event]) -> Summary {
     Summary { rounds, total }
 }
 
-impl Report {
-    /// The report for a game whose events end with `Ended`, else `None`.
-    pub fn new(version: &str, events: Vec<Event>) -> Option<Report> {
-        let outcome = events.iter().find_map(|e| match e {
-            Event::Ended { outcome } => Some(*outcome),
-            _ => None,
-        })?;
-        let summary = summarize(&events);
+impl Finished {
+    pub fn new(outcome: Ending, events: &[Event]) -> Finished {
         let party = events
             .iter()
             .filter_map(|e| match e {
@@ -335,7 +344,7 @@ impl Report {
             })
             .collect();
         let mut groups: BTreeMap<GroupId, String> = BTreeMap::new();
-        for event in &events {
+        for event in events {
             if let Event::Placed {
                 unit,
                 side: Side::Enemies,
@@ -345,12 +354,34 @@ impl Report {
                 groups.entry(*g).or_insert_with(|| unit.name.clone());
             }
         }
+        Finished {
+            outcome,
+            party,
+            enemies: groups.into_values().collect(),
+            summary: summarize(events),
+        }
+    }
+}
+
+impl Report {
+    /// The report for a game whose events end with `Ended`, else `None`.
+    pub fn new(version: &str, events: Vec<Event>) -> Option<Report> {
+        let outcome = events.iter().find_map(|e| match e {
+            Event::Ended { outcome } => Some(*outcome),
+            _ => None,
+        })?;
+        let Finished {
+            outcome,
+            party,
+            enemies,
+            summary,
+        } = Finished::new(outcome, &events);
         Some(Report {
             version: version.to_string(),
             outcome,
             rounds_played: summary.rounds.len() as u32,
             party,
-            enemies: groups.into_values().collect(),
+            enemies,
             summary,
             events,
         })
@@ -509,6 +540,7 @@ mod tests {
         assert_eq!(first.destiny_dice_spent, 1);
         assert_eq!(first.threat_at_end, 1);
         let janus = &first.units["Janus Draik"];
+        assert_eq!(janus.destiny_dice_spent, 1);
         assert_eq!(janus.activations, 1);
         assert_eq!(janus.action_dice_rolled, 4);
         assert_eq!(janus.abilities, BTreeMap::from([("Rapier".into(), 2)]));
