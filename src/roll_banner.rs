@@ -25,9 +25,14 @@ fn tumble_start(k: usize) -> f32 {
     INTRO + k as f32 * (TUMBLE + GAP)
 }
 
+/// Seconds from the banner appearing to its last die landing.
+fn land_seconds(strike: &Strike) -> f32 {
+    tumble_start(strike.throws.len().max(1) - 1) + TUMBLE
+}
+
 /// Seconds from the banner appearing to it being gone.
 pub fn play_seconds(strike: &Strike) -> f32 {
-    tumble_start(strike.throws.len().max(1) - 1) + TUMBLE + HOLD + FADE
+    land_seconds(strike) + HOLD + FADE
 }
 
 /// The number of faces the die of `throw` has.
@@ -104,8 +109,13 @@ impl RollBanner {
     }
 
     /// How many strikes, from the start of `strikes`, have every die landed at `now`.
-    pub fn landed(&self, _strikes: &[Strike], _now: f64) -> usize {
-        0
+    pub fn landed(&self, strikes: &[Strike], now: f64) -> usize {
+        let rolling = self.queue.iter().find(|&&(i, at)| {
+            strikes
+                .get(i)
+                .is_none_or(|s| now < at + land_seconds(s) as f64)
+        });
+        rolling.map_or(self.seen, |&(i, _)| i).min(strikes.len())
     }
 
     /// The banner at `now`, or `None` when no strike is playing.
@@ -181,6 +191,10 @@ fn mixed(x: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::attack::ActionDie;
+    use crate::drone::Threat;
+    use crate::game::{Before, Kind, Phase, Unit};
+    use crate::hex::Hex;
+    use crate::negavolt;
 
     fn attack(face: u8, set_aside: Option<u8>, reroll: bool) -> Throw {
         let outcome = ActionDie::D8.outcome(face);
@@ -198,6 +212,12 @@ mod tests {
             victim: "Negavolt Cultist 2".to_string(),
             die: ActionDie::D8,
             throws,
+            before: Before {
+                victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),
+                log: 0,
+                phase: Phase::Defeat,
+                threat: Threat::default(),
+            },
         }
     }
 

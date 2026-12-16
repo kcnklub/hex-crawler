@@ -253,7 +253,7 @@ pub const DESTINY_DICE: usize = 5;
 pub const MAX_DESTINY_PER_TURN: usize = 2;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unit {
     pub id: UnitId,
     pub kind: Kind,
@@ -426,7 +426,7 @@ pub enum Phase {
     Defeat,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Round {
     pub number: u32,
     pub order: Vec<Turn>,
@@ -463,12 +463,25 @@ impl PartialEq<&str> for LogLine {
 }
 
 /// One strike's dice in the order they were rolled, so every window can play them back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Strike {
     pub attacker: String,
     pub victim: String,
     pub die: ActionDie,
     pub throws: Vec<Throw>,
+    pub before: Before,
+}
+
+/// What a strike can change, as it was just before the strike, so the board can keep showing
+/// it until the strike's dice land.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    /// The struck unit.
+    pub victim: Unit,
+    /// The log's length.
+    pub log: usize,
+    pub phase: Phase,
+    pub threat: Threat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,7 +502,7 @@ pub enum Throw {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Game {
     pub board: Board,
     pub units: Vec<Unit>,
@@ -576,8 +589,31 @@ impl Game {
 
     /// The game as the board shows it while the dice of every strike after the first `landed`
     /// are still rolling. `None` when every strike has landed.
-    pub fn as_shown(&self, _landed: usize) -> Option<Game> {
-        None
+    pub fn as_shown(&self, landed: usize) -> Option<Game> {
+        let rolling = self.strikes.get(landed..).filter(|s| !s.is_empty())?;
+        let first = &rolling[0].before;
+        let mut shown = self.clone();
+        shown.log.truncate(first.log);
+        shown.threat = first.threat;
+        if matches!(self.phase, Phase::Victory | Phase::Defeat) {
+            shown.phase = first.phase.clone();
+        }
+        let mut restored = Vec::new();
+        for Strike { before, .. } in rolling {
+            let unit = &before.victim;
+            if restored.contains(&unit.id) {
+                continue;
+            }
+            restored.push(unit.id);
+            match shown.units.iter_mut().find(|u| u.id == unit.id) {
+                Some(shown_unit) => *shown_unit = unit.clone(),
+                None => {
+                    let at = shown.units.partition_point(|u| u.id < unit.id);
+                    shown.units.insert(at, unit.clone());
+                }
+            }
+        }
+        Some(shown)
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
@@ -1026,6 +1062,12 @@ impl Game {
             outcome: roll.outcome,
             reroll,
         };
+        let before = Before {
+            victim: self.unit(victim).unwrap().clone(),
+            log: self.log.len(),
+            phase: self.phase.clone(),
+            threat: self.threat,
+        };
         let first = dice.roll(rng);
         let mut outcome = first.outcome;
         let mut throws = vec![attack_throw(first, false)];
@@ -1056,6 +1098,7 @@ impl Game {
             victim: victim_label,
             die: dice.die(),
             throws,
+            before,
         };
         self.dice_showing += roll_banner::play_seconds(&strike);
         self.strikes.push(strike);
@@ -2128,27 +2171,29 @@ mod tests {
     fn a_strike_records_its_dice_in_the_order_they_were_rolled() {
         let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
         attack_with(&mut game, 2, vec![d6(5), d20(16)]);
+        let [strike] = &game.strikes[..] else {
+            panic!("one strike, not {:?}", game.strikes)
+        };
         assert_eq!(
-            game.strikes,
-            [Strike {
-                attacker: "Explorer 1".to_string(),
-                victim: "Negavolt Cultist 2".to_string(),
-                die: ActionDie::D8,
-                throws: vec![
-                    Throw::Attack {
-                        face: 5,
-                        set_aside: None,
-                        outcome: Outcome::Hit,
-                        reroll: false,
-                    },
-                    Throw::Save {
-                        face: 16,
-                        bonus: 4,
-                        min_total: 20,
-                        negated: true,
-                    },
-                ],
-            }]
+            (strike.attacker.as_str(), strike.victim.as_str(), strike.die),
+            ("Explorer 1", "Negavolt Cultist 2", ActionDie::D8)
+        );
+        assert_eq!(
+            strike.throws,
+            [
+                Throw::Attack {
+                    face: 5,
+                    set_aside: None,
+                    outcome: Outcome::Hit,
+                    reroll: false,
+                },
+                Throw::Save {
+                    face: 16,
+                    bonus: 4,
+                    min_total: 20,
+                    negated: true,
+                },
+            ]
         );
         assert_eq!(
             read_back(&game).strikes,
