@@ -223,7 +223,10 @@ mod tests {
             before: Before {
                 victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),
                 log: 0,
-                phase: Phase::Defeat,
+                phase: Phase::Over(crate::stats::Finished::new(
+                    crate::stats::Ending::Defeat,
+                    &[],
+                )),
                 threat: Threat::default(),
             },
         }

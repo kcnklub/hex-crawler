@@ -33,6 +33,7 @@ use crate::roll_banner::{self, Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
+use crate::stats::Ending;
 use crate::table::Control;
 use crate::view::{
     Canvas, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing, placements,
@@ -782,7 +783,7 @@ pub fn draw_hud(
     if let Some(frame) = &state.roll {
         draw_roll_banner(frame, hud, fonts);
     }
-    if matches!(game.phase, Phase::Victory | Phase::Defeat) {
+    if matches!(game.phase, Phase::Over(_)) {
         draw_banner(play, hud, fonts);
     }
     if let Some((card, anchor)) = hovered {
@@ -1019,6 +1020,13 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
     }
 }
 
+fn outcome_word(outcome: Ending) -> &'static str {
+    match outcome {
+        Ending::Victory => "Victory",
+        Ending::Defeat => "Defeat",
+    }
+}
+
 /// After a game: what starts the next one, as this window sees it.
 fn next_game_line(play: &Play) -> String {
     match play.control {
@@ -1051,8 +1059,7 @@ fn turn_line(play: &Play) -> String {
                 None => format!("{} acts", u.label()),
             }
         }
-        Phase::Victory => "Victory".to_string(),
-        Phase::Defeat => "Defeat".to_string(),
+        Phase::Over(finished) => outcome_word(finished.outcome).to_string(),
     }
 }
 
@@ -2417,10 +2424,13 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
 fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts) {
     let game = &play.deal.game;
     let s = hud.scale;
-    let (title, color) = if game.phase == Phase::Victory {
-        ("Victory", GOLD)
-    } else {
-        ("Defeat", CRIMSON_TEXT)
+    let Some(outcome) = game.outcome() else {
+        return;
+    };
+    let title = outcome_word(outcome);
+    let color = match outcome {
+        Ending::Victory => GOLD,
+        Ending::Defeat => CRIMSON_TEXT,
     };
     let centre = hud.canvas().stage.center();
     let card = Rect::new(

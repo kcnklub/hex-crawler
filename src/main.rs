@@ -55,6 +55,7 @@ use render::{
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Play, Screen, Session};
+use stats::Ending;
 use table::{Control, Deal};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -268,11 +269,11 @@ async fn play() {
         if let Ok(end) = std::env::var("HEX_CRAWLER_END")
             && let Some(game) = session.solo_game_mut()
         {
-            game.phase = match end.as_str() {
-                "victory" => Phase::Victory,
-                "defeat" => Phase::Defeat,
+            game.end(match end.as_str() {
+                "victory" => Ending::Victory,
+                "defeat" => Ending::Defeat,
                 _ => panic!("HEX_CRAWLER_END=victory|defeat"),
-            };
+            });
         }
         if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
@@ -499,7 +500,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
         before: Before {
             victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),
             log: 0,
-            phase: Phase::Defeat,
+            phase: Phase::Over(stats::Finished::new(Ending::Defeat, &[])),
             threat: drone::Threat::default(),
         },
     };
@@ -769,7 +770,7 @@ async fn run_table(
                     true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
                     false => Aim::Nothing,
                 };
-                if matches!(game.phase, Phase::Victory | Phase::Defeat) {
+                if matches!(game.phase, Phase::Over(_)) {
                     deal = yours && is_key_pressed(KeyCode::R);
                 } else if yours {
                     command = read_keyboard_command(game).or_else(|| {

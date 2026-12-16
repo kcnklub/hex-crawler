@@ -873,7 +873,7 @@ mod tests {
             "the drone is out of the heavy attack's 1 hex"
         );
         assert_eq!(states(&explorer_turn()).len(), 3, "one per slot");
-        game.phase = Phase::Victory;
+        game.end(crate::stats::Ending::Victory);
         assert_eq!(states(&game), []);
     }
 
@@ -1323,7 +1323,7 @@ mod tests {
                 "main.rs opens the drawer, not the game"
             );
         }
-        game.phase = Phase::Victory;
+        game.end(crate::stats::Ending::Victory);
         let hud = HudLayout::new(vec2(1280.0, 800.0), false);
         let view = OrbitCamera::default().view(&f, hud.canvas());
         assert_eq!(

@@ -21,7 +21,7 @@ use crate::map;
 use crate::rng::Rng;
 use crate::roll_banner;
 use crate::roster::{Character, Party, Rgb};
-use crate::stats::{Ending, Event, Who};
+use crate::stats::{Ending, Event, Finished, Who};
 
 pub type UnitId = u32;
 pub type GroupId = u32;
@@ -436,8 +436,9 @@ pub enum Phase {
         #[serde(skip)]
         acted: bool,
     },
-    Victory,
-    Defeat,
+    /// The game has ended. It carries the finished game's stats, so a joiner, who never sees
+    /// the events, gets them with the table.
+    Over(Finished),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -603,7 +604,7 @@ impl Game {
                 index: 0,
                 destiny: Vec::new(),
             },
-            phase: Phase::Defeat,
+            phase: Phase::Over(Finished::new(Ending::Defeat, &[])),
             log: Vec::new(),
             strikes: Vec::new(),
             threat: Threat::default(),
@@ -629,7 +630,7 @@ impl Game {
         let mut shown = self.clone();
         shown.log.truncate(first.log);
         shown.threat = first.threat;
-        if matches!(self.phase, Phase::Victory | Phase::Defeat) {
+        if matches!(self.phase, Phase::Over(_)) {
             shown.phase = first.phase.clone();
         }
         let mut restored = Vec::new();
@@ -678,12 +679,19 @@ impl Game {
             .find(|&id| after.is_none_or(|a| id > a))
     }
 
+    pub fn outcome(&self) -> Option<Ending> {
+        match &self.phase {
+            Phase::Over(finished) => Some(finished.outcome),
+            _ => None,
+        }
+    }
+
     pub fn active_unit(&self) -> Option<UnitId> {
         match self.phase {
             Phase::ExplorerActivation { unit, .. } | Phase::EnemyActivation { unit, .. } => {
                 Some(unit)
             }
-            Phase::Victory | Phase::Defeat => None,
+            Phase::Over(_) => None,
         }
     }
 
@@ -816,30 +824,22 @@ impl Game {
     }
 
     fn outcome_reached(&mut self) -> bool {
-        if !self
-            .units
-            .iter()
-            .any(|u| stats(u.kind).side() == Side::Enemies)
-        {
-            self.phase = Phase::Victory;
-            self.events.push(Event::Ended {
-                outcome: Ending::Victory,
-            });
+        let left = |side| self.units.iter().any(|u| stats(u.kind).side() == side);
+        if !left(Side::Enemies) {
+            self.end(Ending::Victory);
             self.say("All enemies destroyed. Victory!".into());
-        } else if !self
-            .units
-            .iter()
-            .any(|u| stats(u.kind).side() == Side::Explorers)
-        {
-            self.phase = Phase::Defeat;
-            self.events.push(Event::Ended {
-                outcome: Ending::Defeat,
-            });
+        } else if !left(Side::Explorers) {
+            self.end(Ending::Defeat);
             self.say("All explorers have fallen. Defeat.".into());
         } else {
             return false;
         }
         true
+    }
+
+    pub(crate) fn end(&mut self, outcome: Ending) {
+        self.events.push(Event::Ended { outcome });
+        self.phase = Phase::Over(Finished::new(outcome, &self.events));
     }
 
     fn advance(&mut self, rng: &mut impl Rng) {
@@ -1727,7 +1727,7 @@ mod tests {
         game.select_die(DieRef::Own(0));
         attack(&mut game, 2, &mut roll(9)).unwrap();
         assert!(game.unit(2).is_none());
-        assert_eq!(game.phase, Phase::Victory);
+        assert_eq!(game.outcome(), Some(Ending::Victory));
         assert!(
             game.log
                 .iter()
@@ -1761,7 +1761,7 @@ mod tests {
         game.select_die(DieRef::Own(0));
         let lines_before = game.log.clone();
         attack(&mut game, 2, &mut roll(9)).unwrap();
-        assert_eq!(game.phase, Phase::Victory);
+        assert_eq!(game.outcome(), Some(Ending::Victory));
         let shown = game.as_shown(0).expect("a strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
         assert_eq!(
@@ -2206,7 +2206,7 @@ mod tests {
             &mut Script(vec![d20(10), d6(5), defence(1)]),
         );
         game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
-        assert_eq!(game.phase, Phase::Defeat);
+        assert_eq!(game.outcome(), Some(Ending::Defeat));
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.unit(3).unwrap().pos, h(5));
     }
@@ -3093,7 +3093,7 @@ mod tests {
                         saw_enemy = true;
                         game.update(1.0, &mut rng);
                     }
-                    Phase::Victory | Phase::Defeat => break,
+                    Phase::Over(_) => break,
                 }
             }
         }
@@ -3147,7 +3147,7 @@ mod tests {
         drone_turn(&mut game);
         game.end_activation(&mut Script(vec![]));
         drone_turn(&mut game);
-        assert_eq!(game.phase, Phase::Defeat);
+        assert_eq!(game.outcome(), Some(Ending::Defeat));
 
         let hit = Event::Attacked {
             attacker: drone.clone(),
