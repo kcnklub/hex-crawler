@@ -249,8 +249,8 @@ async fn play() {
             None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
-            Choice::Alone(me, party) => Session::local(me, party, seed()),
-            Choice::Host(me, party) => match Session::host(me, party, seed(), port) {
+            Choice::Alone(me, party) => Session::local(me, party, seed(), stats_dir()),
+            Choice::Host(me, party) => match Session::host(me, party, seed(), port, stats_dir()) {
                 Ok(session) => session,
                 Err(error) => {
                     menu.set_notice(format!("Could not host on port {port}: {error}"));
@@ -305,6 +305,20 @@ fn seed() -> u64 {
         .unwrap_or_else(clock);
     eprintln!("seed {seed}");
     seed
+}
+
+/// Where the host saves each finished game's stats: `HEX_CRAWLER_STATS_DIR`, else a
+/// `hex-crawler-stats` folder beside the executable. `None` when neither is known.
+fn stats_dir() -> Option<std::path::PathBuf> {
+    match std::env::var_os("HEX_CRAWLER_STATS_DIR") {
+        Some(dir) => Some(dir.into()),
+        None => Some(
+            std::env::current_exe()
+                .ok()?
+                .parent()?
+                .join("hex-crawler-stats"),
+        ),
+    }
 }
 
 /// Screenshot hook: put the second explorer on the first one's hex.

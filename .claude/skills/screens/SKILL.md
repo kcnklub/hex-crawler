@@ -35,7 +35,7 @@ Done when you have looked at each small shot and can say what it shows.
 ## Hooks in main.rs
 
 Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FOCUS`,
-`HEX_CRAWLER_SIZE` and `HEX_CRAWLER_SCREEN`.
+`HEX_CRAWLER_SIZE`, `HEX_CRAWLER_SCREEN` and `HEX_CRAWLER_STATS_DIR`.
 
 - `HEX_CRAWLER_SEED=<u64>` fixes the board and dice.
 - `HEX_CRAWLER_PROBE=yaw,pitch,zoom` pins the camera to a pose.
@@ -70,3 +70,5 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
   showing `face` (6 if left out). The clock then stops `seconds` into that strike's roll
   banner. Unlike `HEX_CRAWLER_STRIKE` the strike is real, so a shot at 0.6 shows the board
   before the die lands and one at 1.5 shows the wound. Export it before `scripts/screens.sh`.
+- `HEX_CRAWLER_STATS_DIR=<dir>` saves each finished game's stats file in `<dir>` instead of
+  `hex-crawler-stats/` beside the executable.

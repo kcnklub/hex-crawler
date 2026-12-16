@@ -2,9 +2,12 @@
 //! and then only calls `tick`, `screen`, `submit` and `deal`.
 //!
 //! Playing alone is hosting with no listener, so solo play runs the host's code. A joiner never
-//! runs the game: it sends commands and shows the last table the host sent.
+//! runs the game: it sends commands and shows the last table the host sent. The host also saves
+//! each finished game's stats file.
 
 use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +16,7 @@ use crate::hud::Command;
 use crate::net::{Dial, Link, Listener, lan_address};
 use crate::rng::Rng;
 use crate::roster::Party;
+use crate::stats::{Ending, Report};
 use crate::table::{Control, Deal, NameTaken, Player, Stamp, Table};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -66,6 +70,10 @@ struct Host {
     listener: Option<Listener>,
     address: Option<String>,
     guests: Vec<Guest>,
+    /// Where finished games' stats files go. `None` saves none.
+    stats_dir: Option<PathBuf>,
+    /// The last deal whose end has been handled, so each game is saved once.
+    saved_deal: Option<u32>,
 }
 
 struct Guest {
@@ -126,14 +134,20 @@ fn encode(message: &impl Serialize) -> String {
 
 impl Session {
     /// A table of one, dealt at once, with no socket.
-    pub fn local(me: String, party: Party, seed: u64) -> Session {
-        let mut session = Session::hosting(me, party, seed, None, None);
+    pub fn local(me: String, party: Party, seed: u64, stats_dir: Option<PathBuf>) -> Session {
+        let mut session = Session::hosting(me, party, seed, None, None, stats_dir);
         session.deal();
         session
     }
 
     /// Opens a lobby listening on every interface. Port 0 picks a free port.
-    pub fn host(me: String, party: Party, seed: u64, port: u16) -> io::Result<Session> {
+    pub fn host(
+        me: String,
+        party: Party,
+        seed: u64,
+        port: u16,
+        stats_dir: Option<PathBuf>,
+    ) -> io::Result<Session> {
         let listener = Listener::bind(port)?;
         let port = listener.port();
         let address = match lan_address() {
@@ -146,6 +160,7 @@ impl Session {
             seed,
             Some(listener),
             Some(address),
+            stats_dir,
         ))
     }
 
@@ -155,6 +170,7 @@ impl Session {
         seed: u64,
         listener: Option<Listener>,
         address: Option<String>,
+        stats_dir: Option<PathBuf>,
     ) -> Session {
         macroquad::rand::srand(seed);
         Session {
@@ -165,6 +181,8 @@ impl Session {
                 listener,
                 address,
                 guests: Vec::new(),
+                stats_dir,
+                saved_deal: None,
             }),
             me,
         }
@@ -265,6 +283,7 @@ impl Session {
             .deal()
             .is_none_or(|d| matches!(d.game.phase, Phase::Victory | Phase::Defeat));
         if between_games {
+            host.save_finished_game();
             host.table.deal_new_game(host.party, &mut host.rng);
         }
     }
@@ -305,7 +324,31 @@ impl Host {
         if let Some(game) = self.table.game_mut() {
             game.update(dt, &mut self.rng);
         }
+        self.save_finished_game();
         self.send_tables();
+    }
+
+    /// Saves the current deal's stats once it has ended. Runs every frame; a deal already
+    /// handled, saved or not, is skipped, so a failed write is reported once and never retried.
+    fn save_finished_game(&mut self) {
+        let (Some(dir), Some(deal)) = (&self.stats_dir, self.table.deal()) else {
+            return;
+        };
+        let ended = matches!(deal.game.phase, Phase::Victory | Phase::Defeat);
+        if !ended || self.saved_deal == Some(deal.number) {
+            return;
+        }
+        self.saved_deal = Some(deal.number);
+        let Some(report) = Report::new(VERSION, deal.game.events.clone()) else {
+            return;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        match write_report(dir, &report, deal.number, now) {
+            Ok(path) => eprintln!("stats saved to {}", path.display()),
+            Err(error) => eprintln!("could not save stats in {}: {error}", dir.display()),
+        }
     }
 
     fn read(&mut self, guest: &mut Guest, dt: f32) {
@@ -396,6 +439,23 @@ impl Host {
             }
         }
     }
+}
+
+/// Writes `report` as pretty JSON into `dir`, named `<now>-deal<deal>-<victory|defeat>.json`.
+/// It goes to a temporary name first and is renamed into place, so a crash mid-write never
+/// leaves a half-written report under the real name.
+fn write_report(dir: &Path, report: &Report, deal: u32, now: u64) -> io::Result<PathBuf> {
+    let outcome = match report.outcome {
+        Ending::Victory => "victory",
+        Ending::Defeat => "defeat",
+    };
+    let name = format!("{now}-deal{deal}-{outcome}.json");
+    let json = serde_json::to_string_pretty(report).expect("a report always encodes");
+    std::fs::create_dir_all(dir)?;
+    let (temp, path) = (dir.join(format!("{name}.tmp")), dir.join(name));
+    std::fs::write(&temp, json)?;
+    std::fs::rename(&temp, &path)?;
+    Ok(path)
 }
 
 impl Join {
@@ -570,7 +630,7 @@ mod tests {
     }
 
     fn hosted_by_kyle() -> Session {
-        Session::host("Kyle".to_string(), Party::Random, 1, 0).unwrap()
+        Session::host("Kyle".to_string(), Party::Random, 1, 0, None).unwrap()
     }
 
     /// Kyle hosts, Alice joins, Kyle deals. Kyle plays explorers 0 and 2, Alice 1 and 3.
@@ -586,7 +646,7 @@ mod tests {
 
     #[test]
     fn playing_alone_deals_at_once_and_every_explorer_is_yours() {
-        let mut solo = Session::local("Kyle".to_string(), Party::Random, 3);
+        let mut solo = Session::local("Kyle".to_string(), Party::Random, 3, None);
         solo.tick(0.0).unwrap();
         for unit in explorers(&mut solo) {
             activate(&mut solo, unit);
@@ -600,7 +660,7 @@ mod tests {
         use crate::game::{Kind, Phase};
         use crate::roster::{AMALLYN_SHADOWGUIDE, ESPERN_LOCARNO, JANUS_DRAIK, UR_025};
         let picked = [&UR_025, &JANUS_DRAIK, &AMALLYN_SHADOWGUIDE, &ESPERN_LOCARNO];
-        let mut solo = Session::local("Kyle".to_string(), Party::Picked(picked), 3);
+        let mut solo = Session::local("Kyle".to_string(), Party::Picked(picked), 3, None);
         for _ in 0..2 {
             let deal = host_table(&mut solo).deal().unwrap();
             let names: Vec<&str> = deal
@@ -615,6 +675,68 @@ mod tests {
             solo.solo_game_mut().unwrap().phase = Phase::Defeat;
             solo.deal();
         }
+    }
+
+    fn fresh_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hex-crawler-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn saved_files(dir: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Destroys every enemy, then ends an explorer's activation so the game sees its victory.
+    fn win(session: &mut Session) {
+        let explorer = explorers(session)[0];
+        let game = session.solo_game_mut().unwrap();
+        let enemies: Vec<(UnitId, usize)> = (game.units.iter())
+            .filter(|u| u.enemy_wounds().is_some())
+            .map(|u| (u.id, crate::game::stats(u.kind).max_wounds()))
+            .collect();
+        for (id, max) in enemies {
+            game.wound_enemy(id, max, explorer);
+        }
+        activate(session, explorer);
+        let game = session.solo_game_mut().unwrap();
+        game.end_activation(&mut crate::rng::doubles::Zero);
+        assert_eq!(game.phase, Phase::Victory);
+    }
+
+    #[test]
+    fn each_finished_game_writes_exactly_one_stats_file() {
+        let dir = fresh_dir("stats");
+        let mut solo = Session::local("Kyle".to_string(), Party::Random, 3, Some(dir.clone()));
+        solo.tick(0.0).unwrap();
+        assert_eq!(saved_files(&dir), Vec::<String>::new(), "nothing mid-game");
+
+        win(&mut solo);
+        solo.tick(0.0).unwrap();
+        solo.tick(0.0).unwrap();
+        let saved = saved_files(&dir);
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0].ends_with("-deal1-victory.json"), "{saved:?}");
+        let json = std::fs::read_to_string(dir.join(&saved[0])).unwrap();
+        let report: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(report.outcome, Ending::Victory);
+        assert_eq!(report.party.len(), 4);
+        assert_eq!(report.rounds_played, 1);
+
+        solo.deal();
+        win(&mut solo);
+        solo.tick(0.0).unwrap();
+        let saved = saved_files(&dir);
+        assert_eq!(saved.len(), 2, "{saved:?}");
+        assert!(saved[1].ends_with("-deal2-victory.json"), "{saved:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
