@@ -39,8 +39,8 @@ mod walls;
 use attack::ActionDie;
 use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Strike, Throw, Unit, stats};
 use hud::{
-    ABILITY_KEYS, AbilityState, Aim, Command, HandLift, HudHit, HudLayout, LogFeed, LogScroll,
-    ability_states,
+    ABILITY_KEYS, AbilityState, Aim, Command, EndInput, EndView, HandLift, HudHit, HudLayout,
+    LogFeed, LogScroll, ability_states,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -649,6 +649,7 @@ async fn run_table(
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
     let mut framed_deal = None;
+    let mut end = EndView::Banner;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
         if let Err(Ended(why)) = session.tick(get_frame_time()) {
@@ -656,18 +657,25 @@ async fn run_table(
         }
         let in_play = matches!(session.screen(), Screen::Play(_));
         if is_key_pressed(KeyCode::Escape) {
-            if !(in_play && log_open) {
+            if !in_play {
                 return None;
             }
-            log_open = false;
+            if end != EndView::Banner {
+                end = EndView::Banner;
+            } else if log_open {
+                log_open = false;
+            } else {
+                return None;
+            }
         }
         let cursor: Vec2 = mouse_position().into();
         if in_play {
             let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
                 .with_lift(lift)
                 .hit(cursor);
-            let tab_clicked =
-                is_mouse_button_pressed(MouseButton::Left) && tab == Some(HudHit::LogTab);
+            let tab_clicked = is_mouse_button_pressed(MouseButton::Left)
+                && tab == Some(HudHit::LogTab)
+                && end == EndView::Banner;
             if is_key_pressed(KeyCode::L) || tab_clicked {
                 log_open = !log_open;
             }
@@ -707,6 +715,7 @@ async fn run_table(
                     feed = LogFeed::default();
                     banner = RollBanner::past(game.strikes.len());
                     lift = HandLift::default();
+                    end = EndView::Banner;
                 }
                 banner.update(&game.strikes, now);
                 // Input reads the real game; drawing shows it as the dice have revealed it.
@@ -744,7 +753,8 @@ async fn run_table(
                 let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
                 log.scroll(log_rows);
                 input.wheel = camera_wheel;
-                if probe.is_none() {
+                // The stats card covers the board, and its arrow keys step through the pages.
+                if probe.is_none() && end == EndView::Banner {
                     turns.watch(game);
                     if is_key_pressed(KeyCode::Home) {
                         *cam = framed();
@@ -770,9 +780,30 @@ async fn run_table(
                     true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
                     false => Aim::Nothing,
                 };
-                if matches!(game.phase, Phase::Over(_)) {
+                let mut end_hover = None;
+                let over = matches!(game.phase, Phase::Over(_));
+                if over {
                     deal = yours && is_key_pressed(KeyCode::R);
-                } else if yours {
+                }
+                // The end banner shows only once the last strike's dice land, so it takes
+                // input only then.
+                if let (Phase::Over(finished), Phase::Over(_)) = (&game.phase, &drawn_game.phase) {
+                    let rounds = finished.summary.rounds.len();
+                    end_hover = hud.end_hit(end, finished, cursor);
+                    let clicked = is_mouse_button_pressed(MouseButton::Left);
+                    let input = [
+                        (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
+                        (is_key_pressed(KeyCode::Right), Some(EndInput::Next)),
+                        (is_key_pressed(KeyCode::Left), Some(EndInput::Previous)),
+                        (clicked, end_hover),
+                    ]
+                    .into_iter()
+                    .find_map(|(pressed, input)| input.filter(|_| pressed));
+                    if let Some(input) = input {
+                        end = end.after(input, rounds);
+                    }
+                }
+                if !over && yours {
                     command = read_keyboard_command(game).or_else(|| {
                         is_mouse_button_pressed(MouseButton::Left)
                             .then(|| aim.click())
@@ -806,6 +837,8 @@ async fn run_table(
                     feed: &feed,
                     now,
                     roll,
+                    end,
+                    end_hover,
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);

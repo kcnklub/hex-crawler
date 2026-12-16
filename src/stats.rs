@@ -361,6 +361,17 @@ impl Finished {
             summary: summarize(events),
         }
     }
+
+    /// Each enemy card once, in the order of its first group.
+    pub fn enemy_kinds(&self) -> Vec<&str> {
+        let mut kinds: Vec<&str> = Vec::new();
+        for name in &self.enemies {
+            if !kinds.contains(&name.as_str()) {
+                kinds.push(name);
+            }
+        }
+        kinds
+    }
 }
 
 impl Report {
@@ -613,6 +624,28 @@ mod tests {
         assert_eq!(report.enemies, ["Spindle Drone"]);
         let json = serde_json::to_string_pretty(&report).unwrap();
         assert_eq!(serde_json::from_str::<Report>(&json).unwrap(), report);
+    }
+
+    #[test]
+    fn a_finished_game_names_each_enemy_card_once_in_group_order() {
+        let mut events = scripted_game();
+        for (id, group, name) in [(4, 2, "Ur-Ghul"), (5, 3, "Spindle Drone")] {
+            events.insert(
+                3,
+                Event::Placed {
+                    unit: who(id, name),
+                    side: Side::Enemies,
+                    group: Some(group),
+                },
+            );
+        }
+        let finished = Finished::new(Ending::Victory, &events);
+        assert_eq!(finished.party, ["Janus Draik"]);
+        assert_eq!(
+            finished.enemies,
+            ["Spindle Drone", "Ur-Ghul", "Spindle Drone"]
+        );
+        assert_eq!(finished.enemy_kinds(), ["Spindle Drone", "Ur-Ghul"]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::enemy::Card;
 use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Turn, stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
+use crate::stats::{Finished, Summary, Tally};
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size, whether the log drawer is
@@ -265,6 +266,99 @@ impl HudLayout {
         Some((card, rect))
     }
 
+    pub fn banner(&self) -> Banner {
+        let s = self.scale;
+        let centre = self.canvas().stage.center();
+        let card = Rect::new(
+            centre.x - 230.0 * s,
+            centre.y - 113.0 * s,
+            460.0 * s,
+            226.0 * s,
+        );
+        let stats_button = Rect::new(
+            centre.x - 100.0 * s,
+            card.y + 162.0 * s,
+            200.0 * s,
+            44.0 * s,
+        );
+        Banner { card, stats_button }
+    }
+
+    /// The stats card for `finished`, centred below the top bar. Round tabs narrow so every
+    /// one fits.
+    pub fn stats_view(&self, finished: &Finished) -> StatsLayout {
+        let rounds = finished.summary.rounds.len();
+        let (explorers, enemies) = (finished.party.len(), finished.enemy_kinds().len());
+        let u = self.scale.max(0.75);
+        let m = 12.0 * self.scale;
+        let top = self.top_bar.bottom() + m;
+        let room = self.screen.y - m - top;
+        let tables = 2.0 * STATS_HEAD + (explorers + enemies) as f32 * STATS_ROW;
+        let tall = STATS_TOP + STATS_FACTS + tables + STATS_GAP + STATS_PAD;
+        let (w, h) = (
+            (self.screen.x - 2.0 * m).min(STATS_W * u),
+            room.min(tall * u),
+        );
+        let card = Rect::new((self.screen.x - w) / 2.0, top + (room - h) / 2.0, w, h);
+        let pad = STATS_PAD * u;
+        let (x, inner) = (card.x + pad, card.w - 2.0 * pad);
+        let close = Rect::new(
+            card.right() - pad - 130.0 * u,
+            card.y + pad,
+            130.0 * u,
+            34.0 * u,
+        );
+        let (tab_y, tab_h, gap) = (card.y + 66.0 * u, 32.0 * u, 6.0 * u);
+        let total_w = TOTAL_TAB_W * u;
+        let left = inner - total_w - rounds as f32 * gap;
+        let round_w = (left / rounds.max(1) as f32).min(ROUND_TAB_W * u);
+        let mut tabs = vec![(StatsPage::Total, Rect::new(x, tab_y, total_w, tab_h))];
+        for i in 0..rounds {
+            let tab_x = x + total_w + gap + i as f32 * (round_w + gap);
+            tabs.push((StatsPage::Round(i), Rect::new(tab_x, tab_y, round_w, tab_h)));
+        }
+        let facts = Rect::new(x, card.y + STATS_TOP * u, inner, STATS_FACTS * u);
+        let table = |y: f32, n: usize| StatsTable {
+            head: Rect::new(x, y, inner, STATS_HEAD * u),
+            rows: (0..n)
+                .map(|i| {
+                    let row_y = y + (STATS_HEAD + i as f32 * STATS_ROW) * u;
+                    Rect::new(x, row_y, inner, STATS_ROW * u)
+                })
+                .collect(),
+        };
+        let explorers = table(facts.bottom(), explorers);
+        let below = explorers
+            .rows
+            .last()
+            .map_or(explorers.head.bottom(), |r| r.bottom());
+        let enemies = table(below + STATS_GAP * u, enemies);
+        StatsLayout {
+            card,
+            scale: u,
+            close,
+            tabs,
+            facts,
+            explorers,
+            enemies,
+        }
+    }
+
+    /// What a click at `mouse` does on the end screen of `finished`.
+    pub fn end_hit(&self, view: EndView, finished: &Finished, mouse: Vec2) -> Option<EndInput> {
+        let EndView::Stats(_) = view else {
+            let on = self.banner().stats_button.contains(mouse);
+            return on.then_some(EndInput::Toggle);
+        };
+        let stats = self.stats_view(finished);
+        if stats.close.contains(mouse) {
+            return Some(EndInput::Close);
+        }
+        (stats.tabs.iter())
+            .find(|(_, r)| r.contains(mouse))
+            .map(|&(page, _)| EndInput::Show(page))
+    }
+
     /// The front and back of the hovered enemy's card, side by side just under the top bar,
     /// starting at the hovered initiative card's left edge but kept on screen.
     pub fn enemy_card_popup(&self, anchor: Rect) -> [Rect; 2] {
@@ -281,6 +375,112 @@ impl HudLayout {
 }
 
 /// Seconds for a card to cover about two thirds of the way to where it is going.
+/// What this window shows over a finished game: the banner, or the stats at one page. Each
+/// window keeps its own; opening and closing the stats never reaches the host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndView {
+    #[default]
+    Banner,
+    Stats(StatsPage),
+}
+
+/// The whole game's totals, or one round's counts by its index from 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatsPage {
+    #[default]
+    Total,
+    Round(usize),
+}
+
+/// A key or click on the end screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndInput {
+    /// The stats button or its key: opens the stats at the totals, or closes them.
+    Toggle,
+    Close,
+    Show(StatsPage),
+    Next,
+    Previous,
+}
+
+impl EndView {
+    /// The view after `input`, for a game of `rounds` rounds. Next and Previous stop at the
+    /// last round and at the totals.
+    pub fn after(self, input: EndInput, rounds: usize) -> EndView {
+        let EndView::Stats(page) = self else {
+            return match input {
+                EndInput::Toggle => EndView::Stats(StatsPage::Total),
+                _ => EndView::Banner,
+            };
+        };
+        let at = match page {
+            StatsPage::Total => 0,
+            StatsPage::Round(i) => i + 1,
+        };
+        let to = |at: usize| match at {
+            0 => StatsPage::Total,
+            n => StatsPage::Round(n - 1),
+        };
+        match input {
+            EndInput::Toggle | EndInput::Close => EndView::Banner,
+            EndInput::Show(page) => EndView::Stats(page),
+            EndInput::Next => EndView::Stats(to((at + 1).min(rounds))),
+            EndInput::Previous => EndView::Stats(to(at.saturating_sub(1))),
+        }
+    }
+}
+
+impl StatsPage {
+    pub fn tally(self, summary: &Summary) -> &Tally {
+        match self {
+            StatsPage::Total => &summary.total,
+            StatsPage::Round(i) => &summary.rounds[i],
+        }
+    }
+}
+
+/// The card over the board's centre when a game ends, and the button on it that opens the
+/// stats.
+#[derive(Clone, Copy, Debug)]
+pub struct Banner {
+    pub card: Rect,
+    pub stats_button: Rect,
+}
+
+/// The stats card: a tab per page along its top, a close button, the page's facts, and a
+/// table of explorers and one of enemies. `scale` sizes its text; it stays at three quarters
+/// or more, so the counts read in a small window.
+#[derive(Clone, Debug)]
+pub struct StatsLayout {
+    pub card: Rect,
+    pub scale: f32,
+    pub close: Rect,
+    pub tabs: Vec<(StatsPage, Rect)>,
+    /// The line of Destiny dice and threat counts above the tables.
+    pub facts: Rect,
+    pub explorers: StatsTable,
+    pub enemies: StatsTable,
+}
+
+/// A heading row and a row per unit kind.
+#[derive(Clone, Debug)]
+pub struct StatsTable {
+    pub head: Rect,
+    pub rows: Vec<Rect>,
+}
+
+/// The stats card's widest, the totals tab's width and a round tab's widest, and the
+/// heights of the card's parts, at scale 1.
+const STATS_W: f32 = 1200.0;
+const TOTAL_TAB_W: f32 = 130.0;
+const ROUND_TAB_W: f32 = 96.0;
+const STATS_TOP: f32 = 112.0;
+const STATS_FACTS: f32 = 40.0;
+const STATS_HEAD: f32 = 44.0;
+const STATS_ROW: f32 = 30.0;
+const STATS_GAP: f32 = 14.0;
+const STATS_PAD: f32 = 18.0;
+
 const LIFT_EASE: f32 = 0.035;
 
 /// How far each ability card is raised: `None` where the loadout has no card, from `0.0`
@@ -1178,6 +1378,117 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A finished game of `rounds` rounds, four explorers and `enemies` enemy cards.
+    fn finished(rounds: usize, enemies: usize) -> Finished {
+        let cards = [
+            "Spindle Drone",
+            "Ur-Ghul",
+            "Negavolt Cultist",
+            "Spindle Drone",
+        ];
+        Finished {
+            outcome: crate::stats::Ending::Victory,
+            party: ["Janus Draik", "UR-025", "Espern Locarno", "Pious Vorne"]
+                .map(String::from)
+                .to_vec(),
+            enemies: cards[..enemies].iter().map(|c| c.to_string()).collect(),
+            summary: Summary {
+                rounds: vec![Tally::default(); rounds],
+                total: Tally::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_stats_button_opens_the_totals_and_closing_returns_to_the_banner() {
+        let game = finished(3, 2);
+        for (w, h) in SIZES {
+            let hud = HudLayout::new(vec2(w, h), false);
+            let banner = hud.banner();
+            let button = banner.stats_button;
+            assert!(banner.card.contains(button.point()));
+            assert!(banner.card.contains(vec2(button.right(), button.bottom())));
+            let opened = hud.end_hit(EndView::Banner, &game, button.center());
+            assert_eq!(opened, Some(EndInput::Toggle), "{w}x{h}");
+            let view = EndView::Banner.after(EndInput::Toggle, 3);
+            assert_eq!(view, EndView::Stats(StatsPage::Total));
+            assert_eq!(
+                hud.end_hit(EndView::Banner, &game, banner.card.point()),
+                None
+            );
+
+            let open = EndView::Stats(StatsPage::Round(1));
+            let close = hud.stats_view(&game).close.center();
+            assert_eq!(hud.end_hit(open, &game, close), Some(EndInput::Close));
+            assert_eq!(open.after(EndInput::Close, 3), EndView::Banner);
+            assert_eq!(open.after(EndInput::Toggle, 3), EndView::Banner);
+        }
+        assert_eq!(
+            EndView::Banner.after(EndInput::Next, 3),
+            EndView::Banner,
+            "page keys do nothing on the banner"
+        );
+    }
+
+    #[test]
+    fn each_tab_shows_its_page_and_every_tab_fits_on_the_card() {
+        for (w, h) in SIZES {
+            let hud = HudLayout::new(vec2(w, h), false);
+            for (rounds, enemies) in [(1, 1), (3, 2), (12, 3), (30, 4)] {
+                let game = finished(rounds, enemies);
+                let stats = hud.stats_view(&game);
+                let screen = Rect::new(0.0, 0.0, w, h);
+                let card = stats.card;
+                assert!(card.y >= hud.top_bar.bottom() && screen.contains(card.point()));
+                assert!(
+                    screen.contains(vec2(card.right(), card.bottom())),
+                    "{w}x{h}"
+                );
+                let pages: Vec<StatsPage> = stats.tabs.iter().map(|&(p, _)| p).collect();
+                let expected: Vec<StatsPage> = std::iter::once(StatsPage::Total)
+                    .chain((0..rounds).map(StatsPage::Round))
+                    .collect();
+                assert_eq!(pages, expected);
+                for &(page, tab) in &stats.tabs {
+                    assert!(card.contains(tab.point()) && tab.right() <= card.right());
+                    assert!(tab.intersect(stats.close).is_none(), "{w}x{h} {rounds}");
+                    let view = EndView::Stats(StatsPage::Total);
+                    let hit = hud.end_hit(view, &game, tab.center());
+                    assert_eq!(hit, Some(EndInput::Show(page)), "{w}x{h} {rounds}");
+                    assert_eq!(view.after(hit.unwrap(), rounds), EndView::Stats(page));
+                }
+                for pair in stats.tabs.windows(2) {
+                    assert!(pair[0].1.right() < pair[1].1.x, "{w}x{h} {rounds}");
+                }
+                assert!(stats.facts.y >= stats.tabs[0].1.bottom());
+                let kinds = game.enemy_kinds().len();
+                assert_eq!(
+                    (stats.explorers.rows.len(), stats.enemies.rows.len()),
+                    (4, kinds)
+                );
+                let last = stats.enemies.rows.last().unwrap();
+                assert!(stats.explorers.head.y >= stats.facts.bottom());
+                assert!(stats.enemies.head.y > stats.explorers.rows[3].bottom());
+                assert!(
+                    last.bottom() <= card.bottom(),
+                    "{w}x{h}: the rows fit on the card"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn next_and_previous_step_through_the_pages_and_stop_at_each_end() {
+        let at = |page| EndView::Stats(page);
+        let (total, round) = (StatsPage::Total, StatsPage::Round);
+        assert_eq!(at(total).after(EndInput::Next, 3), at(round(0)));
+        assert_eq!(at(round(0)).after(EndInput::Next, 3), at(round(1)));
+        assert_eq!(at(round(2)).after(EndInput::Next, 3), at(round(2)));
+        assert_eq!(at(round(1)).after(EndInput::Previous, 3), at(round(0)));
+        assert_eq!(at(round(0)).after(EndInput::Previous, 3), at(total));
+        assert_eq!(at(total).after(EndInput::Previous, 3), at(total));
     }
 
     #[test]

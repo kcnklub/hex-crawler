@@ -21,8 +21,8 @@ use crate::game::{
     Throw, Turn, Unit, UnitId, stats,
 };
 use crate::hud::{
-    AbilityState, Aim, FEED_LINES, HudHit, HudLayout, LogFeed, LogScroll, ability_states,
-    deal_cards, visible_log_rows, wrap,
+    AbilityState, Aim, Banner, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
+    LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
 use crate::menu::{
@@ -33,7 +33,7 @@ use crate::roll_banner::{self, Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
-use crate::stats::Ending;
+use crate::stats::{Ending, Finished, KindTally, Tally};
 use crate::table::Control;
 use crate::view::{
     Canvas, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing, placements,
@@ -753,12 +753,15 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 }
 
 /// What the HUD needs besides the game: the log's scroll and feed, the clock in seconds, and
-/// the roll banner's frame when a strike is playing.
+/// the roll banner's frame when a strike is playing, and over a finished game, what this
+/// window shows and what the mouse is over.
 pub struct HudState<'a> {
     pub log: &'a mut LogScroll,
     pub feed: &'a LogFeed,
     pub now: f64,
     pub roll: Option<Frame<'a>>,
+    pub end: EndView,
+    pub end_hover: Option<EndInput>,
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
@@ -783,8 +786,11 @@ pub fn draw_hud(
     if let Some(frame) = &state.roll {
         draw_roll_banner(frame, hud, fonts);
     }
-    if matches!(game.phase, Phase::Over(_)) {
-        draw_banner(play, hud, fonts);
+    if let Phase::Over(finished) = &game.phase {
+        match state.end {
+            EndView::Banner => draw_banner(play, hud, fonts, state.end_hover),
+            EndView::Stats(page) => draw_stats(finished, page, hud, fonts, state.end_hover),
+        }
     }
     if let Some((card, anchor)) = hovered {
         draw_enemy_card(
@@ -2420,8 +2426,9 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
     }
 }
 
-/// The outcome on a card over the board's centre.
-fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts) {
+/// The outcome on a card over the board's centre, with what starts the next game and the
+/// button that opens the stats.
+fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
     let game = &play.deal.game;
     let s = hud.scale;
     let Some(outcome) = game.outcome() else {
@@ -2432,13 +2439,8 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts) {
         Ending::Victory => GOLD,
         Ending::Defeat => CRIMSON_TEXT,
     };
-    let centre = hud.canvas().stage.center();
-    let card = Rect::new(
-        centre.x - 230.0 * s,
-        centre.y - 90.0 * s,
-        460.0 * s,
-        170.0 * s,
-    );
+    let Banner { card, stats_button } = hud.banner();
+    let centre = card.center();
     shadow(card, 10.0 * s, 2.0 * s);
     fill_round(card, 10.0 * s, faded(FELT_DARK, 0.95));
     stroke_round(card, 10.0 * s, 2.0 * s, GOLD);
@@ -2451,28 +2453,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts) {
         58.0 * s,
         color,
     );
-    let rule_y = card.y + 104.0 * s;
-    draw_line(
-        centre.x - 120.0 * s,
-        rule_y,
-        centre.x + 120.0 * s,
-        rule_y,
-        1.5 * s,
-        GOLD,
-    );
-    for dx in [-126.0, 126.0] {
-        let p = vec2(centre.x + dx * s, rule_y);
-        let d = 4.0 * s;
-        fill_poly(
-            &[
-                p + vec2(-d, 0.0),
-                p + vec2(0.0, -d),
-                p + vec2(d, 0.0),
-                p + vec2(0.0, d),
-            ],
-            GOLD,
-        );
-    }
+    draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s);
     let next = next_game_line(play);
     text_centered(
         &fonts.body_semibold,
@@ -2482,7 +2463,268 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts) {
         20.0 * s,
         PARCHMENT,
     );
+    let lit = hover == Some(EndInput::Toggle);
+    draw_key_button(stats_button, "Tab", "Game stats", lit, fonts, s);
 }
+
+/// A plain button whose label follows the cap of the key that does the same.
+fn draw_key_button(rect: Rect, key: &str, label: &str, lit: bool, fonts: &Fonts, s: f32) {
+    draw_button(rect, "", lit, ButtonKind::Plain, fonts, s);
+    let r = if lit {
+        moved(rect, 0.0, -2.0 * s)
+    } else {
+        rect
+    };
+    let size = 18.0 * s;
+    let cap_w = (text_width_in(&fonts.body_bold, key, 12.0 * s) + 10.0 * s).max(18.0 * s);
+    let gap = 8.0 * s;
+    let w = cap_w + gap + text_width_in(&fonts.display, label, size);
+    let x = r.center().x - w / 2.0;
+    let baseline = r.center().y + 0.36 * size;
+    key_cap(key, x, baseline, fonts, s);
+    draw_text_in(
+        &fonts.display,
+        label,
+        x + cap_w + gap,
+        baseline,
+        size,
+        PARCHMENT,
+    );
+}
+
+/// One column of the stats tables: its heading and the count it shows for a kind of unit.
+/// `explorers_only` columns are blank on enemy rows.
+struct StatsColumn {
+    heading: &'static str,
+    count: fn(&KindTally) -> u32,
+    explorers_only: bool,
+}
+
+const fn column(heading: &'static str, count: fn(&KindTally) -> u32) -> StatsColumn {
+    StatsColumn {
+        heading,
+        count,
+        explorers_only: false,
+    }
+}
+
+const STATS_COLUMNS: [StatsColumn; 10] = [
+    column("Turns", |k| k.activations),
+    column("Hits", |k| k.attacks.hits),
+    column("Crits", |k| k.attacks.crits),
+    column("Misses", |k| k.attacks.misses),
+    column("Wounds dealt", |k| k.wounds_dealt + k.grievous_wounds_dealt),
+    column("Wounds taken", |k| k.wounds_taken + k.grievous_wounds_taken),
+    column("Kills", |k| k.kills),
+    column("Times destroyed", |k| k.times_destroyed),
+    column("Wounds healed", |k| k.wounds_healed_given),
+    StatsColumn {
+        heading: "Destiny dice used",
+        count: |k| k.destiny_dice_spent,
+        explorers_only: true,
+    },
+];
+
+/// The finished game's stats on a parchment card: a tab per page, the page's Destiny dice
+/// and threat, then a row per explorer and a row per enemy card.
+fn draw_stats(
+    finished: &Finished,
+    page: StatsPage,
+    hud: &HudLayout,
+    fonts: &Fonts,
+    hover: Option<EndInput>,
+) {
+    let layout = hud.stats_view(finished);
+    let (card, u) = (layout.card, layout.scale);
+    CardPen::new(card, u, fonts);
+    let rounds = finished.summary.rounds.len();
+    let (title, color) = match finished.outcome {
+        Ending::Victory => ("Victory", INK),
+        Ending::Defeat => ("Defeat", CRIMSON),
+    };
+    let (x, baseline) = (layout.facts.x, layout.close.center().y + 10.0 * u);
+    draw_text_in(&fonts.display, title, x, baseline, 30.0 * u, color);
+    let after = x + text_width_in(&fonts.display, title, 30.0 * u) + 14.0 * u;
+    draw_text_in(
+        &fonts.body_semibold,
+        "Game stats",
+        after,
+        baseline,
+        19.0 * u,
+        DIM_INK,
+    );
+
+    let lit = hover == Some(EndInput::Close);
+    let close = if lit {
+        moved(layout.close, 0.0, -2.0 * u)
+    } else {
+        layout.close
+    };
+    fill_round(close, 6.0 * u, if lit { INK } else { faded(INK, 0.85) });
+    let size = 16.0 * u;
+    let cap_w = (text_width_in(&fonts.body_bold, "Esc", 12.0 * u) + 10.0 * u).max(18.0 * u);
+    let w = cap_w + 8.0 * u + text_width_in(&fonts.display, "Close", size);
+    let cap_x = close.center().x - w / 2.0;
+    key_cap("Esc", cap_x, close.center().y + 5.0 * u, fonts, u);
+    let text_at = vec2(cap_x + cap_w + 8.0 * u, close.center().y + 0.36 * size);
+    draw_text_in(
+        &fonts.display,
+        "Close",
+        text_at.x,
+        text_at.y,
+        size,
+        PARCHMENT,
+    );
+
+    for &(tab, r) in &layout.tabs {
+        draw_stats_tab(
+            tab,
+            r,
+            tab == page,
+            hover == Some(EndInput::Show(tab)),
+            fonts,
+            u,
+        );
+    }
+
+    let tally = page.tally(&finished.summary);
+    let mut facts = vec![
+        (tally.destiny_dice_rolled, "Destiny dice rolled"),
+        (tally.destiny_dice_spent, "Destiny dice spent"),
+        (u32::from(tally.threat_at_end), "Threat at the end"),
+    ];
+    if page == StatsPage::Total {
+        facts.insert(0, (rounds as u32, "Rounds"));
+    }
+    let mut x = layout.facts.x;
+    let baseline = layout.facts.y + 26.0 * u;
+    for (n, what) in facts {
+        let n = n.to_string();
+        let big = 28.0 * u;
+        draw_text_in(&fonts.numbers_bold, &n, x, baseline, big, INK);
+        x += text_width_in(&fonts.numbers_bold, &n, big) + 6.0 * u;
+        draw_text_in(&fonts.body, what, x, baseline, 16.0 * u, DIM_INK);
+        x += text_width_in(&fonts.body, what, 16.0 * u) + 28.0 * u;
+    }
+
+    let explorers: Vec<&str> = finished.party.iter().map(String::as_str).collect();
+    let enemies = finished.enemy_kinds();
+    draw_stats_table(
+        &layout.explorers,
+        "Explorers",
+        &explorers,
+        true,
+        tally,
+        fonts,
+        u,
+    );
+    draw_stats_table(&layout.enemies, "Enemies", &enemies, false, tally, fonts, u);
+}
+
+/// A page tab: ink when it is the page shown, else faint and darker under the mouse.
+/// A round tab too narrow for "Round n" shows only n.
+fn draw_stats_tab(page: StatsPage, r: Rect, on: bool, lit: bool, fonts: &Fonts, u: f32) {
+    let fill = match (on, lit) {
+        (true, _) => INK,
+        (false, true) => faded(INK, 0.18),
+        (false, false) => faded(INK, 0.07),
+    };
+    fill_round(r, 4.0 * u, fill);
+    stroke_round(r, 4.0 * u, 1.0 * u, if on { INK } else { RULE_INK });
+    let (font, size) = (&fonts.body_semibold, 15.0 * u);
+    let label = match page {
+        StatsPage::Total => "Whole game".to_string(),
+        StatsPage::Round(i) => {
+            let long = format!("Round {}", i + 1);
+            match text_width_in(font, &long, size) + 10.0 * u <= r.w {
+                true => long,
+                false => (i + 1).to_string(),
+            }
+        }
+    };
+    let size = fitted(font, &label, r.w - 6.0 * u, size);
+    let text = if on { PARCHMENT } else { INK };
+    let baseline = r.center().y + 0.36 * size;
+    text_centered(font, &label, r.center().x, baseline, size, text);
+}
+
+/// An ink heading row, then a row per kind of unit with a count per column. Zero counts are
+/// faint so the rest stand out.
+fn draw_stats_table(
+    table: &StatsTable,
+    first: &str,
+    names: &[&str],
+    explorers: bool,
+    tally: &Tally,
+    fonts: &Fonts,
+    u: f32,
+) {
+    let head = table.head;
+    let widths = column_widths(head.w, 220.0 * u, STATS_COLUMNS.len() + 1);
+    let (font, head_size, pad) = (&fonts.body_semibold, 14.0 * u, 6.0 * u);
+    fill_round(head, 3.0 * u, INK);
+    let heads = std::iter::once(first).chain(STATS_COLUMNS.iter().map(|c| c.heading));
+    let mut x = head.x;
+    for (k, (heading, &w)) in heads.zip(&widths).enumerate() {
+        let lines = wrap(heading, w - 2.0 * pad, |t| {
+            text_width_in(font, t, head_size)
+        });
+        let step = head_size * 1.1;
+        let first_line = head.center().y - (lines.len() as f32 - 1.0) * step / 2.0;
+        for (j, line) in lines.iter().enumerate() {
+            let baseline = first_line + j as f32 * step + 0.36 * head_size;
+            match k {
+                0 => draw_text_in(font, line.trim(), x + pad, baseline, head_size, PARCHMENT),
+                _ => text_centered(
+                    font,
+                    line.trim(),
+                    x + w / 2.0,
+                    baseline,
+                    head_size,
+                    PARCHMENT,
+                ),
+            }
+        }
+        x += w;
+    }
+    for (i, (row, name)) in table.rows.iter().zip(names).enumerate() {
+        if i % 2 == 1 {
+            draw_rectangle(row.x, row.y, row.w, row.h, faded(INK, 0.06));
+        }
+        let size = fitted(font, name, widths[0] - 2.0 * pad, 18.0 * u);
+        let baseline = row.center().y + 0.36 * size;
+        draw_text_in(font, name, row.x + pad, baseline, size, INK);
+        let kind = tally.units.get(*name).cloned().unwrap_or_default();
+        let mut x = row.x + widths[0];
+        for (column, &w) in STATS_COLUMNS.iter().zip(&widths[1..]) {
+            let (text, color) = match (column.explorers_only && !explorers, (column.count)(&kind)) {
+                (true, _) => ("-".to_string(), RULE_INK),
+                (false, 0) => ("0".to_string(), RULE_INK),
+                (false, n) => (n.to_string(), INK),
+            };
+            let size = 20.0 * u;
+            let baseline = row.center().y + 0.36 * size;
+            text_centered(
+                &fonts.numbers_bold,
+                &text,
+                x + w / 2.0,
+                baseline,
+                size,
+                color,
+            );
+            x += w;
+        }
+        draw_line(
+            row.x,
+            row.bottom(),
+            row.right(),
+            row.bottom(),
+            1.0,
+            RULE_INK,
+        );
+    }
+}
+
 /// The slot of a die the explorer did not roll. A wound shows the board game's wound tile: a
 /// white square with a skull in a dark upside-down triangle. A grievous wound shows the same
 /// tile on red. A wound healed this activation leaves the slot empty.
