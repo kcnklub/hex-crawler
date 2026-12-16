@@ -344,7 +344,7 @@ impl Host {
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+            .map_or(0, |d| d.as_millis());
         match write_report(dir, &report, deal.number, now) {
             Ok(path) => eprintln!("stats saved to {}", path.display()),
             Err(error) => eprintln!("could not save stats in {}: {error}", dir.display()),
@@ -441,10 +441,10 @@ impl Host {
     }
 }
 
-/// Writes `report` as pretty JSON into `dir`, named `<now>-deal<deal>-<victory|defeat>.json`.
-/// It goes to a temporary name first and is renamed into place, so a crash mid-write never
+/// Writes `report` as pretty JSON into `dir`, named
+/// `<unix milliseconds>-deal<deal>-<victory|defeat>.json`. It goes to a temporary name first and is renamed into place, so a crash mid-write never
 /// leaves a half-written report under the real name.
-fn write_report(dir: &Path, report: &Report, deal: u32, now: u64) -> io::Result<PathBuf> {
+fn write_report(dir: &Path, report: &Report, deal: u32, now: u128) -> io::Result<PathBuf> {
     let outcome = match report.outcome {
         Ending::Victory => "victory",
         Ending::Defeat => "defeat",
