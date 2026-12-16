@@ -61,7 +61,14 @@ pub enum Event {
         victim: Who,
         outcome: Outcome,
         rerolled: bool,
-        distance: i32,
+        distance: u32,
+    },
+    /// An explorer's defence roll against an attack that landed: `attack` is what the attack
+    /// rolled and `left` what stood after the defence.
+    Defended {
+        unit: Who,
+        attack: Outcome,
+        left: Outcome,
     },
     /// The struck unit's wound save negated the wound.
     WoundSaved {
@@ -102,6 +109,17 @@ pub struct Attacks {
     pub rerolls: u32,
 }
 
+/// Defence rolls one kind of unit made against attacks that landed, by what they did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Defences {
+    /// The attack missed after all.
+    pub blocked: u32,
+    /// A crit came down to a hit.
+    pub crits_turned_to_hits: u32,
+    /// The attack stood as rolled.
+    pub failed: u32,
+}
+
 /// Everything one kind of unit did and had done to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindTally {
@@ -111,7 +129,9 @@ pub struct KindTally {
     pub abilities: BTreeMap<String, u32>,
     /// Enemy turns spent on each action, by action name.
     pub actions: BTreeMap<String, u32>,
+    /// Counted as the attack rolled, before any defence roll.
     pub attacks: Attacks,
+    pub defences: Defences,
     /// Normal wounds; grievous ones are counted apart.
     pub wounds_dealt: u32,
     pub grievous_wounds_dealt: u32,
@@ -165,6 +185,9 @@ impl KindTally {
         self.attacks.hits += other.attacks.hits;
         self.attacks.crits += other.attacks.crits;
         self.attacks.rerolls += other.attacks.rerolls;
+        self.defences.blocked += other.defences.blocked;
+        self.defences.crits_turned_to_hits += other.defences.crits_turned_to_hits;
+        self.defences.failed += other.defences.failed;
         self.wounds_dealt += other.wounds_dealt;
         self.grievous_wounds_dealt += other.grievous_wounds_dealt;
         self.wounds_taken += other.wounds_taken;
@@ -231,6 +254,14 @@ impl Tally {
                     Outcome::Crit => attacks.crits += 1,
                 }
                 attacks.rerolls += u32::from(*rerolled);
+            }
+            Event::Defended { unit, attack, left } => {
+                let defences = &mut self.of(unit).defences;
+                match (attack, left) {
+                    (_, Outcome::Miss) => defences.blocked += 1,
+                    (Outcome::Crit, Outcome::Hit) => defences.crits_turned_to_hits += 1,
+                    _ => defences.failed += 1,
+                }
             }
             Event::WoundSaved { unit } => self.of(unit).wounds_saved += 1,
             Event::Wounded {
@@ -557,5 +588,34 @@ mod tests {
         let mut events = scripted_game();
         events.pop();
         assert_eq!(Report::new("0.1.0", events), None);
+    }
+
+    #[test]
+    fn defence_rolls_count_as_blocked_crit_turned_to_a_hit_or_failed() {
+        let defend = |attack, left| Event::Defended {
+            unit: janus(),
+            attack,
+            left,
+        };
+        let events = [
+            Event::RoundStarted {
+                number: 1,
+                destiny: vec![],
+            },
+            defend(Outcome::Hit, Outcome::Miss),
+            defend(Outcome::Crit, Outcome::Miss),
+            defend(Outcome::Crit, Outcome::Hit),
+            defend(Outcome::Hit, Outcome::Hit),
+            defend(Outcome::Crit, Outcome::Crit),
+        ];
+        let defences = &summarize(&events).total.units["Janus Draik"].defences;
+        assert_eq!(
+            *defences,
+            Defences {
+                blocked: 2,
+                crits_turned_to_hits: 1,
+                failed: 2,
+            }
+        );
     }
 }

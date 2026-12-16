@@ -1,7 +1,8 @@
 //! The rules and state of one game: units, rounds and turn order, the Destiny dice rolled each
 //! round, explorer activations with action dice, abilities and attacks, explorers' defence
 //! rolls, wounds, how many units fit on a hex, victory and defeat. Also the real-time delay
-//! before each enemy acts; enemy_turn.rs decides what it does.
+//! before each enemy acts; enemy_turn.rs decides what it does. Each thing that happens is also
+//! recorded as a stats event (stats.rs).
 //! Pure and serialisable: the host runs it and joiners receive copies.
 
 use std::collections::BTreeMap;
@@ -20,6 +21,7 @@ use crate::map;
 use crate::rng::Rng;
 use crate::roll_banner;
 use crate::roster::{Character, Party, Rgb};
+use crate::stats::{Ending, Event, Who};
 
 pub type UnitId = u32;
 pub type GroupId = u32;
@@ -536,6 +538,9 @@ pub struct Game {
     /// until it is 0. Host only, like the enemy timer.
     #[serde(skip)]
     dice_showing: f32,
+    /// Only the host plays the game and saves its stats, so joiners' snapshots leave it out.
+    #[serde(skip)]
+    pub events: Vec<Event>,
 }
 
 impl Game {
@@ -603,7 +608,15 @@ impl Game {
             strikes: Vec::new(),
             threat: Threat::default(),
             dice_showing: 0.0,
+            events: Vec::new(),
         };
+        for u in &game.units {
+            game.events.push(Event::Placed {
+                unit: game.who(u.id),
+                side: stats(u.kind).side(),
+                group: u.group,
+            });
+        }
         game.start_round(rng);
         game
     }
@@ -686,6 +699,15 @@ impl Game {
             .collect()
     }
 
+    /// The living unit `id` as the stats name it.
+    pub(crate) fn who(&self, id: UnitId) -> Who {
+        let unit = self.unit(id).expect("a living unit");
+        Who {
+            id,
+            name: stats(unit.kind).name.to_string(),
+        }
+    }
+
     pub(crate) fn say(&mut self, text: String) {
         self.say_as(LineKind::Event, text);
     }
@@ -717,6 +739,10 @@ impl Game {
             destiny,
         };
         let n = self.round.number;
+        self.events.push(Event::RoundStarted {
+            number: n,
+            destiny: self.round.destiny.iter().map(|d| d.value).collect(),
+        });
         self.say_as(LineKind::Round, format!("Round {n}"));
         let faces: Vec<String> = self
             .round
@@ -754,6 +780,10 @@ impl Game {
                         spent: false,
                     })
                     .collect();
+                self.events.push(Event::Activated {
+                    unit: self.who(id),
+                    dice: dice.iter().map(|d| d.value).collect(),
+                });
                 let faces: Vec<String> = dice.iter().map(|d| d.value.to_string()).collect();
                 let label = self.unit(id).unwrap().label();
                 if faces.is_empty() {
@@ -771,11 +801,17 @@ impl Game {
                     destiny_spent: 0,
                 }
             }
-            Role::Enemy(_) => Phase::EnemyActivation {
-                unit: id,
-                timer: ENEMY_DELAY,
-                acted: false,
-            },
+            Role::Enemy(_) => {
+                self.events.push(Event::Activated {
+                    unit: self.who(id),
+                    dice: Vec::new(),
+                });
+                Phase::EnemyActivation {
+                    unit: id,
+                    timer: ENEMY_DELAY,
+                    acted: false,
+                }
+            }
         };
     }
 
@@ -786,6 +822,9 @@ impl Game {
             .any(|u| stats(u.kind).side() == Side::Enemies)
         {
             self.phase = Phase::Victory;
+            self.events.push(Event::Ended {
+                outcome: Ending::Victory,
+            });
             self.say("All enemies destroyed. Victory!".into());
         } else if !self
             .units
@@ -793,6 +832,9 @@ impl Game {
             .any(|u| stats(u.kind).side() == Side::Explorers)
         {
             self.phase = Phase::Defeat;
+            self.events.push(Event::Ended {
+                outcome: Ending::Defeat,
+            });
             self.say("All explorers have fallen. Defeat.".into());
         } else {
             return false;
@@ -973,6 +1015,19 @@ impl Game {
         if !self.uses().contains(&chosen) {
             return Err(ActionError::NotATarget);
         }
+        let destiny = matches!(
+            self.phase,
+            Phase::ExplorerActivation {
+                selected_die: Some(DieRef::Destiny(_)),
+                ..
+            }
+        );
+        self.events.push(Event::AbilityUsed {
+            unit: self.who(user),
+            ability: ability.name.to_string(),
+            die: die.value,
+            destiny,
+        });
         self.spend_selected();
         self.perform(user, ability.effect, chosen.target, die.value, rng);
         Ok(())
@@ -1018,7 +1073,7 @@ impl Game {
                     unreachable!("targets_of offers an attack only units")
                 };
                 let attacker = self.unit(user).unwrap();
-                let (side, label) = (stats(attacker.kind).side(), attacker.label());
+                let side = stats(attacker.kind).side();
                 let target_hex = self.unit(first).unwrap().pos;
                 let dice = attack
                     .table
@@ -1042,11 +1097,11 @@ impl Game {
                         break;
                     };
                     victim = next;
-                    self.strike(&label, victim, attack, dice, volley.reroll_misses, rng);
+                    self.strike(user, victim, attack, dice, volley.reroll_misses, rng);
                 }
                 for victim in torrent {
                     if self.unit(victim).is_some() {
-                        self.strike(&label, victim, attack, dice, volley.reroll_misses, rng);
+                        self.strike(user, victim, attack, dice, volley.reroll_misses, rng);
                     }
                 }
                 self.outcome_reached();
@@ -1061,6 +1116,11 @@ impl Game {
                     let removed = wounds.min(w.normal);
                     w.normal -= removed;
                     let patient = patient.label();
+                    self.events.push(Event::Healed {
+                        unit: self.who(id),
+                        by: self.who(user),
+                        wounds: removed,
+                    });
                     let noun = if removed == 1 { "wound" } else { "wounds" };
                     self.say(format!("{label} heals {removed} {noun} on {patient}"));
                 }
@@ -1068,9 +1128,10 @@ impl Game {
         }
     }
 
+    /// One attack roll by the unit `attacker` at `victim`, with its wound if it lands.
     pub(crate) fn strike(
         &mut self,
-        attacker: &str,
+        attacker: UnitId,
         victim: UnitId,
         attack: Attack,
         dice: Dice,
@@ -1092,22 +1153,32 @@ impl Game {
         let first = dice.roll(rng);
         let mut outcome = first.outcome;
         let mut throws = vec![attack_throw(first, false)];
-        let victim_label = self.unit(victim).unwrap().label();
+        let (by, struck) = (self.unit(attacker).unwrap(), self.unit(victim).unwrap());
+        let distance = by.pos.distance(struck.pos);
+        let (attacker_label, victim_label) = (by.label(), struck.label());
         self.say(format!(
-            "{attacker} {} {victim_label} (rolled {})",
+            "{attacker_label} {} {victim_label} (rolled {})",
             outcome.verb(),
             first.roll
         ));
-        if reroll_misses && outcome == Outcome::Miss {
+        let rerolled = reroll_misses && outcome == Outcome::Miss;
+        if rerolled {
             let reroll = dice.roll(rng);
             outcome = reroll.outcome;
             throws.push(attack_throw(reroll, true));
             self.say(format!(
-                "{attacker} {} {victim_label} (re-rolled {})",
+                "{attacker_label} {} {victim_label} (re-rolled {})",
                 outcome.verb(),
                 reroll.roll
             ));
         }
+        self.events.push(Event::Attacked {
+            attacker: self.who(attacker),
+            victim: self.who(victim),
+            outcome,
+            rerolled,
+            distance,
+        });
         if outcome != Outcome::Miss
             && let Some(defence) = stats(self.unit(victim).unwrap().kind).defence()
         {
@@ -1129,6 +1200,11 @@ impl Game {
                 attack: outcome,
                 left,
             });
+            self.events.push(Event::Defended {
+                unit: self.who(victim),
+                attack: outcome,
+                left,
+            });
             outcome = left;
         }
         let save = match outcome {
@@ -1138,7 +1214,7 @@ impl Game {
         let negated = matches!(save, Some(Throw::Save { negated: true, .. }));
         throws.extend(save);
         let strike = Strike {
-            attacker: attacker.to_string(),
+            attacker: attacker_label,
             victim: victim_label,
             die: dice.die(),
             throws,
@@ -1150,23 +1226,25 @@ impl Game {
             return;
         }
         match (self.unit(victim).unwrap().health, outcome) {
-            (Health::Enemy(_), _) => self.wound_enemy(victim, attack.damage(outcome)),
-            (Health::Explorer(_), Outcome::Crit) => self.wound(victim, Wound::Grievous),
-            (Health::Explorer(_), _) => self.wound(victim, Wound::Normal),
+            (Health::Enemy(_), _) => self.wound_enemy(victim, attack.damage(outcome), attacker),
+            (Health::Explorer(_), Outcome::Crit) => self.wound(victim, Wound::Grievous, attacker),
+            (Health::Explorer(_), _) => self.wound(victim, Wound::Normal, attacker),
         }
     }
 
-    /// Gives an explorer one wound. An explorer who has already taken all their wounds is
-    /// removed from the board instead.
-    pub(crate) fn wound(&mut self, id: UnitId, wound: Wound) {
-        let unit = self.units.iter_mut().find(|u| u.id == id).unwrap();
-        let max = stats(unit.kind).max_wounds();
-        let label = unit.label();
-        let Health::Explorer(w) = &mut unit.health else {
+    /// Gives an explorer one wound from the unit `by`. An explorer who has already taken all
+    /// their wounds is removed from the board instead.
+    pub(crate) fn wound(&mut self, id: UnitId, wound: Wound, by: UnitId) {
+        let (unit, by) = (self.who(id), self.who(by));
+        let explorer = self.units.iter_mut().find(|u| u.id == id).unwrap();
+        let max = stats(explorer.kind).max_wounds();
+        let label = explorer.label();
+        let Health::Explorer(w) = &mut explorer.health else {
             unreachable!("only explorers take wounds")
         };
         if w.taken() >= max {
             self.units.retain(|u| u.id != id);
+            self.events.push(Event::Destroyed { unit, by });
             self.say(format!(
                 "{label} has no wounds left and is removed from the board"
             ));
@@ -1182,6 +1260,12 @@ impl Game {
                 "a grievous wound"
             }
         };
+        self.events.push(Event::Wounded {
+            unit,
+            by,
+            wounds: 1,
+            grievous: wound == Wound::Grievous,
+        });
         self.say(format!("{label} takes {kind}"));
     }
 
@@ -1198,6 +1282,11 @@ impl Game {
         let roll = rng.d20();
         let bonus = nearby * save.bonus_per_nearby_same_kind;
         let negated = roll + bonus >= save.min_total;
+        if negated {
+            self.events.push(Event::WoundSaved {
+                unit: self.who(victim),
+            });
+        }
         let result = if negated { "negated" } else { "suffers it" };
         self.say(format!(
             "{label} rolls {roll} + {bonus} against the wound: {result}"
@@ -1210,31 +1299,52 @@ impl Game {
         })
     }
 
-    /// Removes up to `wounds` wounds from an enemy.
+    /// The enemy removes up to `wounds` of its own wounds.
     pub(crate) fn heal_enemy(&mut self, id: UnitId, wounds: usize) {
-        if let Some(Health::Enemy(taken)) = self
+        let Some(Health::Enemy(taken)) = self
             .units
             .iter_mut()
             .find(|u| u.id == id)
             .map(|u| &mut u.health)
-        {
-            *taken = taken.saturating_sub(wounds);
+        else {
+            return;
+        };
+        let removed = wounds.min(*taken);
+        *taken -= removed;
+        if removed > 0 {
+            self.events.push(Event::Healed {
+                unit: self.who(id),
+                by: self.who(id),
+                wounds: removed,
+            });
         }
     }
 
-    /// Gives an enemy `wounds` wounds; it is destroyed once it has taken its card's max wounds.
-    pub(crate) fn wound_enemy(&mut self, id: UnitId, wounds: usize) {
-        let Some(unit) = self.units.iter_mut().find(|u| u.id == id) else {
+    /// Gives an enemy `wounds` wounds from the unit `by`; it is destroyed once it has taken its
+    /// card's max wounds.
+    pub(crate) fn wound_enemy(&mut self, id: UnitId, wounds: usize, by: UnitId) {
+        if self.unit(id).is_none() {
             return;
-        };
-        let max = stats(unit.kind).max_wounds();
-        let Health::Enemy(taken) = &mut unit.health else {
+        }
+        let (unit, by) = (self.who(id), self.who(by));
+        let enemy = self.units.iter_mut().find(|u| u.id == id).unwrap();
+        let max = stats(enemy.kind).max_wounds();
+        let Health::Enemy(taken) = &mut enemy.health else {
             unreachable!("explorers take wounds one at a time, by kind")
         };
+        let given = wounds.min(max.saturating_sub(*taken));
         *taken += wounds;
-        if *taken >= max {
-            let (label, kind) = (unit.label(), unit.kind);
+        let destroyed = *taken >= max;
+        let (label, kind) = (enemy.label(), enemy.kind);
+        self.events.push(Event::Wounded {
+            unit: unit.clone(),
+            by: by.clone(),
+            wounds: given,
+            grievous: false,
+        });
+        if destroyed {
             self.units.retain(|u| u.id != id);
+            self.events.push(Event::Destroyed { unit, by });
             self.say(format!("{label} is destroyed"));
             if stats(kind)
                 .card()
@@ -1286,6 +1396,9 @@ impl Game {
     pub(crate) fn raise_threat(&mut self) {
         if let Some(raised) = self.threat.raised() {
             self.threat = raised;
+            self.events.push(Event::ThreatRaised {
+                level: raised.level(),
+            });
             self.say(format!("Threat level rises to {}", raised.level()));
         }
     }
@@ -2075,7 +2188,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(8)).in_group(1),
             Unit::new(4, Kind::DRONE, h(10)).in_group(1),
         ]);
-        game.wound_enemy(3, 3);
+        game.wound_enemy(3, 3, 1);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(4));
@@ -2132,7 +2245,7 @@ mod tests {
             .collect();
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
         for id in 2..=6 {
-            game.wound_enemy(id, stats(Kind::DRONE).max_wounds());
+            game.wound_enemy(id, stats(Kind::DRONE).max_wounds(), 1);
         }
         let rises: Vec<&str> = game
             .log
@@ -2160,7 +2273,7 @@ mod tests {
         ];
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
         game.units[0] = out_of_wounds(1, Kind::Explorer, h(0));
-        game.wound(1, Wound::Normal);
+        game.wound(1, Wound::Normal, 3);
         assert!(game.unit(1).is_none());
         assert_eq!(game.threat.level(), 0);
     }
@@ -2348,7 +2461,7 @@ mod tests {
             Unit::new(3, Kind::UR_GHUL, h(6)),
         ];
         let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.wound_enemy(2, stats(Kind::UR_GHUL).max_wounds());
+        game.wound_enemy(2, stats(Kind::UR_GHUL).max_wounds(), 1);
         assert!(logged(&game, "Ur-Ghul 2 is destroyed"));
         assert_eq!(game.threat.level(), 0);
         assert!(!game.log.iter().any(|l| l.text.starts_with("Threat level")));
@@ -3017,6 +3130,89 @@ mod tests {
         assert!(serde_json::from_str::<Game>("{}").is_err());
         let unknown = json.replacen(r#""Character":""#, r#""Character":"Z"#, 1);
         assert!(serde_json::from_str::<Game>(&unknown).is_err());
+    }
+
+    #[test]
+    fn a_game_records_its_rounds_turns_attacks_wounds_and_end_as_events() {
+        let units = vec![
+            hurt(1, Kind::Explorer, h(0), (2, 1)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        let (explorer, drone) = (game.who(1), game.who(2));
+        let drone_turn = |game: &mut Game| {
+            game.update(ENEMY_DELAY, &mut Script(vec![d20(1), d6(5)]));
+            game.update(game.dice_showing + ENEMY_HOLD, &mut Script(vec![]));
+        };
+        drone_turn(&mut game);
+        game.end_activation(&mut Script(vec![]));
+        drone_turn(&mut game);
+        assert_eq!(game.phase, Phase::Defeat);
+
+        let hit = Event::Attacked {
+            attacker: drone.clone(),
+            victim: explorer.clone(),
+            outcome: Outcome::Hit,
+            rerolled: false,
+            distance: 1,
+        };
+        let failed_defence = Event::Defended {
+            unit: explorer.clone(),
+            attack: Outcome::Hit,
+            left: Outcome::Hit,
+        };
+        let round = |number| Event::RoundStarted {
+            number,
+            destiny: vec![],
+        };
+        let activated = |unit: &Who| Event::Activated {
+            unit: unit.clone(),
+            dice: vec![],
+        };
+        let action = Event::EnemyAction {
+            unit: drone.clone(),
+            roll: 1,
+            action: "Fall back".into(),
+        };
+        assert_eq!(
+            game.events,
+            [
+                Event::Placed {
+                    unit: explorer.clone(),
+                    side: Side::Explorers,
+                    group: None,
+                },
+                Event::Placed {
+                    unit: drone.clone(),
+                    side: Side::Enemies,
+                    group: None,
+                },
+                round(1),
+                activated(&drone),
+                action.clone(),
+                hit.clone(),
+                failed_defence.clone(),
+                Event::Wounded {
+                    unit: explorer.clone(),
+                    by: drone.clone(),
+                    wounds: 1,
+                    grievous: false,
+                },
+                activated(&explorer),
+                round(2),
+                activated(&drone),
+                action,
+                hit,
+                failed_defence,
+                Event::Destroyed {
+                    unit: explorer,
+                    by: drone,
+                },
+                Event::Ended {
+                    outcome: Ending::Defeat,
+                },
+            ]
+        );
     }
 
     #[test]

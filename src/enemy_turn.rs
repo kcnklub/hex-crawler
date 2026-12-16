@@ -9,6 +9,7 @@ use crate::enemy::{Card, Column};
 use crate::game::{Game, LineKind, Side, UnitId, stats};
 use crate::hex::Hex;
 use crate::rng::Rng;
+use crate::stats::Event;
 
 /// A named thing an enemy does on its turn, as its card's behaviour table names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,11 @@ pub fn act(game: &mut Game, id: UnitId, rng: &mut impl Rng) {
     let roll = rng.d20();
     let column = column(game, card, pos);
     let action = card.behaviour(column, roll);
+    game.events.push(Event::EnemyAction {
+        unit: game.who(id),
+        roll,
+        action: action.name.to_string(),
+    });
     game.say_as(
         LineKind::Activation,
         format!("{label} rolls {roll} ({}): {}", column.name(), action.name),
@@ -316,8 +322,7 @@ fn roll_at(
         return false;
     };
     let dice = weapon.table.dice_at(distance).expect("a target in reach");
-    let label = game.unit(id).unwrap().label();
-    game.strike(&label, victim, weapon, dice, reroll_misses, rng);
+    game.strike(id, victim, weapon, dice, reroll_misses, rng);
     true
 }
 

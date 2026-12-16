@@ -572,7 +572,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
         .or_else(|| game.units.iter().map(|u| u.id).find(|&id| explorer(id)))
         .and_then(|id| game.unit(id))
         .expect("an explorer");
-    let (label, pos) = (attacker.label(), attacker.pos);
+    let (id, pos) = (attacker.id, attacker.pos);
     let attack = (stats(attacker.kind).loadout().into_iter())
         .flat_map(|l| l.abilities())
         .find_map(|a| match a.effect {
@@ -589,7 +589,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
         .rev()
         .find_map(|d| attack.table.dice_at(d))
         .expect("dice at some distance");
-    game.strike(&label, victim, attack, dice, false, &mut Always(face));
+    game.strike(id, victim, attack, dice, false, &mut Always(face));
 }
 
 /// One table, from its first frame until Esc (`None`) or the host's table ending for this
