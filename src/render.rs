@@ -453,7 +453,7 @@ const CRIMSON: Color = Color::new(0.690, 0.188, 0.165, 1.0);
 /// Body text on felt: parchment, quieter.
 const MUTED: Color = Color::new(0.66, 0.66, 0.68, 1.0);
 
-fn faded(c: Color, alpha: f32) -> Color {
+const fn faded(c: Color, alpha: f32) -> Color {
     Color::new(c.r, c.g, c.b, c.a * alpha)
 }
 
@@ -788,12 +788,8 @@ pub fn draw_hud(
         );
     }
 }
-const CARD_FACE: Color = Color::new(0.09, 0.09, 0.11, 1.0);
-const CARD_EDGE: Color = Color::new(0.55, 0.50, 0.42, 1.0);
-const CARD_GRID: Color = Color::new(0.38, 0.36, 0.33, 1.0);
-const CARD_TEXT: Color = Color::new(0.90, 0.88, 0.84, 1.0);
-const CARD_DIM: Color = Color::new(0.66, 0.64, 0.60, 1.0);
-const CARD_CURRENT: Color = Color::new(0.42, 0.32, 0.10, 1.0);
+const DIM_INK: Color = faded(INK, 0.7);
+const RULE_INK: Color = faded(INK, 0.35);
 
 /// One row of a card table: a cell per column, each wrapped to its column's width.
 struct CardRow<'a> {
@@ -814,8 +810,10 @@ struct CardPen<'a> {
 
 impl CardPen<'_> {
     fn new(face: Rect, s: f32, fonts: &Fonts) -> CardPen<'_> {
-        draw_rectangle(face.x, face.y, face.w, face.h, CARD_FACE);
-        draw_rectangle_lines(face.x, face.y, face.w, face.h, 2.0 * s, CARD_EDGE);
+        let rad = 7.0 * s;
+        shadow(face, rad, s);
+        fill_round(face, rad, BRASS);
+        fill_round(grown(face, -2.0 * s), rad - 2.0 * s, PARCHMENT);
         let pad = 12.0 * s;
         CardPen {
             x: face.x + pad,
@@ -826,13 +824,13 @@ impl CardPen<'_> {
         }
     }
 
-    /// A black bar across the face with a heading on it, like the printed card's section bars.
+    /// An ink bar across the face with a heading on it, like the printed card's section bars.
     fn bar(&mut self, heading: &str) {
         let s = self.s;
         let h = 24.0 * s;
-        draw_rectangle(self.x, self.y, self.width, h, BLACK);
+        fill_round(Rect::new(self.x, self.y, self.width, h), 3.0 * s, INK);
         let (x, y) = (self.x + 8.0 * s, self.y + 17.0 * s);
-        draw_text_in(&self.fonts.display, heading, x, y, 16.0 * s, CARD_TEXT);
+        draw_text_in(&self.fonts.display, heading, x, y, 16.0 * s, PARCHMENT);
         self.y += h + 6.0 * s;
     }
 
@@ -877,7 +875,7 @@ impl CardPen<'_> {
                 x += w;
             }
             self.y += h;
-            draw_line(self.x, self.y, self.x + self.width, self.y, 1.0, CARD_GRID);
+            draw_line(self.x, self.y, self.x + self.width, self.y, 1.0, RULE_INK);
         }
         draw_rectangle_lines(
             self.x,
@@ -885,12 +883,12 @@ impl CardPen<'_> {
             self.width,
             self.y - top,
             1.0 * self.s,
-            CARD_GRID,
+            RULE_INK,
         );
         let mut x = self.x;
         for &w in &widths[..widths.len() - 1] {
             x += w;
-            draw_line(x, top, x, self.y, 1.0, CARD_GRID);
+            draw_line(x, top, x, self.y, 1.0, RULE_INK);
         }
         self.y += 8.0 * self.s;
     }
@@ -914,7 +912,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
         pen.x,
         pen.y + 22.0 * s,
         26.0 * s,
-        CARD_TEXT,
+        INK,
     );
     pen.y += 34.0 * s;
     let stat_row = CardRow {
@@ -924,14 +922,14 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .map(|(_, v)| Cow::from(v.as_str()))
             .collect(),
         size: 22.0 * s,
-        color: CARD_TEXT,
+        color: INK,
         fill: None,
     };
     let stat_heads = CardRow {
         cells: sheet.stats.iter().map(|&(h, _)| Cow::from(h)).collect(),
         size: 13.0 * s,
-        color: CARD_DIM,
-        fill: Some(BLACK),
+        color: PARCHMENT,
+        fill: Some(INK),
     };
     let thirds = vec![pen.width / 3.0; 3];
     pen.table(&thirds, &[stat_heads, stat_row]);
@@ -942,16 +940,16 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .chain(sheet.ranges.iter().map(|r| Cow::from(r.as_str())))
             .collect(),
         size: 13.0 * s,
-        color: CARD_DIM,
-        fill: Some(BLACK),
+        color: PARCHMENT,
+        fill: Some(INK),
     };
     let rows = sheet.weapon_rows.iter().map(|r| CardRow {
         cells: std::iter::once(Cow::from(r.label.as_str()))
             .chain(r.cells.iter().map(|c| Cow::from(c.as_str())))
             .collect(),
         size: text,
-        color: CARD_TEXT,
-        fill: r.current.then_some(CARD_CURRENT),
+        color: INK,
+        fill: r.current.then_some(faded(GOLD, 0.45)),
     });
     let weapon: Vec<CardRow> = std::iter::once(head).chain(rows).collect();
     pen.table(
@@ -959,15 +957,15 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
         &weapon,
     );
     for line in &sheet.weapon_lines {
-        pen.paragraph(line, text, CARD_DIM);
+        pen.paragraph(line, text, DIM_INK);
     }
     pen.y += 4.0 * s;
     pen.bar("Special rules");
     if sheet.special_rules.is_empty() {
-        pen.paragraph("None.", text, CARD_DIM);
+        pen.paragraph("None.", text, DIM_INK);
     }
     for line in &sheet.special_rules {
-        pen.paragraph(line, text, CARD_TEXT);
+        pen.paragraph(line, text, INK);
     }
 
     let mut pen = CardPen::new(back, s, fonts);
@@ -975,7 +973,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
     pen.paragraph(
         "Roll a d20 and read the first column, from the left, whose situation holds.",
         14.0 * s,
-        CARD_DIM,
+        DIM_INK,
     );
     let names = CardRow {
         cells: std::iter::once("d20")
@@ -983,8 +981,8 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .map(Cow::from)
             .collect(),
         size: 14.0 * s,
-        color: CARD_TEXT,
-        fill: Some(BLACK),
+        color: PARCHMENT,
+        fill: Some(INK),
     };
     let situations = CardRow {
         cells: std::iter::once("")
@@ -992,7 +990,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .map(Cow::from)
             .collect(),
         size: 12.0 * s,
-        color: CARD_DIM,
+        color: DIM_INK,
         fill: None,
     };
     let rows = sheet.behaviour_rows.iter().map(|r| CardRow {
@@ -1001,7 +999,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .map(Cow::from)
             .collect(),
         size: 14.0 * s,
-        color: CARD_TEXT,
+        color: INK,
         fill: None,
     });
     let behaviour: Vec<CardRow> = [names, situations].into_iter().chain(rows).collect();
@@ -1011,7 +1009,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
     );
     pen.bar("Actions");
     for line in &sheet.action_lines {
-        pen.paragraph(line, 14.0 * s, CARD_TEXT);
+        pen.paragraph(line, 14.0 * s, INK);
     }
 }
 
