@@ -1391,7 +1391,7 @@ fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
     };
     let facts = loadout.facts();
     let states = ability_states(game, &game.uses());
-    let cards = hud.ability_cards(facts.len());
+    let cards = hud.ability_cards();
     for (i, (f, rect)) in facts.iter().zip(cards).enumerate() {
         let state = states
             .get(i)
@@ -1442,11 +1442,11 @@ fn draw_medallion(unit: &Unit, hud: &HudLayout, art: &Art, fonts: &Fonts, acting
     }
     let name = stats(unit.kind).name;
     let column = m.w + 28.0 * s;
-    let (rows, size) = fit_rows(&fonts.display, name, column, 15.0 * s, 2);
-    let mut y = m.bottom() + 20.0 * s;
+    let (rows, size) = fit_rows(&fonts.display, name, column, 14.0 * s, 2);
+    let mut y = m.bottom() + 18.0 * s;
     for row in &rows {
         text_centered(&fonts.display, row, c.x, y, size, PARCHMENT);
-        y += 16.0 * s;
+        y += 14.0 * s;
     }
     let pips = unit.pips();
     let step = 13.0 * s;
@@ -1662,7 +1662,7 @@ fn draw_end_button(r: Rect, lit: bool, fonts: &Fonts, s: f32) {
         &fonts.display,
         "End Turn",
         cx,
-        r.center().y + 4.0 * s,
+        r.center().y + 2.0 * s,
         20.0 * s,
         PARCHMENT,
     );
@@ -1670,7 +1670,7 @@ fn draw_end_button(r: Rect, lit: bool, fonts: &Fonts, s: f32) {
         &fonts.body_semibold,
         "SPACE",
         cx,
-        r.center().y + 20.0 * s,
+        r.center().y + 15.0 * s,
         10.0 * s,
         faded(GOLD, 0.85),
     );
@@ -1685,12 +1685,12 @@ fn draw_plaque(r: Rect, caption: &str, name: &str, color: Color, fonts: &Fonts, 
         &fonts.body_semibold,
         caption,
         cx,
-        r.y + 22.0 * s,
+        r.y + 18.0 * s,
         12.0 * s,
         MUTED,
     );
     let size = fitted(&fonts.display, name, r.w - 16.0 * s, 18.0 * s);
-    text_centered(&fonts.display, name, cx, r.y + 45.0 * s, size, color);
+    text_centered(&fonts.display, name, cx, r.y + 39.0 * s, size, color);
 }
 
 /// What pays for an ability, written on its cost die.
@@ -1745,15 +1745,10 @@ fn draw_cost_die(at: Rect, cost: Cost, state: AbilityState, fonts: &Fonts, s: f3
 }
 
 /// One ability as a parchment card: its name, the die that pays for it, what it does, and
-/// the key that picks it. Shared by the hand and the select screen. `state` lifts and lights a
-/// ready card, dims one the selected die cannot pay for, and greys one with nothing in reach.
-pub fn draw_ability_card(rect: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, s: f32) {
+/// the key that picks it. Shared by the hand and the select screen. `state` lights a ready
+/// card, dims one the selected die cannot pay for, and greys one with nothing in reach.
+pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, s: f32) {
     let ready = state == AbilityState::Ready;
-    let r = if ready {
-        moved(rect, 0.0, -10.0 * s)
-    } else {
-        rect
-    };
     let rad = 7.0 * s;
     shadow(r, rad, s);
     if ready {

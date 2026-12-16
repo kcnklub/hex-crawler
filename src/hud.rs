@@ -15,9 +15,9 @@ use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::view::{Canvas, Pick, View};
 
-/// Everything the HUD occupies, derived from the live window size and whether the log drawer is
-/// open. Drawing and hit-testing both read these rects, so they cannot disagree. Design size is
-/// 1280x800 (`scale == 1`).
+/// Everything the HUD occupies, derived from the live window size, whether the log drawer is
+/// open and how far each ability card is raised. Drawing and hit-testing both read these
+/// rects, so they cannot disagree. Design size is 1280x800 (`scale == 1`).
 #[derive(Clone, Copy, Debug)]
 pub struct HudLayout {
     pub screen: Vec2,
@@ -29,7 +29,8 @@ pub struct HudLayout {
     /// The active explorer's round portrait; the name and wound track sit under it.
     pub medallion: Rect,
     pub dice: [Rect; MAX_ACTION_DICE],
-    /// Where the ability cards go; `ability_cards` deals them out across it.
+    /// Where the ability cards go when tucked, mostly below the screen's bottom edge;
+    /// `ability_cards` deals them out across it and raises each by its lift.
     pub cards: Rect,
     /// The round's Destiny pool, above the End button.
     pub destiny: [Rect; DESTINY_DICE],
@@ -44,6 +45,8 @@ pub struct HudLayout {
     pub feed: Rect,
     /// The open log drawer, where the wheel scrolls the log. `None` while it is closed.
     pub log: Option<Rect>,
+    /// How far each ability card is raised this frame.
+    pub lift: HandLift,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,38 +69,44 @@ const LOG_HEADER: f32 = 46.0;
 const MAX_CARD_W: f32 = 160.0;
 const MIN_CARD_W: f32 = 112.0;
 const CARD_GAP: f32 = 8.0;
+/// An ability card's height, how much of a tucked card shows above the screen's bottom edge,
+/// and the gap under a raised one, at scale 1.
+const CARD_H: f32 = 162.0;
+const CARD_PEEK: f32 = 48.0;
+const CARD_RAISED_GAP: f32 = 6.0;
+const HAND_H: f32 = 130.0;
 
 impl HudLayout {
     pub fn new(screen: Vec2, log_open: bool) -> HudLayout {
         let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
         let m = 16.0 * s;
         let top_bar = Rect::new(0.0, 0.0, screen.x, 80.0 * s);
-        let hand = Rect::new(0.0, screen.y - 190.0 * s, screen.x, 190.0 * s);
+        let hand = Rect::new(0.0, screen.y - HAND_H * s, screen.x, HAND_H * s);
         let y = hand.y;
-        let medallion = Rect::new(m + 14.0 * s, y + 14.0 * s, 100.0 * s, 100.0 * s);
-        let die = 62.0 * s;
-        let dice_x = m + 140.0 * s;
+        let medallion = Rect::new(m + 14.0 * s, y + 10.0 * s, 64.0 * s, 64.0 * s);
+        let die = 54.0 * s;
+        let dice_x = m + 110.0 * s;
         let dice = std::array::from_fn(|i| {
-            Rect::new(dice_x + i as f32 * (die + 8.0 * s), y + 62.0 * s, die, die)
+            Rect::new(dice_x + i as f32 * (die + 8.0 * s), y + 44.0 * s, die, die)
         });
-        let tray_w = 190.0 * s;
+        let tray_w = 180.0 * s;
         let tray_x = screen.x - m - tray_w;
-        let small_die = 32.0 * s;
+        let small_die = 30.0 * s;
         let destiny = std::array::from_fn(|i| {
             Rect::new(
                 tray_x + i as f32 * (small_die + 7.5 * s),
-                y + 46.0 * s,
+                y + 30.0 * s,
                 small_die,
                 small_die,
             )
         });
-        let end_button = Rect::new(tray_x, y + 104.0 * s, tray_w, 62.0 * s);
+        let end_button = Rect::new(tray_x, y + 68.0 * s, tray_w, 50.0 * s);
         let cards_x = dice[MAX_ACTION_DICE - 1].right() + 18.0 * s;
         let cards = Rect::new(
             cards_x,
-            y + 16.0 * s,
+            screen.y - CARD_PEEK * s,
             (tray_x - 18.0 * s - cards_x).max(MIN_CARD_W * s),
-            162.0 * s,
+            CARD_H * s,
         );
         let log_tab = Rect::new(screen.x - m - 74.0 * s, y - 34.0 * s, 74.0 * s, 26.0 * s);
         let help_w = 440.0 * s;
@@ -126,13 +135,18 @@ impl HudLayout {
             dice,
             cards,
             destiny,
-            destiny_label: vec2(tray_x, y + 32.0 * s),
+            destiny_label: vec2(tray_x, y + 22.0 * s),
             end_button,
             help,
             log_tab,
             feed,
             log: log_open.then_some(drawer),
+            lift: HandLift::default(),
         }
+    }
+
+    pub fn with_lift(self, lift: HandLift) -> HudLayout {
+        HudLayout { lift, ..self }
     }
 
     /// The part of the window left for the 3D picture: the full width between the bars.
@@ -144,10 +158,31 @@ impl HudLayout {
         }
     }
 
-    /// One rect per ability card, left to right across `cards`. They share the room up to
-    /// `MAX_CARD_W` each, and overlap once they would be narrower than `MIN_CARD_W`.
-    pub fn ability_cards(&self, n: usize) -> Vec<Rect> {
-        deal_cards(self.cards, n, self.scale)
+    /// One rect per card in `lift`, left to right across `cards`, each raised by its lift. They
+    /// share the room up to `MAX_CARD_W` each, and overlap once they would be narrower than
+    /// `MIN_CARD_W`.
+    pub fn ability_cards(&self) -> Vec<Rect> {
+        let raised_y = self.screen.y - CARD_RAISED_GAP * self.scale - self.cards.h;
+        let rise = self.cards.y - raised_y;
+        let lifts = self.lift.0.iter().map_while(|&a| a);
+        deal_cards(self.cards, lifts.clone().count(), self.scale)
+            .into_iter()
+            .zip(lifts)
+            .map(|(r, a)| Rect {
+                y: r.y - a * rise,
+                ..r
+            })
+            .collect()
+    }
+
+    /// The ability card under `mouse`: the last drawn one whose rect, raised or tucked,
+    /// contains it. Counting the tucked rect keeps a card raised while the cursor is below it.
+    pub fn hovered_card(&self, mouse: Vec2) -> Option<usize> {
+        let now = self.ability_cards();
+        let tucked = deal_cards(self.cards, now.len(), self.scale);
+        (0..now.len())
+            .rev()
+            .find(|&i| now[i].contains(mouse) || tucked[i].contains(mouse))
     }
 
     /// How many wrapped rows the open drawer shows under its header.
@@ -174,6 +209,10 @@ impl HudLayout {
         }
         if self.end_button.contains(mouse) {
             return Some(HudHit::EndButton);
+        }
+        // Drawn over the log tab and the drawer, so a raised card takes the click.
+        if self.ability_cards().iter().any(|r| r.contains(mouse)) {
+            return Some(HudHit::Chrome);
         }
         if self.log_tab.contains(mouse) {
             return Some(HudHit::LogTab);
@@ -238,6 +277,43 @@ impl HudLayout {
             Rect::new(x, y, face.x, face.y),
             Rect::new(x + face.x + gap, y, face.x, face.y),
         ]
+    }
+}
+
+/// Seconds for a card to cover about two thirds of the way to where it is going.
+const LIFT_EASE: f32 = 0.035;
+
+/// How far each ability card is raised: `None` where the loadout has no card, from `0.0`
+/// tucked to `1.0` fully raised.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HandLift([Option<f32>; MAX_ABILITIES]);
+
+impl HandLift {
+    /// One card per entry of `raise`, each already where it says.
+    pub fn settled(raise: &[bool]) -> HandLift {
+        let mut lift = HandLift::default();
+        for (slot, &up) in lift.0.iter_mut().zip(raise) {
+            *slot = Some(if up { 1.0 } else { 0.0 });
+        }
+        lift
+    }
+
+    /// Moves each card `dt` seconds toward raised or tucked, as `raise` says. A card new to
+    /// the hand starts tucked.
+    pub fn step(&mut self, raise: &[bool], dt: f32) {
+        let k = 1.0 - (-dt / LIFT_EASE).exp();
+        let target = HandLift::settled(raise);
+        for (slot, goal) in self.0.iter_mut().zip(target.0) {
+            *slot = goal.map(|goal| {
+                let a = slot.unwrap_or(0.0);
+                let next = a + (goal - a) * k;
+                if (goal - next).abs() < 0.002 {
+                    goal
+                } else {
+                    next
+                }
+            });
+        }
     }
 }
 
@@ -1037,12 +1113,13 @@ mod tests {
             let inside = |outer: Rect, r: Rect| {
                 outer.contains(r.point()) && outer.contains(vec2(r.right(), r.bottom()))
             };
-            let mut rects = vec![l.medallion, l.cards, l.end_button];
+            let mut rects = vec![l.medallion, l.end_button];
             rects.extend(l.dice);
             rects.extend(l.destiny);
             for r in &rects {
                 assert!(inside(l.hand, *r), "{w}x{h} {r:?} in the hand");
             }
+            rects.push(l.cards);
             for (i, a) in rects.iter().enumerate() {
                 for b in &rects[i + 1..] {
                     assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
@@ -1072,10 +1149,25 @@ mod tests {
                 l.log_rows()
             );
             for n in 1..=MAX_ABILITIES {
-                let cards = l.ability_cards(n);
+                let cards = l
+                    .with_lift(HandLift::settled(&vec![false; n]))
+                    .ability_cards();
                 assert_eq!(cards.len(), n);
                 for card in &cards {
-                    assert!(inside(l.cards, *card), "{w}x{h} {n} cards: {card:?}");
+                    let strip = Rect::new(card.x, card.y, card.w, 44.0 * l.scale);
+                    assert!(
+                        inside(l.hand, strip),
+                        "{w}x{h} {n} cards: {card:?} shows its top"
+                    );
+                    assert!(card.bottom() > h, "{w}x{h} {n} cards: {card:?} is tucked");
+                }
+                let raised = l
+                    .with_lift(HandLift::settled(&vec![true; n]))
+                    .ability_cards();
+                for (up, down) in raised.iter().zip(&cards) {
+                    assert!(inside(screen, *up), "{w}x{h} {n} cards: {up:?} raised");
+                    assert_eq!((up.x, up.size()), (down.x, down.size()));
+                    assert!(up.bottom() > l.hand.y, "{w}x{h} rises from the hand");
                 }
                 for pair in cards.windows(2) {
                     let shown = pair[1].x - pair[0].x;
@@ -1098,6 +1190,69 @@ mod tests {
         assert_eq!(five[4].right(), 500.0, "and still end at the edge");
         assert!(five[1].x < five[0].right());
         assert!(deal_cards(area, 0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_raised_card_takes_clicks_over_the_board_and_a_tucked_one_leaves_them() {
+        for (w, h) in SIZES {
+            let tucked =
+                HudLayout::new(vec2(w, h), false).with_lift(HandLift::settled(&[false; 3]));
+            let raised = tucked.with_lift(HandLift::settled(&[true, false, false]));
+            let card = raised.ability_cards()[0];
+            let over_board = vec2(card.center().x, card.y + 4.0);
+            assert!(
+                over_board.y < raised.hand.y,
+                "{w}x{h} the raised card rises over the board"
+            );
+            assert_eq!(raised.hit(over_board), Some(HudHit::Chrome), "{w}x{h}");
+            assert_eq!(tucked.hit(over_board), None, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn hand_lift_eases_each_card_to_where_it_is_going_at_any_frame_rate() {
+        let goal = [true, false, true];
+        for fps in [20.0, 60.0, 240.0] {
+            let mut lift = HandLift::settled(&[false, true]);
+            let mut a = Vec::new();
+            for _ in 0..(0.05 * fps) as usize {
+                lift.step(&goal, 1.0 / fps);
+            }
+            a.push(lift.0[0].unwrap());
+            for _ in 0..(0.25 * fps) as usize {
+                lift.step(&goal, 1.0 / fps);
+            }
+            assert!(
+                a[0] > 0.6 && a[0] < 0.9,
+                "{fps} fps: most of the way in 0.05 s, {a:?}"
+            );
+            assert_eq!(lift, HandLift::settled(&goal), "{fps} fps: there in 0.3 s");
+        }
+        let mut lift = HandLift::settled(&[true; 3]);
+        lift.step(&[false], 0.016);
+        assert_eq!(lift.0[1], None, "a smaller hand drops the rest");
+        let mut lift = HandLift::default();
+        lift.step(&[true], 0.0);
+        assert_eq!(lift.0[0], Some(0.0), "a new card starts tucked");
+    }
+
+    #[test]
+    fn the_hovered_card_is_the_one_on_top_and_stays_while_raised() {
+        let l = HudLayout::new(vec2(560.0, 420.0), false);
+        let tucked = l.with_lift(HandLift::settled(&[false; MAX_ABILITIES]));
+        let cards = tucked.ability_cards();
+        assert!(cards[1].x < cards[0].right(), "cards overlap at this size");
+        let both = vec2((cards[1].x + cards[0].right()) / 2.0, 415.0);
+        assert_eq!(
+            tucked.hovered_card(both),
+            Some(1),
+            "the later card is drawn on top"
+        );
+        let first_up = l.with_lift(HandLift::settled(&[true, false, false, false, false]));
+        let up = first_up.ability_cards()[0];
+        assert_eq!(first_up.hovered_card(vec2(both.x, up.y + 2.0)), Some(0));
+        assert_eq!(first_up.hovered_card(vec2(both.x, up.y - 2.0)), None);
+        assert_eq!(tucked.hovered_card(vec2(cards[0].x - 2.0, 415.0)), None);
     }
 
     #[test]
@@ -1151,7 +1306,8 @@ mod tests {
                 Aim::resolve(e, &hud, &view, &game, &[], None).click(),
                 Some(Command::EndActivation)
             );
-            let card = hud.ability_cards(3)[1].center();
+            let hud = hud.with_lift(HandLift::settled(&[false, true, false]));
+            let card = hud.ability_cards()[1].center();
             assert_eq!(
                 Aim::resolve(card, &hud, &view, &game, &[], None),
                 Aim::Hud(HudHit::Chrome),
