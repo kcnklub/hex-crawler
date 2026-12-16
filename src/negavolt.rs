@@ -77,7 +77,7 @@ mod tests {
     use crate::enemy::Column;
     use crate::enemy_turn::Action;
     use crate::enemy_turn::testing::*;
-    use crate::game::{Kind, Unit};
+    use crate::game::{Kind, Throw, Unit};
 
     #[test]
     fn the_table_matches_the_card() {
@@ -198,6 +198,29 @@ mod tests {
             wounds(&game, 1),
             (1, 1),
             "its crit for 2 is still one grievous wound"
+        );
+        let faces: Vec<Vec<(u8, Outcome, bool)>> = (game.strikes.iter())
+            .map(|s| {
+                (s.throws.iter())
+                    .map(|&t| match t {
+                        Throw::Attack {
+                            face,
+                            outcome,
+                            reroll,
+                            ..
+                        } => (face, outcome, reroll),
+                        Throw::Save { .. } => panic!("an explorer rolls no wound save"),
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            faces,
+            [
+                [(1, Outcome::Miss, false), (5, Outcome::Hit, true)],
+                [(4, Outcome::Miss, false), (7, Outcome::Crit, true)],
+            ],
+            "each strike shows its miss and then its re-roll"
         );
     }
 }

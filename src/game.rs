@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{Attack, AttackRoll, Dice, Outcome};
+use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
@@ -461,6 +461,33 @@ impl PartialEq<&str> for LogLine {
     }
 }
 
+/// One strike's dice in the order they were rolled, so every window can play them back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Strike {
+    pub attacker: String,
+    pub victim: String,
+    pub die: ActionDie,
+    pub throws: Vec<Throw>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Throw {
+    /// `set_aside` is the face best of two did not keep. `reroll` marks the re-roll of a miss.
+    Attack {
+        face: u8,
+        set_aside: Option<u8>,
+        outcome: Outcome,
+        reroll: bool,
+    },
+    /// The victim's d20 wound save: `face` plus `bonus` negates the wound at `min_total` or more.
+    Save {
+        face: u8,
+        bonus: u8,
+        min_total: u8,
+        negated: bool,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Game {
     pub board: Board,
@@ -468,6 +495,7 @@ pub struct Game {
     pub round: Round,
     pub phase: Phase,
     pub log: Vec<LogLine>,
+    pub strikes: Vec<Strike>,
     pub threat: Threat,
 }
 
@@ -533,6 +561,7 @@ impl Game {
             },
             phase: Phase::Defeat,
             log: Vec::new(),
+            strikes: Vec::new(),
             threat: Threat::default(),
         };
         game.start_round(rng);
@@ -979,22 +1008,44 @@ impl Game {
         reroll_misses: bool,
         rng: &mut impl Rng,
     ) {
-        let AttackRoll { roll, mut outcome } = dice.roll(rng);
+        let attack_throw = |roll: AttackRoll, reroll| Throw::Attack {
+            face: roll.roll,
+            set_aside: roll.set_aside,
+            outcome: roll.outcome,
+            reroll,
+        };
+        let first = dice.roll(rng);
+        let mut outcome = first.outcome;
+        let mut throws = vec![attack_throw(first, false)];
         let victim_label = self.unit(victim).unwrap().label();
         self.say(format!(
-            "{attacker} {} {victim_label} (rolled {roll})",
-            outcome.verb()
+            "{attacker} {} {victim_label} (rolled {})",
+            outcome.verb(),
+            first.roll
         ));
         if reroll_misses && outcome == Outcome::Miss {
             let reroll = dice.roll(rng);
             outcome = reroll.outcome;
+            throws.push(attack_throw(reroll, true));
             self.say(format!(
                 "{attacker} {} {victim_label} (re-rolled {})",
                 outcome.verb(),
                 reroll.roll
             ));
         }
-        if outcome == Outcome::Miss || self.saves_the_wound(victim, rng) {
+        let save = match outcome {
+            Outcome::Miss => None,
+            _ => self.roll_wound_save(victim, rng),
+        };
+        let negated = matches!(save, Some(Throw::Save { negated: true, .. }));
+        throws.extend(save);
+        self.strikes.push(Strike {
+            attacker: attacker.to_string(),
+            victim: victim_label,
+            die: dice.die(),
+            throws,
+        });
+        if outcome == Outcome::Miss || negated {
             return;
         }
         match (self.unit(victim).unwrap().health, outcome) {
@@ -1033,12 +1084,10 @@ impl Game {
         self.say(format!("{label} takes {kind}"));
     }
 
-    /// Rolls the struck unit's wound save when its card has one. True when it negates the wound.
-    fn saves_the_wound(&mut self, victim: UnitId, rng: &mut impl Rng) -> bool {
+    /// Rolls the struck unit's wound save when its card has one.
+    fn roll_wound_save(&mut self, victim: UnitId, rng: &mut impl Rng) -> Option<Throw> {
         let unit = self.unit(victim).unwrap();
-        let Some(save) = stats(unit.kind).card().and_then(|c| c.wound_save) else {
-            return false;
-        };
+        let save = stats(unit.kind).card().and_then(|c| c.wound_save)?;
         let (kind, pos, label) = (unit.kind, unit.pos, unit.label());
         let nearby = self
             .units
@@ -1052,7 +1101,12 @@ impl Game {
         self.say(format!(
             "{label} rolls {roll} + {bonus} against the wound: {result}"
         ));
-        negated
+        Some(Throw::Save {
+            face: roll,
+            bonus,
+            min_total: save.min_total,
+            negated,
+        })
     }
 
     /// Removes up to `wounds` wounds from an enemy.
@@ -1976,6 +2030,39 @@ mod tests {
             "Negavolt Cultist 2 rolls 16 + 4 against the wound: negated"
         ));
         assert_eq!(enemy_wounds(&game, 2), 0);
+    }
+
+    #[test]
+    fn a_strike_records_its_dice_in_the_order_they_were_rolled() {
+        let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
+        attack_with(&mut game, 2, vec![d6(5), d20(16)]);
+        assert_eq!(
+            game.strikes,
+            [Strike {
+                attacker: "Explorer 1".to_string(),
+                victim: "Negavolt Cultist 2".to_string(),
+                die: ActionDie::D8,
+                throws: vec![
+                    Throw::Attack {
+                        face: 5,
+                        set_aside: None,
+                        outcome: Outcome::Hit,
+                        reroll: false,
+                    },
+                    Throw::Save {
+                        face: 16,
+                        bonus: 4,
+                        min_total: 20,
+                        negated: true,
+                    },
+                ],
+            }]
+        );
+        assert_eq!(
+            read_back(&game).strikes,
+            game.strikes,
+            "a joiner gets the same dice"
+        );
     }
 
     #[test]
