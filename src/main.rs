@@ -35,7 +35,8 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use game::{DESTINY_DICE, DieRef, Game, Phase, stats};
+use attack::ActionDie;
+use game::{DESTINY_DICE, DieRef, Game, Phase, Strike, Throw, stats};
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, Command, HandLift, HudHit, HudLayout, LogFeed, LogScroll,
     ability_states,
@@ -210,6 +211,7 @@ async fn play() {
         "HEX_CRAWLER_PROBE",
         "HEX_CRAWLER_SHOT",
         "HEX_CRAWLER_STACK",
+        "HEX_CRAWLER_STRIKE",
     ]
     .iter()
     .any(|key| std::env::var_os(key).is_some());
@@ -460,6 +462,64 @@ fn select_frame(
     choice
 }
 
+/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]`: a made-up strike shown in the roll
+/// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the game.
+fn strike_hook() -> Option<(Strike, f64)> {
+    let hook = std::env::var("HEX_CRAWLER_STRIKE").ok()?;
+    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]";
+    let (seconds, kind) = hook.split_once(',').unwrap_or((&hook, "hit"));
+    let seconds: f64 = seconds.trim().parse().expect(usage);
+    let attack = |die: ActionDie, face, set_aside, reroll| Throw::Attack {
+        face,
+        set_aside,
+        outcome: die.outcome(face),
+        reroll,
+    };
+    let strike = |attacker: &str, victim: &str, die, throws| Strike {
+        attacker: attacker.to_string(),
+        victim: victim.to_string(),
+        die,
+        throws,
+    };
+    let (d6, d8, d12) = (ActionDie::D6, ActionDie::D8, ActionDie::D12);
+    let sample = match kind.trim() {
+        "hit" => strike(
+            "Janus Draik",
+            "Spindle Drone 2",
+            d6,
+            vec![attack(d6, 5, None, false)],
+        ),
+        "best" => strike(
+            "Taddeus the Purifier",
+            "Ur-Ghul 3",
+            d8,
+            vec![attack(d8, 7, Some(3), false)],
+        ),
+        "save" => strike(
+            "Janus Draik",
+            "Negavolt Cultist 4",
+            d12,
+            vec![
+                attack(d12, 10, None, false),
+                Throw::Save {
+                    face: 17,
+                    bonus: 4,
+                    min_total: 20,
+                    negated: true,
+                },
+            ],
+        ),
+        "reroll" => strike(
+            "Negavolt Cultist 4",
+            "Espern Locarno",
+            d8,
+            vec![attack(d8, 2, None, false), attack(d8, 8, None, true)],
+        ),
+        _ => panic!("{usage}"),
+    };
+    Some((sample, seconds))
+}
+
 /// One table, from its first frame until Esc (`None`) or the host's table ending for this
 /// joiner (`Some(why)`). Dropping the session closes its connections.
 async fn run_table(
@@ -496,6 +556,7 @@ async fn run_table(
     let mut log = LogScroll::default();
     let mut feed = LogFeed::default();
     let mut banner = RollBanner::default();
+    let strike_hook = strike_hook();
     let mut lift = HandLift::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
@@ -629,11 +690,20 @@ async fn run_table(
                     None => Some(cursor),
                 };
                 let hovered = hover_at.and_then(|at| hud.hovered_enemy(game, at));
+                let roll = match &strike_hook {
+                    Some((sample, seconds)) => {
+                        let sample = std::slice::from_ref(sample);
+                        let mut banner = RollBanner::default();
+                        banner.update(sample, 0.0);
+                        banner.shown(sample, *seconds)
+                    }
+                    None => banner.shown(&game.strikes, get_time()),
+                };
                 let state = HudState {
                     log: &mut log,
                     feed: &feed,
                     now: get_time(),
-                    roll: banner.shown(&game.strikes, get_time()),
+                    roll,
                 };
                 draw_hud(&play, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
