@@ -111,7 +111,7 @@ pub fn fits(sizes: impl IntoIterator<Item = Size>) -> bool {
     sizes.into_iter().map(Size::shares).sum::<u8>() <= HEX_SHARES
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Side {
     Explorers,
     Enemies,

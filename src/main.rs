@@ -30,6 +30,7 @@ mod roll_banner;
 mod roster;
 mod session;
 mod sky;
+mod stats;
 mod table;
 mod ur_ghul;
 mod view;
