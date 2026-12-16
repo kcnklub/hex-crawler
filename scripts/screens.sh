@@ -86,6 +86,10 @@ if [[ -n $all_screens ]]; then
   for end in victory defeat; do
     shoot "screen-$end" "$end banner" "${common[@]}" HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_END="$end"
   done
+  shoot screen-stats "stats, whole game" "${common[@]}" HEX_CRAWLER_PROBE="${poses[0]}" \
+    HEX_CRAWLER_END=victory HEX_CRAWLER_STATS=total
+  shoot screen-stats-round "stats, round 2" "${common[@]}" HEX_CRAWLER_PROBE="${poses[0]}" \
+    HEX_CRAWLER_END=defeat HEX_CRAWLER_STATS=2
 fi
 
 if ! run "${common[@]}" HEX_CRAWLER_PICKCHECK=1 HEX_CRAWLER_PROBE="${poses[0]}" 2>"$out/pickcheck.txt"; then

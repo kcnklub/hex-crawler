@@ -36,11 +36,11 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use attack::ActionDie;
-use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Strike, Throw, Unit, stats};
+use attack::{ActionDie, Outcome};
+use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Side, Strike, Throw, Unit, stats};
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, Command, EndInput, EndView, HandLift, HudHit, HudLayout,
-    LogFeed, LogScroll, ability_states,
+    LogFeed, LogScroll, StatsPage, ability_states,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -55,7 +55,7 @@ use render::{
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Play, Screen, Session};
-use stats::Ending;
+use stats::{Ending, Event, Who};
 use table::{Control, Deal};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -65,6 +65,17 @@ fn window_size() -> (i32, i32) {
         .ok()
         .map(|s| parse_size(&s).expect("HEX_CRAWLER_SIZE=<w>x<h>"))
         .unwrap_or((1280, 800))
+}
+
+fn parse_stats_page(s: &str) -> Option<StatsPage> {
+    match s.trim() {
+        "total" => Some(StatsPage::Total),
+        n => n
+            .parse::<usize>()
+            .ok()?
+            .checked_sub(1)
+            .map(StatsPage::Round),
+    }
 }
 
 fn parse_size(s: &str) -> Option<(i32, i32)> {
@@ -269,11 +280,12 @@ async fn play() {
         if let Ok(end) = std::env::var("HEX_CRAWLER_END")
             && let Some(game) = session.solo_game_mut()
         {
-            game.end(match end.as_str() {
+            let outcome = match end.as_str() {
                 "victory" => Ending::Victory,
                 "defeat" => Ending::Defeat,
                 _ => panic!("HEX_CRAWLER_END=victory|defeat"),
-            });
+            };
+            play_sample_rounds(game, outcome);
         }
         if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
@@ -328,6 +340,103 @@ fn stack_first_two(game: &mut Game) {
         .filter(|&i| view::is_explorer(game, game.units[i].id))
         .collect();
     game.units[explorers[1]].pos = game.units[explorers[0]].pos;
+}
+
+/// Screenshot hook: three rounds of made-up attacks, wounds and a heal by the units on the
+/// board, recorded as events, then the end, so the stats card has counts to show.
+fn play_sample_rounds(game: &mut Game, outcome: Ending) {
+    let side = |side| -> Vec<(Who, &'static str)> {
+        (game.units.iter())
+            .filter(|u| stats(u.kind).side() == side)
+            .map(|u| {
+                let first = stats(u.kind).loadout().map(|l| l.abilities()[0].name);
+                (game.who(u.id), first.unwrap_or(""))
+            })
+            .collect()
+    };
+    let (explorers, enemies) = (side(Side::Explorers), side(Side::Enemies));
+    let mut events = Vec::new();
+    for round in 1..=3 {
+        if round > 1 {
+            events.push(Event::RoundStarted {
+                number: round,
+                destiny: vec![2, 5, 6][..round as usize].to_vec(),
+            });
+        }
+        for (i, (explorer, ability)) in explorers.iter().enumerate() {
+            events.push(Event::Activated {
+                unit: explorer.clone(),
+                dice: vec![4; 4],
+            });
+            for k in 0..2 {
+                let n = 2 * i + k + round as usize;
+                events.push(Event::AbilityUsed {
+                    unit: explorer.clone(),
+                    ability: ability.to_string(),
+                    die: 4,
+                    destiny: n.is_multiple_of(5),
+                });
+                sample_attack(&mut events, explorer, &enemies[n % enemies.len()].0, n);
+            }
+        }
+        for (j, (enemy, _)) in enemies.iter().enumerate() {
+            events.push(Event::Activated {
+                unit: enemy.clone(),
+                dice: Vec::new(),
+            });
+            let n = j + round as usize;
+            sample_attack(&mut events, enemy, &explorers[n % explorers.len()].0, n);
+        }
+        if round == 2 {
+            let (healer, hurt) = (&explorers[0].0, &explorers[explorers.len() - 1].0);
+            events.push(Event::Healed {
+                unit: hurt.clone(),
+                by: healer.clone(),
+                wounds: 1,
+            });
+            events.push(Event::ThreatRaised { level: 1 });
+        }
+    }
+    let (fallen, winners) = match outcome {
+        Ending::Victory => (&enemies, &explorers),
+        Ending::Defeat => (&explorers, &enemies),
+    };
+    for (k, (unit, _)) in fallen.iter().enumerate() {
+        events.push(Event::Destroyed {
+            unit: unit.clone(),
+            by: winners[k % winners.len()].0.clone(),
+        });
+    }
+    game.events.extend(events);
+    game.end(outcome);
+}
+
+/// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
+/// crits, with the wound it gives.
+fn sample_attack(events: &mut Vec<Event>, by: &Who, at: &Who, n: usize) {
+    let rolls = [
+        Outcome::Hit,
+        Outcome::Miss,
+        Outcome::Crit,
+        Outcome::Hit,
+        Outcome::Miss,
+    ];
+    let outcome = rolls[n % rolls.len()];
+    events.push(Event::Attacked {
+        attacker: by.clone(),
+        victim: at.clone(),
+        outcome,
+        rerolled: false,
+        distance: 2,
+    });
+    if outcome != Outcome::Miss {
+        events.push(Event::Wounded {
+            unit: at.clone(),
+            by: by.clone(),
+            wounds: 1,
+            grievous: outcome == Outcome::Crit,
+        });
+    }
 }
 
 /// The camera a new deal starts with: the probe pose, aimed at the explorers when
@@ -634,6 +743,11 @@ async fn run_table(
     let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
+    // `HEX_CRAWLER_STATS=total|<round>`: open a finished game's stats at that page on the first
+    // play frame.
+    let stats_hook: Option<StatsPage> = std::env::var("HEX_CRAWLER_STATS")
+        .ok()
+        .map(|s| parse_stats_page(&s).expect("HEX_CRAWLER_STATS=total|<round from 1>"));
     // `HEX_CRAWLER_LOG_OPEN`: start with the log drawer open.
     let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
     let mut play_frames = 0;
@@ -848,6 +962,9 @@ async fn run_table(
                         command = Some(Command::SelectDie(DieRef::Own(n)));
                     }
                     log.scroll(log_hook.unwrap_or(0));
+                    if let Some(page) = stats_hook {
+                        end = EndView::Stats(page);
+                    }
                 }
                 if let Some(path) = &shot
                     && play_frames == SHOT_FRAME
@@ -891,6 +1008,15 @@ mod tests {
         assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
         for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
             assert_eq!(parse_probe(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn stats_page_parses_total_or_a_round_from_1() {
+        assert_eq!(parse_stats_page("total"), Some(StatsPage::Total));
+        assert_eq!(parse_stats_page(" 2 "), Some(StatsPage::Round(1)));
+        for bad in ["", "0", "-1", "all"] {
+            assert_eq!(parse_stats_page(bad), None, "{bad:?}");
         }
     }
 
