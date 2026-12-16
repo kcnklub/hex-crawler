@@ -18,6 +18,7 @@ use crate::enemy_turn;
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
+use crate::roll_banner;
 use crate::roster::{Character, Party, Rgb};
 
 pub type UnitId = u32;
@@ -497,6 +498,10 @@ pub struct Game {
     pub log: Vec<LogLine>,
     pub strikes: Vec<Strike>,
     pub threat: Threat,
+    /// Seconds the roll banner still needs to play every strike so far. Enemy timers wait
+    /// until it is 0. Host only, like the enemy timer.
+    #[serde(skip)]
+    dice_showing: f32,
 }
 
 impl Game {
@@ -563,6 +568,7 @@ impl Game {
             log: Vec::new(),
             strikes: Vec::new(),
             threat: Threat::default(),
+            dice_showing: 0.0,
         };
         game.start_round(rng);
         game
@@ -1039,12 +1045,14 @@ impl Game {
         };
         let negated = matches!(save, Some(Throw::Save { negated: true, .. }));
         throws.extend(save);
-        self.strikes.push(Strike {
+        let strike = Strike {
             attacker: attacker.to_string(),
             victim: victim_label,
             die: dice.die(),
             throws,
-        });
+        };
+        self.dice_showing += roll_banner::play_seconds(&strike);
+        self.strikes.push(strike);
         if outcome == Outcome::Miss || negated {
             return;
         }
@@ -1151,8 +1159,15 @@ impl Game {
     }
 
     /// Ticks the enemy's timers: it acts once `ENEMY_DELAY` runs out, and the next turn
-    /// starts once `ENEMY_HOLD` runs out after that.
-    pub fn update(&mut self, dt: f32, rng: &mut impl Rng) {
+    /// starts once `ENEMY_HOLD` runs out after that. Neither timer runs while dice still show.
+    pub fn update(&mut self, mut dt: f32, rng: &mut impl Rng) {
+        if self.dice_showing > 0.0 {
+            dt -= self.dice_showing;
+            self.dice_showing = (-dt).max(0.0);
+            if dt <= 0.0 {
+                return;
+            }
+        }
         if let Phase::EnemyActivation { unit, timer, acted } = &mut self.phase {
             *timer -= dt;
             if *timer > 0.0 {
@@ -1424,6 +1439,24 @@ mod tests {
         assert_eq!(target_ids(&game), [2]);
         assert_eq!(attack(&mut game, 2, &mut roll(3)), Ok(()));
         assert_eq!(spent_count(&game), 1);
+    }
+
+    #[test]
+    fn the_next_enemy_waits_until_the_explorers_dice_have_shown() {
+        let mut game = drone_at(2);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(3)).unwrap();
+        let dice = roll_banner::play_seconds(&game.strikes[0]);
+        game.end_activation(&mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(2));
+        let waiting =
+            |game: &Game| matches!(game.phase, Phase::EnemyActivation { acted: false, .. });
+        game.update(dice, &mut Script(vec![]));
+        assert!(waiting(&game), "its delay starts once the dice are gone");
+        game.update(ENEMY_DELAY - 0.1, &mut Script(vec![]));
+        assert!(waiting(&game));
+        game.update(0.2, &mut Script(vec![d20(16), d6(1), d6(1)]));
+        assert!(!waiting(&game), "then it acts after its own delay");
     }
 
     #[test]
@@ -1868,6 +1901,8 @@ mod tests {
             "it stays active while the camera shows it"
         );
         game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(2), "it waits while its dice show");
+        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(
             game.unit(3).unwrap().pos,
             h(10),
@@ -1897,7 +1932,7 @@ mod tests {
         ]);
         game.wound_enemy(3, 3);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
-        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(4));
     }
 
@@ -1909,7 +1944,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(10), d6(5)]));
-        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.phase, Phase::Defeat);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.unit(3).unwrap().pos, h(5));

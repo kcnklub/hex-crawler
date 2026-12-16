@@ -26,6 +26,7 @@ mod negavolt;
 mod net;
 mod render;
 mod rng;
+mod roll_banner;
 mod roster;
 mod session;
 mod sky;
@@ -49,6 +50,7 @@ use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
     draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
 };
+use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Screen, Session};
 use table::Control;
@@ -493,6 +495,7 @@ async fn run_table(
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
     let mut feed = LogFeed::default();
+    let mut banner = RollBanner::default();
     let mut lift = HandLift::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
@@ -550,9 +553,11 @@ async fn run_table(
                     turns = TurnCamera::default();
                     log = LogScroll::default();
                     feed = LogFeed::default();
+                    banner = RollBanner::past(game.strikes.len());
                     lift = HandLift::default();
                 }
                 feed.update(game.log.len(), get_time());
+                banner.update(&game.strikes, get_time());
                 let uses = game.uses();
                 let hovered_card =
                     card_hover_hook.or_else(|| hud.with_lift(lift).hovered_card(cursor));
@@ -628,6 +633,7 @@ async fn run_table(
                     log: &mut log,
                     feed: &feed,
                     now: get_time(),
+                    roll: banner.shown(&game.strikes, get_time()),
                 };
                 draw_hud(&play, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
