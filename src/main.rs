@@ -463,11 +463,11 @@ fn select_frame(
     choice
 }
 
-/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]`: a made-up strike shown in the roll
+/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]`: a made-up strike shown in the roll
 /// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the game.
 fn strike_hook() -> Option<(Strike, f64)> {
     let hook = std::env::var("HEX_CRAWLER_STRIKE").ok()?;
-    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]";
+    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]";
     let (seconds, kind) = hook.split_once(',').unwrap_or((&hook, "hit"));
     let seconds: f64 = seconds.trim().parse().expect(usage);
     let attack = |die: ActionDie, face, set_aside, reroll| Throw::Attack {
@@ -513,6 +513,21 @@ fn strike_hook() -> Option<(Strike, f64)> {
                     bonus: 4,
                     min_total: 20,
                     negated: true,
+                },
+            ],
+        ),
+        "defence" => strike(
+            "Ur-Ghul 3",
+            "Espern Locarno",
+            d8,
+            vec![
+                attack(d8, 8, None, false),
+                Throw::Defence {
+                    die: d8,
+                    face: 6,
+                    set_aside: None,
+                    attack: attack::Outcome::Crit,
+                    left: attack::Outcome::Hit,
                 },
             ],
         ),

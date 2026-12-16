@@ -172,7 +172,11 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(3)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(10), d6(5), d6(7), d6(1)]);
+        acts(
+            &mut game,
+            2,
+            vec![d20(10), d6(5), defence(1), d6(7), defence(1), d6(1)],
+        );
         assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Close): Charge"));
         assert_eq!(count_logged(&game, "Ur-Ghul 2 charges"), 1);
         assert_eq!(game.unit(2).unwrap().pos, h(1));
@@ -189,7 +193,7 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(7)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(10), d6(5), d6(1), d6(1)]);
+        acts(&mut game, 2, vec![d20(10), d6(5), defence(1), d6(1), d6(1)]);
         assert!(logged(&game, "Ur-Ghul 2 rolls 10 (Other): Rush"));
         let moves: Vec<&str> = game
             .log
@@ -229,7 +233,11 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(7), d6(5), d6(1)]);
+        acts(
+            &mut game,
+            2,
+            vec![d20(1), d6(7), defence(1), d6(5), defence(1), d6(1)],
+        );
         assert!(logged(&game, "Ur-Ghul 2 rolls 1 (Engaged): Fall back"));
         assert_eq!(game.unit(2).unwrap().pos, h(1));
         assert_eq!(wounds(&game, 1), (1, 1));
@@ -243,7 +251,18 @@ mod tests {
             Unit::new(3, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        let draws = vec![d20(7), d6(7), d6(5), d6(1), d6(1), d6(1), d6(7)];
+        let draws = vec![
+            d20(7),
+            d6(7),
+            defence(1),
+            d6(5),
+            defence(1),
+            d6(1),
+            d6(1),
+            d6(1),
+            d6(7),
+            defence(1),
+        ];
         acts(&mut game, 3, draws);
         assert!(logged(&game, "Ur-Ghul 3 rolls 7 (Engaged): Onslaught"));
         assert!(logged(&game, "Ur-Ghul 3 crits Explorer 1 (rolled 7)"));
@@ -264,7 +283,7 @@ mod tests {
             Unit::new(3, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(7), d6(7)]);
+        acts(&mut game, 3, vec![d20(7), d6(7), defence(1)]);
         assert!(
             game.unit(1).is_none(),
             "explorer 1 is removed from the board"
@@ -285,11 +304,23 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        let rolls_and_re_rolls = [(1, 5), (2, 3), (4, 1), (1, 7), (1, 1), (1, 1)];
-        let re_rolled = rolls_and_re_rolls
-            .into_iter()
-            .flat_map(|(a, b)| [d6(a), d6(b)]);
-        let draws = [d20(20)].into_iter().chain(re_rolled).collect();
+        let draws = vec![
+            d20(20),
+            d6(1),
+            d6(5),
+            defence(1),
+            d6(2),
+            d6(3),
+            d6(4),
+            d6(1),
+            d6(1),
+            d6(7),
+            defence(1),
+            d6(1),
+            d6(1),
+            d6(1),
+            d6(1),
+        ];
         acts(&mut game, 2, draws);
         assert!(logged(&game, "Ur-Ghul 2 rolls 20 (Engaged): Pounce"));
         assert!(logged(&game, "Ur-Ghul 2 hits Explorer 1 (re-rolled 5)"));
@@ -305,7 +336,20 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(3)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(20), d6(1), d6(5), d6(5), d6(5)]);
+        acts(
+            &mut game,
+            2,
+            vec![
+                d20(20),
+                d6(1),
+                d6(5),
+                defence(1),
+                d6(5),
+                defence(1),
+                d6(5),
+                defence(1),
+            ],
+        );
         assert!(logged(&game, "Ur-Ghul 2 rolls 20 (Close): Pounce"));
         assert!(logged(&game, "Ur-Ghul 2 charges"));
         assert_eq!(game.unit(2).unwrap().pos, h(1));

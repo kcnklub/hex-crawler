@@ -162,7 +162,7 @@ mod tests {
             Unit::new(2, Kind::NEGAVOLT, h(3)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(5)]);
+        acts(&mut game, 2, vec![d20(1), d6(5), defence(1)]);
         assert!(logged(
             &game,
             "Negavolt Cultist 2 rolls 1 (Other): Recharge"
@@ -184,7 +184,11 @@ mod tests {
             Unit::new(2, Kind::NEGAVOLT, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(20), d6(1), d6(5), d6(4), d6(7)]);
+        acts(
+            &mut game,
+            2,
+            vec![d20(20), d6(1), d6(5), defence(1), d6(4), d6(7), defence(1)],
+        );
         assert!(logged(&game, "Negavolt Cultist 2 rolls 20 (Engaged): Fury"));
         assert!(logged(
             &game,
@@ -202,13 +206,14 @@ mod tests {
         let faces: Vec<Vec<(u8, Outcome, bool)>> = (game.strikes.iter())
             .map(|s| {
                 (s.throws.iter())
-                    .map(|&t| match t {
+                    .filter_map(|&t| match t {
                         Throw::Attack {
                             face,
                             outcome,
                             reroll,
                             ..
-                        } => (face, outcome, reroll),
+                        } => Some((face, outcome, reroll)),
+                        Throw::Defence { .. } => None,
                         Throw::Save { .. } => panic!("an explorer rolls no wound save"),
                     })
                     .collect()
@@ -220,7 +225,7 @@ mod tests {
                 [(1, Outcome::Miss, false), (5, Outcome::Hit, true)],
                 [(4, Outcome::Miss, false), (7, Outcome::Crit, true)],
             ],
-            "each strike shows its miss and then its re-roll"
+            "each strike shows its miss and then its re-roll, before the defence roll"
         );
     }
 }

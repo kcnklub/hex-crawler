@@ -29,7 +29,7 @@ use crate::menu::{
     Field, JoinRow, LobbyLayout, Menu, MenuHit, MenuLayout, PartyMode, PartyPick, SelectHit,
     SelectLayout,
 };
-use crate::roll_banner::{Frame, Showing};
+use crate::roll_banner::{self, Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
@@ -1611,6 +1611,16 @@ fn throw_result(throw: Throw) -> (&'static str, Color, f32) {
             outcome: Outcome::Crit,
             ..
         } => ("CRIT", CRIT_RED, 18.0),
+        Throw::Defence {
+            left: Outcome::Miss,
+            ..
+        } => ("BLOCKED", HEAL_HINT, 12.0),
+        Throw::Defence {
+            attack: Outcome::Crit,
+            left: Outcome::Hit,
+            ..
+        } => ("SOFTENED", GOLD, 12.0),
+        Throw::Defence { .. } => ("FAILED", CRIMSON_TEXT, 12.0),
         Throw::Save { negated: true, .. } => ("NEGATED", HEAL_HINT, 12.0),
         Throw::Save { negated: false, .. } => ("WOUNDED", CRIMSON_TEXT, 12.0),
     }
@@ -1624,6 +1634,10 @@ fn throw_caption(throw: Throw) -> String {
             set_aside: Some(_), ..
         } => "BEST OF 2".to_string(),
         Throw::Attack { .. } => "ROLL".to_string(),
+        Throw::Defence {
+            set_aside: Some(_), ..
+        } => "DEFENCE, BEST OF 2".to_string(),
+        Throw::Defence { .. } => "DEFENCE".to_string(),
         Throw::Save {
             min_total, bonus, ..
         } if bonus > 0 => format!("SAVE {min_total}+, +{bonus} NEARBY"),
@@ -1643,6 +1657,9 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     let col_gap = 36.0 * s;
     let dice_w = |throw: Throw| match throw {
         Throw::Attack {
+            set_aside: Some(_), ..
+        }
+        | Throw::Defence {
             set_aside: Some(_), ..
         } => die + pair_gap + aside,
         _ => die,
@@ -1700,10 +1717,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     for (&throw, &showing) in strike.throws.iter().zip(&frame.throws) {
         let col_cx = x + col_w(throw) / 2.0;
         x += col_w(throw) + col_gap;
-        let sides = match throw {
-            Throw::Attack { .. } => strike.die.faces(),
-            Throw::Save { .. } => 20,
-        };
+        let sides = roll_banner::faces(strike, throw);
         let left = col_cx - dice_w(throw) / 2.0;
         let kept = Rect::new(left, die_y, die, die);
         let other = Rect::new(
@@ -1730,6 +1744,9 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
                     matches!(
                         throw,
                         Throw::Attack {
+                            set_aside: Some(_),
+                            ..
+                        } | Throw::Defence {
                             set_aside: Some(_),
                             ..
                         }

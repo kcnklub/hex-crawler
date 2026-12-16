@@ -229,8 +229,10 @@ fn range_label(from: u32, to: Reach) -> String {
 
 /// The damage line, then what each die the weapon rolls needs to hit and crit.
 fn weapon_lines(attacks: impl Iterator<Item = Attack>) -> Vec<String> {
-    let mut lines =
-        vec!["Damage: a hit gives the explorer a wound, a crit a grievous wound.".to_string()];
+    let mut lines = vec![
+        "Damage: after the explorer's defence roll, a hit gives a wound, a crit a grievous wound."
+            .to_string(),
+    ];
     let mut dice = Vec::new();
     for attack in attacks {
         for (from, _) in range_columns(std::iter::once(attack)) {

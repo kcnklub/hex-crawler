@@ -378,6 +378,11 @@ pub(crate) mod testing {
         face - 1
     }
 
+    /// The scripted draw that rolls `face` on an explorer's d8 defence die; 1 fails.
+    pub fn defence(face: u32) -> u32 {
+        face - 1
+    }
+
     pub fn table(board: Board, units: Vec<Unit>) -> Game {
         Game::with_units(board, units, &mut Script(vec![]))
     }
@@ -450,7 +455,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(6)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(16), d6(5)]);
+        acts(&mut game, 3, vec![d20(16), d6(5), defence(1)]);
         assert_eq!(game.unit(3).unwrap().pos, h(8));
         assert!(logged(&game, "Spindle Drone 3 rolls 16 (Other): Advance"));
         assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((0, 0), (1, 0)));
@@ -541,7 +546,7 @@ mod tests {
             Unit::new(2, Kind::DRONE, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(6)]);
+        acts(&mut game, 2, vec![d20(1), d6(6), defence(1)]);
         assert!(logged(
             &game,
             "Spindle Drone 2 rolls 1 (Engaged): Fall back"
@@ -571,7 +576,11 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(10), d6(5), d6(6)]);
+        acts(
+            &mut game,
+            3,
+            vec![d20(10), d6(5), defence(1), d6(6), defence(1)],
+        );
         assert!(logged(
             &game,
             "Spindle Drone 3 rolls 10 (Engaged): Onslaught"
@@ -588,7 +597,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(4)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(16), d6(6)]);
+        acts(&mut game, 3, vec![d20(16), d6(6), defence(1)]);
         assert_eq!(game.unit(3).unwrap().pos, h(2));
         assert_eq!(game.stacks()[&h(2)].len(), 2);
         assert_eq!(wounds(&game, 1), (0, 1));

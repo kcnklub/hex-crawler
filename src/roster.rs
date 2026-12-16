@@ -1,6 +1,6 @@
-//! The playable explorers: name, size, colour, label, action dice and abilities, with each
-//! one's attacks written out in full, and how the party is dealt. Enemies are not here; each
-//! one's stats are on its card (enemy.rs).
+//! The playable explorers: name, size, colour, label, action dice, defence dice and abilities,
+//! with each one's attacks written out in full, and how the party is dealt. Enemies are not
+//! here; each one's stats are on its card (enemy.rs).
 
 use crate::ability::{self, Ability, Effect, HealReach, Loadout};
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
@@ -21,6 +21,8 @@ pub struct Character {
     pub size: Size,
     pub loadout: Loadout,
     pub action_dice: usize,
+    /// Rolled when an enemy attack lands on this explorer.
+    pub defence: Dice,
     pub color: Rgb,
     /// Drawn before the unit id on its nameplate and initiative chip, such as "E" in "E1".
     pub label: &'static str,
@@ -184,6 +186,7 @@ pub const JANUS_DRAIK: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(232, 184, 60),
     label: "JD",
 };
@@ -263,6 +266,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(226, 218, 196),
     label: "TP",
 };
@@ -313,6 +317,7 @@ pub const ESPERN_LOCARNO: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(156, 112, 224),
     label: "EL",
 };
@@ -383,6 +388,7 @@ pub const PIOUS_VORNE: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(66, 118, 224),
     label: "PV",
 };
@@ -454,6 +460,7 @@ pub const UR_025: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 3,
+    defence: Dice::One(D8),
     color: Rgb(64, 196, 160),
     label: "UR",
 };
@@ -504,6 +511,7 @@ pub const DAHYAK_GREKH: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(150, 196, 64),
     label: "DG",
 };
@@ -565,6 +573,7 @@ pub const AMALLYN_SHADOWGUIDE: Character = Character {
         ability::HEAL,
     ]),
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(226, 92, 196),
     label: "AS",
 };
@@ -575,6 +584,7 @@ pub const GENERIC: Character = Character {
     size: Size::Medium,
     loadout: ability::EXPLORER_ABILITIES,
     action_dice: 4,
+    defence: Dice::One(D8),
     color: Rgb(64, 153, 242),
     label: "E",
 };

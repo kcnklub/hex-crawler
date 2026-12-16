@@ -36,9 +36,10 @@ pub fn play_seconds(strike: &Strike) -> f32 {
 }
 
 /// The number of faces the die of `throw` has.
-fn faces(strike: &Strike, throw: Throw) -> u8 {
+pub fn faces(strike: &Strike, throw: Throw) -> u8 {
     match throw {
         Throw::Attack { .. } => strike.die.faces(),
+        Throw::Defence { die, .. } => die.faces(),
         Throw::Save { .. } => 20,
     }
 }
@@ -142,6 +143,9 @@ impl RollBanner {
 fn showing(strike: &Strike, i: usize, k: usize, throw: Throw, t: f32) -> Showing {
     let (face, set_aside) = match throw {
         Throw::Attack {
+            face, set_aside, ..
+        }
+        | Throw::Defence {
             face, set_aside, ..
         } => (face, set_aside),
         Throw::Save { face, .. } => (face, None),
