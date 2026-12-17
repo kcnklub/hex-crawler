@@ -484,7 +484,7 @@ pub struct Strike {
     pub attacker: String,
     pub victim: String,
     pub die: ActionDie,
-    /// The victim was in cover, so each `Throw::Attack` landed one step lower than it rolled.
+    /// The victim was in cover, so each `Throw::Attack` counts as `through_cover` of its roll.
     pub in_cover: bool,
     pub throws: Vec<Throw>,
     pub before: Before,

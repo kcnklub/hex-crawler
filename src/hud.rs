@@ -1041,9 +1041,8 @@ impl Aim {
 
     /// The cursor label's rows: the ability a click will use, with the odds when it attacks a
     /// unit, as in "Flamer, 2 hexes: 67% hit, 33% crit" or "Flamer, 2 hexes, in cover: 33% hit,
-    /// 0% crit"; then each other ability that fits the
-    /// same target with the key to hold for it, as in "hold C: Heavy attack". Empty when a
-    /// click does nothing.
+    /// 0% crit"; then each other ability that fits the same target with the key to hold for
+    /// it, as in "hold C: Heavy attack". Empty when a click does nothing.
     pub fn label(self, uses: &[AbilityUse], game: &Game) -> Vec<String> {
         let Aim::Board {
             chosen: Some(chosen),
