@@ -126,6 +126,7 @@ pub enum Role {
         loadout: Loadout,
         action_dice: usize,
         defence: Dice,
+        vitality_dice: usize,
     },
     Enemy(&'static Card),
 }
@@ -157,6 +158,14 @@ impl Stats {
     pub fn defence(&self) -> Option<Dice> {
         match self.role {
             Role::Explorer { defence, .. } => Some(defence),
+            Role::Enemy(_) => None,
+        }
+    }
+
+    /// How many d6 an explorer rolls for vitality, or `None` for an enemy.
+    pub fn vitality_dice(&self) -> Option<usize> {
+        match self.role {
+            Role::Explorer { vitality_dice, .. } => Some(vitality_dice),
             Role::Enemy(_) => None,
         }
     }
@@ -201,6 +210,7 @@ pub fn stats(kind: Kind) -> Stats {
                 loadout: crate::ability::TEST_ABILITIES,
                 action_dice: crate::roster::GENERIC.action_dice,
                 defence: crate::roster::GENERIC.defence,
+                vitality_dice: crate::roster::GENERIC.vitality_dice,
             },
             color: crate::roster::GENERIC.color,
             label: "T",
@@ -216,6 +226,7 @@ fn character_stats(c: &Character) -> Stats {
             loadout: c.loadout,
             action_dice: c.action_dice,
             defence: c.defence,
+            vitality_dice: c.vitality_dice,
         },
         color: c.color,
         label: c.label,
@@ -281,6 +292,25 @@ pub struct Unit {
 pub enum Health {
     Explorer(Wounds),
     Enemy(usize),
+}
+
+/// An explorer going into an encounter, with the wounds they bring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub kind: Kind,
+    pub wounds: Wounds,
+}
+
+impl Member {
+    /// A fresh party: `party`'s explorers with no wounds.
+    pub fn fresh(party: Party, rng: &mut impl Rng) -> Vec<Member> {
+        let deal = party.deal(rng).into_iter();
+        deal.map(|c| Member {
+            kind: Kind::Character(c),
+            wounds: Wounds::default(),
+        })
+        .collect()
+    }
 }
 
 /// The wounds an explorer has taken. Each one, of either kind, costs an action die. The
@@ -545,10 +575,11 @@ pub struct Encounter {
 }
 
 impl Encounter {
-    pub fn new(party: Party, rng: &mut impl Rng) -> Encounter {
+    /// A fresh board with `party` at one end and two to four enemy groups on it.
+    pub fn new(party: &[Member], rng: &mut impl Rng) -> Encounter {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
-        let party: Vec<Kind> = party.deal(rng).into_iter().map(Kind::Character).collect();
+        let kinds: Vec<Kind> = party.iter().map(|m| m.kind).collect();
         let enemies: Vec<Kind> = (0..count)
             .map(|_| Kind::Enemy(enemy::CARDS.pick(rng)))
             .collect();
@@ -556,13 +587,13 @@ impl Encounter {
             &board,
             party.len(),
             &vec![GROUP_SIZE; count],
-            spawn_gap(&party, &enemies),
+            spawn_gap(&kinds, &enemies),
             rng,
         );
-        let explorers = explorers
-            .into_iter()
-            .zip(&party)
-            .map(|(h, &kind)| Unit::new(0, kind, h));
+        let explorers = explorers.into_iter().zip(party).map(|(h, m)| Unit {
+            health: Health::Explorer(m.wounds),
+            ..Unit::new(0, m.kind, h)
+        });
         let enemies = groups
             .into_iter()
             .zip(enemies)
@@ -1428,6 +1459,41 @@ mod tests {
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
 
+    fn fresh_encounter(rng: &mut impl Rng) -> Encounter {
+        let party = Member::fresh(Party::Random, rng);
+        Encounter::new(&party, rng)
+    }
+
+    #[test]
+    fn members_bring_their_wounds_onto_the_new_board() {
+        let wounds = Wounds {
+            normal: 2,
+            grievous: 1,
+        };
+        let party = [
+            Member {
+                kind: Kind::Explorer,
+                wounds,
+            },
+            Member {
+                kind: Kind::Explorer,
+                wounds: Wounds::default(),
+            },
+        ];
+        let encounter = Encounter::new(&party, &mut Lcg(7));
+        let explorers: Vec<Health> = (encounter.units.iter())
+            .filter(|u| stats(u.kind).side() == Side::Explorers)
+            .map(|u| u.health)
+            .collect();
+        assert_eq!(
+            explorers,
+            [
+                Health::Explorer(wounds),
+                Health::Explorer(Wounds::default())
+            ]
+        );
+    }
+
     /// An encounter on a straight corridor where explorer 1 is active with the given dice.
     fn explorer_turn(units: Vec<Unit>, faces: [u8; 4]) -> Encounter {
         let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
@@ -1483,8 +1549,8 @@ mod tests {
     #[test]
     fn new_encounter_places_four_explorers_and_two_to_four_groups_of_four_of_one_enemy_kind() {
         let encounters = (0..50)
-            .map(|s| Encounter::new(Party::Random, &mut Lcg(s)))
-            .chain([Encounter::new(Party::Random, &mut Script(vec![]))]);
+            .map(|s| fresh_encounter(&mut Lcg(s)))
+            .chain([fresh_encounter(&mut Script(vec![]))]);
         let (mut seen, mut kinds) = (HashSet::new(), HashSet::new());
         for encounter in encounters {
             let enemies: Vec<&Unit> = encounter
@@ -3145,7 +3211,7 @@ mod tests {
         let (mut saw_explorer, mut saw_enemy) = (false, false);
         for seed in 0..200 {
             let mut rng = Lcg(seed);
-            let mut encounter = Encounter::new(Party::Random, &mut rng);
+            let mut encounter = fresh_encounter(&mut rng);
             for _ in 0..80 {
                 encounter = read_back(&encounter);
                 let uses = encounter.uses();
@@ -3216,7 +3282,7 @@ mod tests {
 
     #[test]
     fn malformed_snapshots_are_errors() {
-        let json = serde_json::to_string(&Encounter::new(Party::Random, &mut Lcg(5))).unwrap();
+        let json = serde_json::to_string(&fresh_encounter(&mut Lcg(5))).unwrap();
         assert!(serde_json::from_str::<Encounter>(&json[..json.len() / 2]).is_err());
         assert!(serde_json::from_str::<Encounter>("{}").is_err());
         let unknown = json.replacen(r#""Character":""#, r#""Character":"Z"#, 1);

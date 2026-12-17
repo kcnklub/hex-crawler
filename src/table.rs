@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::encounter::{Encounter, Phase, Side, UnitId, stats};
+use crate::encounter::{Encounter, LineKind, LogLine, Member, Phase, Side, UnitId, stats};
+use crate::expedition::Expedition;
 use crate::rng::Rng;
 use crate::roster::Party;
+use crate::stats::Ending;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
@@ -25,6 +27,8 @@ pub struct Deal {
     pub encounter: Encounter,
     /// Explorer id to the name of the player who plays it.
     pub seats: BTreeMap<UnitId, String>,
+    /// The expedition this encounter is part of.
+    pub expedition: Expedition,
 }
 
 /// The activation a command was sent for. The host drops a command whose stamp is not the
@@ -131,25 +135,50 @@ impl Table {
         }
     }
 
-    /// Starts an encounter, from the lobby or after one ends. Drops disconnected players, then
-    /// deals `party`'s explorers, in id order, to the players in join order, round-robin.
-    pub fn deal_new_encounter(&mut self, party: Party, rng: &mut impl Rng) {
+    /// Deals the next encounter, from the lobby or after one ends. After a victory the
+    /// expedition goes on: the explorers still standing make their vitality rolls and keep
+    /// their players while those are connected. Otherwise a new expedition starts with
+    /// `party`. Disconnected players are dropped first, and explorers without a player are
+    /// dealt, in id order, to the players in join order, round-robin.
+    pub fn deal_encounter(&mut self, party: Party, rng: &mut impl Rng) {
         self.players.retain(|p| p.connected);
-        let encounter = Encounter::new(party, rng);
-        let mut explorers: Vec<UnitId> = encounter
-            .units
-            .iter()
-            .filter(|u| stats(u.kind).side() == Side::Explorers)
-            .map(|u| u.id)
-            .collect();
-        explorers.sort();
-        let names = self.players.iter().map(|p| p.name.clone()).cycle();
-        let seats = explorers.into_iter().zip(names).collect();
         let number = self.deal.as_ref().map_or(1, |d| d.number + 1);
+        let (expedition, members, owners) = match self.deal.take() {
+            Some(d) if d.encounter.outcome() == Some(Ending::Victory) => {
+                let (expedition, members) = d.expedition.after_victory(&d.encounter, rng);
+                let owners = explorer_ids(&d.encounter)
+                    .map(|id| d.seats.get(&id).filter(|o| self.is_connected(o)).cloned())
+                    .collect();
+                (expedition, members, owners)
+            }
+            _ => (Expedition::default(), Member::fresh(party, rng), Vec::new()),
+        };
+        let mut encounter = Encounter::new(&members, rng);
+        let opening = std::iter::once(LogLine {
+            kind: LineKind::Round,
+            text: format!("Encounter {}", expedition.encounter_number()),
+        })
+        .chain(expedition.recovery.iter().map(|roll| LogLine {
+            kind: LineKind::Event,
+            text: roll.line(),
+        }));
+        encounter.log.splice(0..0, opening);
+        let mut names = self.players.iter().map(|p| p.name.clone()).cycle();
+        let mut owners = owners.into_iter();
+        let seats = explorer_ids(&encounter)
+            .map(|id| {
+                let owner = owners.next().flatten();
+                (
+                    id,
+                    owner.unwrap_or_else(|| names.next().expect("a table has a host")),
+                )
+            })
+            .collect();
         self.deal = Some(Deal {
             number,
             encounter,
             seats,
+            expedition,
         });
     }
 
@@ -199,12 +228,21 @@ impl Table {
     }
 }
 
+/// The explorers' ids in id order.
+fn explorer_ids(encounter: &Encounter) -> impl Iterator<Item = UnitId> {
+    let mut ids: Vec<UnitId> = (encounter.units.iter())
+        .filter(|u| stats(u.kind).side() == Side::Explorers)
+        .map(|u| u.id)
+        .collect();
+    ids.sort();
+    ids.into_iter()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encounter::Die;
-    use crate::rng::doubles::Lcg;
-    use crate::stats::Ending;
+    use crate::encounter::{Die, Health, Wounds};
+    use crate::rng::doubles::{Lcg, Script};
 
     fn table_of(names: &[&str]) -> Table {
         let mut table = Table::new(names[0].to_string());
@@ -251,7 +289,7 @@ mod tests {
         ];
         for (names, expected) in cases {
             let mut table = table_of(names);
-            table.deal_new_encounter(Party::Random, &mut Lcg(1));
+            table.deal_encounter(Party::Random, &mut Lcg(1));
             assert_eq!(seats(&table), expected, "{} players", names.len());
             let explorer_ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
             let mut alive: Vec<UnitId> = table
@@ -268,12 +306,97 @@ mod tests {
         }
     }
 
+    /// The explorers' names and (normal, grievous) wounds, in id order.
+    fn party(table: &Table) -> Vec<(&'static str, usize, usize)> {
+        let encounter = &table.deal().unwrap().encounter;
+        (encounter.units.iter())
+            .filter_map(|u| match u.health {
+                Health::Explorer(w) => Some((stats(u.kind).name, w.normal, w.grievous)),
+                Health::Enemy(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn after_a_victory_the_survivors_go_on_with_their_wounds_and_their_players() {
+        let mut table = table_of(&["host", "a"]);
+        table.deal_encounter(Party::Random, &mut Lcg(1));
+        let ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
+        let names: Vec<&str> = party(&table).iter().map(|p| p.0).collect();
+        let won = encounter(&mut table);
+        won.units
+            .retain(|u| u.id != ids[1] && stats(u.kind).side() == Side::Explorers);
+        won.units[0].health = Health::Explorer(Wounds {
+            normal: 2,
+            grievous: 1,
+        });
+        won.end(Ending::Victory);
+
+        table.deal_encounter(Party::Random, &mut Script(vec![5]));
+        let deal = table.deal().unwrap();
+        assert_eq!(deal.expedition.encounter_number(), 2);
+        assert_eq!(
+            party(&table),
+            [(names[0], 1, 1), (names[2], 0, 0), (names[3], 0, 0)],
+            "the 6 heals one normal wound; the removed explorer is gone"
+        );
+        assert_eq!(seats(&table), ["host", "host", "a"]);
+        let log: Vec<&str> = deal.encounter.log.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            log[..4],
+            [
+                "Encounter 2".to_string(),
+                format!("{}'s vitality roll: 6. 1 wound healed.", names[0]),
+                format!("{}'s vitality roll: 1. No wounds healed.", names[2]),
+                format!("{}'s vitality roll: 1. No wounds healed.", names[3]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_survivor_whose_player_left_goes_to_the_players_still_here() {
+        let mut table = table_of(&["host", "a"]);
+        table.deal_encounter(Party::Random, &mut Lcg(1));
+        let won = encounter(&mut table);
+        won.units
+            .retain(|u| stats(u.kind).side() == Side::Explorers);
+        won.end(Ending::Victory);
+        table.drop_player("a");
+        table.deal_encounter(Party::Random, &mut Lcg(2));
+        assert_eq!(seats(&table), ["host"; 4]);
+    }
+
+    #[test]
+    fn a_defeat_ends_the_expedition_and_the_next_deal_starts_a_fresh_one() {
+        let mut table = table_of(&["host"]);
+        table.deal_encounter(Party::Random, &mut Lcg(1));
+        let won = encounter(&mut table);
+        won.units
+            .retain(|u| stats(u.kind).side() == Side::Explorers);
+        won.end(Ending::Victory);
+        table.deal_encounter(Party::Random, &mut Lcg(2));
+        let lost = encounter(&mut table);
+        lost.units[0].health = Health::Explorer(Wounds {
+            normal: 1,
+            grievous: 0,
+        });
+        lost.end(Ending::Defeat);
+        assert_eq!(table.deal().unwrap().expedition.cleared, 1);
+
+        table.deal_encounter(Party::Random, &mut Lcg(3));
+        let deal = table.deal().unwrap();
+        assert_eq!(deal.expedition, Expedition::default());
+        assert_eq!(party(&table).len(), 4);
+        assert!(party(&table).iter().all(|&(_, n, g)| (n, g) == (0, 0)));
+        assert_eq!(deal.encounter.log[0].text, "Encounter 1");
+    }
+
     #[test]
     fn the_host_controls_the_lobby_and_the_end_and_nobody_controls_enemies() {
         let mut table = table_of(&["host", "a"]);
         assert_eq!(table.controller(), Some("host"));
         assert_eq!(table.control_for("a"), Control::Waiting("host"));
-        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        table.deal_encounter(Party::Random, &mut Lcg(1));
 
         let a_explorer = *table.deal().unwrap().seats.keys().nth(1).unwrap();
         activate(&mut table, a_explorer);
@@ -299,7 +422,7 @@ mod tests {
     #[test]
     fn a_dropped_player_is_covered_by_the_host_and_rejoins_with_their_seats() {
         let mut table = table_of(&["host", "a"]);
-        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        table.deal_encounter(Party::Random, &mut Lcg(1));
         let before = seats(&table).join(",");
         let a_explorer = *table.deal().unwrap().seats.keys().nth(1).unwrap();
         activate(&mut table, a_explorer);
@@ -324,19 +447,19 @@ mod tests {
     #[test]
     fn a_latecomer_watches_until_the_next_deal() {
         let mut table = table_of(&["host"]);
-        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        table.deal_encounter(Party::Random, &mut Lcg(1));
         table.seat("late").unwrap();
         assert!(!seats(&table).contains(&"late"));
-        table.deal_new_encounter(Party::Random, &mut Lcg(2));
+        table.deal_encounter(Party::Random, &mut Lcg(2));
         assert!(seats(&table).contains(&"late"));
     }
 
     #[test]
     fn a_new_deal_drops_absent_players_and_counts_up() {
         let mut table = table_of(&["host", "a", "b"]);
-        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        table.deal_encounter(Party::Random, &mut Lcg(1));
         table.drop_player("a");
-        table.deal_new_encounter(Party::Random, &mut Lcg(2));
+        table.deal_encounter(Party::Random, &mut Lcg(2));
         let names: Vec<&str> = table.players().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["host", "b"]);
         assert_eq!(seats(&table), ["host", "b", "host", "b"]);
@@ -346,7 +469,7 @@ mod tests {
     #[test]
     fn the_host_accepts_only_the_controller_for_the_current_activation() {
         let mut table = table_of(&["host", "a"]);
-        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        table.deal_encounter(Party::Random, &mut Lcg(1));
         let ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
         activate(&mut table, ids[1]);
         let now = table.stamp().unwrap();
@@ -368,7 +491,7 @@ mod tests {
     #[test]
     fn a_table_reads_back_whole_and_refuses_one_without_a_host() {
         let mut table = table_of(&["host", "a"]);
-        table.deal_new_encounter(Party::Random, &mut Lcg(4));
+        table.deal_encounter(Party::Random, &mut Lcg(4));
         table.drop_player("a");
         let json = serde_json::to_string(&table).unwrap();
         let back: Table = serde_json::from_str(&json).unwrap();

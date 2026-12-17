@@ -273,8 +273,9 @@ impl Session {
         }
     }
 
-    /// The host starts an encounter from the lobby, or a new one after an encounter ends. Does
-    /// nothing for a joiner or mid-encounter.
+    /// The host deals the next encounter: from the lobby, or after an encounter ends, going on
+    /// with the expedition after a victory and starting a new one after a defeat. Does nothing
+    /// for a joiner or mid-encounter.
     pub fn deal(&mut self) {
         let Role::Host(host) = &mut self.role else {
             return;
@@ -285,7 +286,7 @@ impl Session {
             .is_none_or(|d| matches!(d.encounter.phase, Phase::Over(_)));
         if between_encounters {
             host.save_finished_encounter();
-            host.table.deal_new_encounter(host.party, &mut host.rng);
+            host.table.deal_encounter(host.party, &mut host.rng);
         }
     }
 
