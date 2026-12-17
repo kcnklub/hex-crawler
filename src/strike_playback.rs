@@ -61,6 +61,7 @@ impl StrikePlayback {
                 number: play.deal.number,
                 encounter,
                 seats: play.deal.seats.clone(),
+                expedition: play.deal.expedition.clone(),
             }),
             close_up: roll.as_ref().and_then(CloseUp::of),
             roll,
@@ -181,7 +182,7 @@ mod tests {
     }
 
     fn deal(table: &mut Table, distance: i32, explorer: UnitId) {
-        table.deal_new_encounter(Party::Random, &mut Zero);
+        table.deal_encounter(Party::Random, &mut Zero);
         let units = vec![
             Unit::new(explorer, Kind::Explorer, h(0)),
             Unit::new(DRONE, Kind::DRONE, h(distance)),

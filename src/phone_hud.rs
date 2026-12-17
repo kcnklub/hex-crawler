@@ -70,6 +70,7 @@ pub fn portrait(screen: Vec2, log_open: bool) -> HudLayout {
                 at: vec2(pad, baseline),
                 size: 15.0 * s,
             },
+            encounter: None,
             threat: TextSpot {
                 at: vec2(84.0 * s, baseline),
                 size: 12.0 * s,
@@ -135,14 +136,18 @@ pub fn landscape(screen: Vec2, log_open: bool) -> HudLayout {
         top_bar,
         top_text: TopText {
             round: TextSpot {
-                at: vec2(pad, 24.0 * s),
+                at: vec2(pad, 20.0 * s),
                 size: 15.0 * s,
             },
+            encounter: Some(TextSpot {
+                at: vec2(pad, 37.0 * s),
+                size: 12.0 * s,
+            }),
             threat: TextSpot {
-                at: vec2(pad, 45.0 * s),
+                at: vec2(pad, 52.0 * s),
                 size: 12.0 * s,
             },
-            rule_y: Some(29.0 * s),
+            rule_y: None,
             turn: None,
         },
         turns: TurnStrip {

@@ -18,6 +18,7 @@ mod encounter;
 mod enemy;
 mod enemy_sheet;
 mod enemy_turn;
+mod expedition;
 mod floor;
 mod hex;
 mod hooks;
