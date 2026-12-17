@@ -1,6 +1,6 @@
 //! How an attack is rolled: hit dice with miss, hit and crit faces, range bands, damage, extra
-//! attacks on high dice, and the rules text for each. Pure; game.rs chooses targets, checks
-//! line of sight and applies damage.
+//! attacks on high dice, what an explorer's defence roll leaves of an attack, and the rules text
+//! for each. Pure; game.rs chooses targets, checks line of sight and applies damage.
 
 use serde::{Deserialize, Serialize};
 
@@ -418,6 +418,16 @@ impl Outcome {
     }
 }
 
+/// What is left of an attack after the defender's roll. A defence hit cancels a hit and
+/// turns a crit into a hit; a defence crit cancels either.
+pub fn after_defence(attack: Outcome, defence: Outcome) -> Outcome {
+    match (attack, defence) {
+        (attack, Outcome::Miss) => attack,
+        (Outcome::Crit, Outcome::Hit) => Outcome::Hit,
+        (_, Outcome::Hit | Outcome::Crit) => Outcome::Miss,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttackRoll {
     /// The face the kept die showed.
@@ -734,5 +744,27 @@ mod tests {
             scoped.rules_lines()[0],
             "  1-3: 1 attack, 4-6: 1 attack, re-roll a miss"
         );
+    }
+
+    #[test]
+    fn a_defence_miss_lets_the_attack_stand_a_hit_cancels_a_hit_and_softens_a_crit() {
+        let table = [
+            ((Miss, Miss), Miss),
+            ((Miss, Hit), Miss),
+            ((Miss, Crit), Miss),
+            ((Hit, Miss), Hit),
+            ((Hit, Hit), Miss),
+            ((Hit, Crit), Miss),
+            ((Crit, Miss), Crit),
+            ((Crit, Hit), Hit),
+            ((Crit, Crit), Miss),
+        ];
+        for ((attack, defence), left) in table {
+            assert_eq!(
+                after_defence(attack, defence),
+                left,
+                "{attack:?} against a {defence:?} defence"
+            );
+        }
     }
 }

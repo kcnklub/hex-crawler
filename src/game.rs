@@ -1,7 +1,7 @@
 //! The rules and state of one game: units, rounds and turn order, the Destiny dice rolled each
-//! round, explorer activations with action dice, abilities and attacks, wounds, how many units
-//! fit on a hex, victory and defeat. Also the real-time delay before each enemy acts; enemy_turn.rs
-//! decides what it does.
+//! round, explorer activations with action dice, abilities and attacks, explorers' defence
+//! rolls, wounds, how many units fit on a hex, victory and defeat. Also the real-time delay
+//! before each enemy acts; enemy_turn.rs decides what it does.
 //! Pure and serialisable: the host runs it and joiners receive copies.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome};
+use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, after_defence};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
@@ -123,6 +123,7 @@ pub enum Role {
     Explorer {
         loadout: Loadout,
         action_dice: usize,
+        defence: Dice,
     },
     Enemy(&'static Card),
 }
@@ -146,6 +147,14 @@ impl Stats {
     pub fn loadout(&self) -> Option<Loadout> {
         match self.role {
             Role::Explorer { loadout, .. } => Some(loadout),
+            Role::Enemy(_) => None,
+        }
+    }
+
+    /// The dice an explorer rolls when an enemy attack lands, or `None` for an enemy.
+    pub fn defence(&self) -> Option<Dice> {
+        match self.role {
+            Role::Explorer { defence, .. } => Some(defence),
             Role::Enemy(_) => None,
         }
     }
@@ -189,6 +198,7 @@ pub fn stats(kind: Kind) -> Stats {
             role: Role::Explorer {
                 loadout: crate::ability::TEST_ABILITIES,
                 action_dice: crate::roster::GENERIC.action_dice,
+                defence: crate::roster::GENERIC.defence,
             },
             color: crate::roster::GENERIC.color,
             label: "T",
@@ -203,6 +213,7 @@ fn character_stats(c: &Character) -> Stats {
         role: Role::Explorer {
             loadout: c.loadout,
             action_dice: c.action_dice,
+            defence: c.defence,
         },
         color: c.color,
         label: c.label,
@@ -284,7 +295,8 @@ impl Wounds {
     }
 }
 
-/// What an enemy hit gives an explorer: a hit gives a wound, a crit a grievous wound.
+/// What an enemy hit gives an explorer once their defence roll is done: a hit gives a wound,
+/// a crit a grievous wound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wound {
     Normal,
@@ -492,6 +504,15 @@ pub enum Throw {
         set_aside: Option<u8>,
         outcome: Outcome,
         reroll: bool,
+    },
+    /// An explorer's defence roll against a landed `attack`: `left` is what the defence leaves
+    /// of it. `set_aside` is the face best of two did not keep.
+    Defence {
+        die: ActionDie,
+        face: u8,
+        set_aside: Option<u8>,
+        attack: Outcome,
+        left: Outcome,
     },
     /// The victim's d20 wound save: `face` plus `bonus` negates the wound at `min_total` or more.
     Save {
@@ -1087,6 +1108,29 @@ impl Game {
                 reroll.roll
             ));
         }
+        if outcome != Outcome::Miss
+            && let Some(defence) = stats(self.unit(victim).unwrap().kind).defence()
+        {
+            let defended = defence.roll(rng);
+            let left = after_defence(outcome, defended.outcome);
+            let result = match (outcome, left) {
+                (_, Outcome::Miss) => "blocks it",
+                (Outcome::Crit, Outcome::Hit) => "turns the crit into a wound",
+                _ => "fails",
+            };
+            self.say(format!(
+                "{victim_label} defends (rolled {}): {result}",
+                defended.roll
+            ));
+            throws.push(Throw::Defence {
+                die: defence.die(),
+                face: defended.roll,
+                set_aside: defended.set_aside,
+                attack: outcome,
+                left,
+            });
+            outcome = left;
+        }
         let save = match outcome {
             Outcome::Miss => None,
             _ => self.roll_wound_save(victim, rng),
@@ -1265,7 +1309,8 @@ mod tests {
     use crate::attack::Reach;
     use crate::board::{Cell, Terrain};
     use crate::enemy_turn::testing::{
-        d6, d20, enemy_wounds, h, hurt, line_board, logged, out_of_wounds, wounded, wounds,
+        acts, d6, d20, defence, enemy_wounds, h, hurt, line_board, logged, out_of_wounds, table,
+        wounded, wounds,
     };
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
@@ -2043,7 +2088,10 @@ mod tests {
             Unit::new(2, Kind::DRONE, h(1)).in_group(1),
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
-        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(10), d6(5)]));
+        game.update(
+            ENEMY_DELAY + 0.1,
+            &mut Script(vec![d20(10), d6(5), defence(1)]),
+        );
         game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.phase, Phase::Defeat);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
@@ -2115,6 +2163,50 @@ mod tests {
         game.wound(1, Wound::Normal);
         assert!(game.unit(1).is_none());
         assert_eq!(game.threat.level(), 0);
+    }
+
+    #[test]
+    fn a_defence_success_cancels_an_enemy_hit_and_turns_a_crit_into_a_normal_wound() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(1)),
+        ];
+        let mut game = table(line_board(12), units);
+        acts(
+            &mut game,
+            2,
+            vec![d20(10), d6(5), defence(5), d6(6), defence(6)],
+        );
+        assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
+        assert!(logged(&game, "Explorer 1 defends (rolled 5): blocks it"));
+        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 6)"));
+        assert!(logged(
+            &game,
+            "Explorer 1 defends (rolled 6): turns the crit into a wound"
+        ));
+        assert_eq!(wounds(&game, 1), (1, 0));
+        let defences: Vec<_> = game
+            .strikes
+            .iter()
+            .flat_map(|s| &s.throws)
+            .filter(|t| matches!(t, Throw::Defence { .. }))
+            .copied()
+            .collect();
+        let defence = |face, attack, left| Throw::Defence {
+            die: ActionDie::D8,
+            face,
+            set_aside: None,
+            attack,
+            left,
+        };
+        assert_eq!(
+            defences,
+            [
+                defence(5, Outcome::Hit, Outcome::Miss),
+                defence(6, Outcome::Crit, Outcome::Hit),
+            ],
+            "each defence roll is in the roll banner"
+        );
     }
 
     fn explorer_attacking_cultists_at(cultists: &[i32]) -> Game {

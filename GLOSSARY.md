@@ -32,13 +32,17 @@ _Avoid_: alert level, danger
 
 **Wound**:
 One hurt a unit has taken. Every unit can take a set number of wounds: an explorer as many as their action dice, an enemy as many as its card's max wounds. An enemy is destroyed when it has taken them all.
-For an explorer, each wound costs one die when they next activate, and an enemy hit gives exactly one wound. An explorer who has taken every wound stays on the board with no dice; the next hit removes them. The Heal abilities remove an explorer's normal wounds.
+For an explorer, each wound costs one die when they next activate, and an enemy hit that gets past their defence roll gives exactly one wound. An explorer who has taken every wound stays on the board with no dice; the next hit removes them. The Heal abilities remove an explorer's normal wounds.
 An explorer's attack gives an enemy as many wounds as its damage.
 _Avoid_: hp, health
 
 **Grievous wound**:
-The wound an enemy crit gives: one wound, never more. It costs a die like any wound, but the Heal abilities cannot remove it.
+The wound an enemy crit gives when the explorer's defence roll fails: one wound, never more. It costs a die like any wound, but the Heal abilities cannot remove it.
 _Avoid_: crit damage, critical wound
+
+**Defence roll**:
+The roll an explorer makes when an enemy attack hits or crits them, with their character's defence dice. Each die reads like an attack die: a miss fails, a hit is a success, a crit a crit success. A success cancels a hit and turns a crit into a normal wound; a crit success cancels either. Enemies make no defence roll; some have a wound save on their card instead.
+_Avoid_: armour save, block, defense
 
 ## Dice
 

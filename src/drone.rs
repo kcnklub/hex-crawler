@@ -216,7 +216,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(3)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(4), d6(5)]);
+        acts(&mut game, 3, vec![d20(4), d6(5), defence(1)]);
         assert!(logged(&game, "Spindle Drone 3 rolls 4 (Close): Aim"));
         assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((0, 0), (1, 0)));
     }
@@ -228,7 +228,7 @@ mod tests {
             Unit::new(2, Kind::DRONE, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(20), d6(1), d6(7)]);
+        acts(&mut game, 2, vec![d20(20), d6(1), d6(7), defence(1)]);
         assert!(logged(&game, "Spindle Drone 2 rolls 20 (Engaged): Alert"));
         assert!(logged(&game, "Threat level rises to 1"));
         assert_eq!(game.threat.level(), 1);
@@ -247,7 +247,11 @@ mod tests {
         ];
         let mut game = table(line_board(12), units);
         game.threat = Threat::try_from(3).unwrap();
-        acts(&mut game, 2, vec![d20(20), d6(1), d6(9), d6(5)]);
+        acts(
+            &mut game,
+            2,
+            vec![d20(20), d6(1), d6(9), defence(1), d6(5), defence(1)],
+        );
         assert!(logged(
             &game,
             "Spindle Drone 2 misses Explorer 1 (rolled 1)"
@@ -270,7 +274,7 @@ mod tests {
         ];
         let mut game = table(line_board(12), units);
         game.threat = Threat::try_from(1).unwrap();
-        acts(&mut game, 2, vec![d20(10), d6(7), d6(4)]);
+        acts(&mut game, 2, vec![d20(10), d6(7), defence(1), d6(4)]);
         assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"));
         assert!(logged(
             &game,
@@ -286,13 +290,13 @@ mod tests {
             Unit::new(2, Kind::DRONE, h(1)),
         ];
         let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(5)]);
+        acts(&mut game, 2, vec![d20(1), d6(5), defence(1)]);
         assert_eq!(
             wounds(&game, 1),
             (3, 1),
             "the last wound leaves them standing"
         );
-        acts(&mut game, 2, vec![d20(1), d6(5)]);
+        acts(&mut game, 2, vec![d20(1), d6(5), defence(1)]);
         assert!(game.unit(1).is_none());
         assert!(logged(
             &game,
