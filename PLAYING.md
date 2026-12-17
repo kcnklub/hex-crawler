@@ -141,6 +141,13 @@ A Negavolt Cultist jabs an explorer it can see next to it with its Electro-Goad,
 attack. A hit deals 1 damage and a crit 2. It is large, so a hex holds only one. Destroying a
 Negavolt Cultist does not raise the threat level.
 
+## Your stats
+
+When a game ends, the host's copy saves its stats in the `hex-crawler-stats` folder next to the
+game file, one file per game, named by the time it ended, the game's number at that table and
+whether it was a victory or a defeat. `summary.total` near the top counts what each explorer
+and enemy kind did over the whole game; `summary.rounds` counts the same round by round.
+
 ## If the game closes by itself
 
 Look for `hex-crawler-crash.log` next to the game file and send it to whoever made your copy.

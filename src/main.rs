@@ -30,6 +30,7 @@ mod roll_banner;
 mod roster;
 mod session;
 mod sky;
+mod stats;
 mod table;
 mod ur_ghul;
 mod view;
@@ -248,8 +249,8 @@ async fn play() {
             None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
-            Choice::Alone(me, party) => Session::local(me, party, seed()),
-            Choice::Host(me, party) => match Session::host(me, party, seed(), port) {
+            Choice::Alone(me, party) => Session::local(me, party, seed(), stats_dir()),
+            Choice::Host(me, party) => match Session::host(me, party, seed(), port, stats_dir()) {
                 Ok(session) => session,
                 Err(error) => {
                     menu.set_notice(format!("Could not host on port {port}: {error}"));
@@ -304,6 +305,20 @@ fn seed() -> u64 {
         .unwrap_or_else(clock);
     eprintln!("seed {seed}");
     seed
+}
+
+/// Where the host saves each finished game's stats: `HEX_CRAWLER_STATS_DIR`, else a
+/// `hex-crawler-stats` folder beside the executable. `None` when neither is known.
+fn stats_dir() -> Option<std::path::PathBuf> {
+    match std::env::var_os("HEX_CRAWLER_STATS_DIR") {
+        Some(dir) => Some(dir.into()),
+        None => Some(
+            std::env::current_exe()
+                .ok()?
+                .parent()?
+                .join("hex-crawler-stats"),
+        ),
+    }
 }
 
 /// Screenshot hook: put the second explorer on the first one's hex.
@@ -571,7 +586,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
         .or_else(|| game.units.iter().map(|u| u.id).find(|&id| explorer(id)))
         .and_then(|id| game.unit(id))
         .expect("an explorer");
-    let (label, pos) = (attacker.label(), attacker.pos);
+    let (id, pos) = (attacker.id, attacker.pos);
     let attack = (stats(attacker.kind).loadout().into_iter())
         .flat_map(|l| l.abilities())
         .find_map(|a| match a.effect {
@@ -588,7 +603,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
         .rev()
         .find_map(|d| attack.table.dice_at(d))
         .expect("dice at some distance");
-    game.strike(&label, victim, attack, dice, false, &mut Always(face));
+    game.strike(id, victim, attack, dice, false, &mut Always(face));
 }
 
 /// One table, from its first frame until Esc (`None`) or the host's table ending for this
