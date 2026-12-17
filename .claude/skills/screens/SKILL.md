@@ -7,8 +7,9 @@ description: "See the game running: screenshots of the current checkout. Use to 
 
 `scripts/screens.sh` builds the checkout in release mode and saves the Play screen, HUD
 included, at each camera pose. With `--all-screens` it also saves the menu, the menu with Join
-open, the character select screen, the lobby, the Play screen with a die selected and with
-the log drawer open, both end banners, and the stats card.
+open, the character select screen, the lobby, the Play screen with a die selected, with an
+ability card chosen, with the pay banner open and with the log drawer open, both end banners,
+and the stats card.
 
 1. Run `scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--headless|--window] [--out DIR] [pose ...]`.
    - Each pose is `yaw,pitch,zoom` (yaw and pitch in degrees, zoom a multiplier). The defaults
@@ -20,6 +21,8 @@ the log drawer open, both end banners, and the stats card.
      opens a normal window for about a second per shot. `--window` forces that.
    - `--all-screens` adds `screen-menu`, `screen-join`, `screen-select`, `screen-lobby`,
      `screen-play-die` (own die 1 selected, so the ready ability cards are raised),
+     `screen-play-card` (card 1 chosen card first, so the board lights its targets),
+     `screen-play-pay` (card 1 and its first target chosen, so the pay banner lists the dice),
      `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory`, `screen-defeat`,
      `screen-stats` (a victory's stats, whole game) and `screen-stats-round` (a defeat's stats,
      round 2) after the pose shots.
@@ -50,6 +53,9 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
   free port.
 - `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the ability
   cards show each one's state.
+- `HEX_CRAWLER_CARD=<n>[,target]` chooses ability card n, from 0, card first once an
+  explorer is active. With `target` it also chooses the card's first target, so the pay
+  banner opens.
 - `HEX_CRAWLER_LOG_OPEN` starts with the log drawer open.
 - `HEX_CRAWLER_END=victory|defeat` starts the solo game already over, to see the banner. It
   first records three rounds of made-up attacks, wounds and a heal by the units on the board,

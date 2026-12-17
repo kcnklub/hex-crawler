@@ -81,6 +81,10 @@ if [[ -n $all_screens ]]; then
   done
   shoot screen-play-die "play, die 1 selected" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
+  shoot screen-play-card "play, card 1 chosen" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_CARD=0
+  shoot screen-play-pay "play, card 1 and a target chosen" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_CARD=0,target
   shoot screen-play-log "play, log drawer open and scrolled up 3 rows" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_OPEN=1 HEX_CRAWLER_LOG_SCROLL=3
   for end in victory defeat; do
