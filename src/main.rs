@@ -16,6 +16,7 @@ mod encounter;
 mod enemy;
 mod enemy_sheet;
 mod enemy_turn;
+mod expedition;
 mod floor;
 mod hex;
 mod hud;
@@ -930,6 +931,7 @@ async fn run_table(
                             number: play.deal.number,
                             encounter,
                             seats: play.deal.seats.clone(),
+                            expedition: play.deal.expedition.clone(),
                         }
                     });
                 let drawn = Play {
