@@ -8,7 +8,7 @@ use macroquad::prelude::*;
 
 use crate::assets;
 use crate::baked::{Chunks, Glb, Source, hash, mipmapped_texture};
-use crate::game::Game;
+use crate::encounter::Encounter;
 use crate::hex::Hex;
 use crate::lighting::{Emitter, Lighting};
 use crate::view::world_of;
@@ -47,8 +47,8 @@ impl FloorModels {
 
     /// Draws a floor tile on every hex, rebuilding the tiles only when the board changes.
     /// Leaves the non-glowing lit material selected.
-    pub fn draw(&self, game: &Game, lighting: &Lighting) {
-        let cells: Vec<(Hex, u8)> = game.board.cells().map(|(h, c)| (h, c.piece)).collect();
+    pub fn draw(&self, encounter: &Encounter, lighting: &Lighting) {
+        let cells: Vec<(Hex, u8)> = encounter.board.cells().map(|(h, c)| (h, c.piece)).collect();
         if *self.built_for.borrow() != cells {
             let mut chunks = self.chunks.borrow_mut();
             chunks.clear();

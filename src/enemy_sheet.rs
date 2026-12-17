@@ -4,9 +4,9 @@
 
 use crate::attack::{Attack, Reach};
 use crate::drone::Threat;
+use crate::encounter::Size;
 use crate::enemy::{Card, Weapon};
 use crate::enemy_turn::{Action, Step};
-use crate::game::Size;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sheet {

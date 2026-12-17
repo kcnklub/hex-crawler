@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, MAX_ABILITIES, Target};
 use crate::attack::Chance;
+use crate::encounter::{AbilityUse, DESTINY_DICE, DieRef, Encounter, Turn, UnitId, stats};
 use crate::enemy::Card;
-use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Turn, UnitId, stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::stats::{Finished, Summary, Tally};
@@ -290,14 +290,15 @@ impl HudLayout {
     /// and its card's rect. A turn whose units are all gone is not shown and takes no room.
     pub fn initiative_cards<'a>(
         &self,
-        game: &'a Game,
+        encounter: &'a Encounter,
     ) -> impl Iterator<Item = (usize, Turn, Rect)> + 'a {
         let s = self.scale;
-        game.round
+        encounter
+            .round
             .order
             .iter()
             .enumerate()
-            .filter(|&(_, &turn)| !game.members(turn).is_empty())
+            .filter(|&(_, &turn)| !encounter.members(turn).is_empty())
             .enumerate()
             .map(move |(slot, (i, &turn))| {
                 let x = 150.0 * s + slot as f32 * 58.0 * s;
@@ -306,15 +307,19 @@ impl HudLayout {
     }
 
     /// The enemy card behind the initiative card under `mouse`, with that card's rect.
-    pub fn hovered_enemy(&self, game: &Game, mouse: Vec2) -> Option<(&'static Card, Rect)> {
+    pub fn hovered_enemy(
+        &self,
+        encounter: &Encounter,
+        mouse: Vec2,
+    ) -> Option<(&'static Card, Rect)> {
         let (_, turn, rect) = self
-            .initiative_cards(game)
+            .initiative_cards(encounter)
             .find(|(_, _, r)| r.contains(mouse))?;
-        let card = stats(game.members(turn).first()?.kind).card()?;
+        let card = stats(encounter.members(turn).first()?.kind).card()?;
         Some((card, rect))
     }
 
-    /// The end banner. `you_deal` when this window starts the next game, which adds the play
+    /// The end banner. `you_deal` when this window starts the next encounter, which adds the play
     /// again button beside the stats button.
     pub fn banner(&self, you_deal: bool) -> Banner {
         let s = self.scale;
@@ -441,7 +446,7 @@ impl HudLayout {
 }
 
 /// Seconds for a card to cover about two thirds of the way to where it is going.
-/// What this window shows over a finished game: the banner, or the stats at one page. Each
+/// What this window shows over a finished encounter: the banner, or the stats at one page. Each
 /// window keeps its own; opening and closing the stats never reaches the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EndView {
@@ -450,7 +455,7 @@ pub enum EndView {
     Stats(StatsPage),
 }
 
-/// The whole game's totals, or one round's counts by its index from 0.
+/// The whole encounter's totals, or one round's counts by its index from 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatsPage {
     #[default]
@@ -467,12 +472,12 @@ pub enum EndInput {
     Show(StatsPage),
     Next,
     Previous,
-    /// The play again button: deals the next game, as R does.
+    /// The play again button: deals the next encounter, as R does.
     PlayAgain,
 }
 
 impl EndView {
-    /// The view after `input`, for a game of `rounds` rounds. Next and Previous stop at the
+    /// The view after `input`, for an encounter of `rounds` rounds. Next and Previous stop at the
     /// last round and at the totals.
     pub fn after(self, input: EndInput, rounds: usize) -> EndView {
         let EndView::Stats(page) = self else {
@@ -508,8 +513,8 @@ impl StatsPage {
     }
 }
 
-/// The card over the board's centre when a game ends, the button on it that opens the stats,
-/// and the play again button for the window that starts the next game.
+/// The card over the board's centre when a encounter ends, the button on it that opens the stats,
+/// and the play again button for the window that starts the next encounter.
 #[derive(Clone, Copy, Debug)]
 pub struct Banner {
     pub card: Rect,
@@ -710,23 +715,23 @@ pub enum AbilityState {
 }
 
 /// One state per loadout slot of the active explorer, in loadout order. Empty outside an
-/// explorer's activation. `uses` is `game.uses()`, and `hovered` is the card under the cursor.
+/// explorer's activation. `uses` is `encounter.uses()`, and `hovered` is the card under the cursor.
 pub fn ability_states(
-    game: &Game,
+    encounter: &Encounter,
     uses: &[AbilityUse],
     pick: CardPick,
     hovered: Option<usize>,
 ) -> Vec<AbilityState> {
-    let Some(loadout) = game.active_loadout() else {
+    let Some(loadout) = encounter.active_loadout() else {
         return Vec::new();
     };
-    let die = game.selected_value();
+    let die = encounter.selected_value();
     (loadout.abilities().iter().enumerate())
         .map(|(slot, ability)| match die {
             _ if pick.ability() == Some(slot) => AbilityState::Chosen,
             None if hovered != Some(slot) => AbilityState::NoDieSelected,
-            None if game.dice_paying(slot).is_empty() => AbilityState::TooLow,
-            None if game.uses_of(slot).is_empty() => AbilityState::NoTarget,
+            None if encounter.dice_paying(slot).is_empty() => AbilityState::TooLow,
+            None if encounter.uses_of(slot).is_empty() => AbilityState::NoTarget,
             None => AbilityState::Ready,
             Some(value) if !ability.can_pay(value) => AbilityState::TooLow,
             Some(_) if uses.iter().any(|u| u.ability == slot) => AbilityState::Ready,
@@ -758,13 +763,13 @@ pub enum Command {
 }
 
 impl Command {
-    pub fn apply(self, game: &mut Game, rng: &mut impl Rng) {
+    pub fn apply(self, encounter: &mut Encounter, rng: &mut impl Rng) {
         // Invalid commands are ignored; the highlights already show what is legal.
         match self {
-            Command::SelectDie(die) => game.select_die(die),
-            Command::EndActivation => game.end_activation(rng),
-            Command::Use(chosen) => drop(game.use_ability(chosen, rng)),
-            Command::UseWith { die, chosen } => drop(game.use_ability_with(die, chosen, rng)),
+            Command::SelectDie(die) => encounter.select_die(die),
+            Command::EndActivation => encounter.end_activation(rng),
+            Command::Use(chosen) => drop(encounter.use_ability(chosen, rng)),
+            Command::UseWith { die, chosen } => drop(encounter.use_ability_with(die, chosen, rng)),
         }
     }
 }
@@ -786,8 +791,8 @@ pub enum CardPick {
 }
 
 /// Whether the active explorer's ability in `slot` has a target and a die that can pay it.
-fn usable(game: &Game, slot: usize) -> bool {
-    !game.uses_of(slot).is_empty() && !game.dice_paying(slot).is_empty()
+fn usable(encounter: &Encounter, slot: usize) -> bool {
+    !encounter.uses_of(slot).is_empty() && !encounter.dice_paying(slot).is_empty()
 }
 
 impl CardPick {
@@ -801,26 +806,26 @@ impl CardPick {
     }
 
     /// What the board offers this frame: the chosen card's targets, else the selected die's.
-    pub fn uses(self, game: &Game) -> Vec<AbilityUse> {
+    pub fn uses(self, encounter: &Encounter) -> Vec<AbilityUse> {
         match self.ability() {
-            Some(slot) => game.uses_of(slot),
-            None => game.uses(),
+            Some(slot) => encounter.uses_of(slot),
+            None => encounter.uses(),
         }
     }
 
     /// The pick, or `None` once it no longer applies: off your turn, another unit acting, the
     /// card left with no target or no die to pay it, or the chosen target out of its reach.
-    pub fn checked(self, game: &Game, yours: bool) -> CardPick {
+    pub fn checked(self, encounter: &Encounter, yours: bool) -> CardPick {
         let explorer = match self {
             CardPick::None => return self,
             CardPick::Card { explorer, .. } | CardPick::Target { explorer, .. } => explorer,
         };
         let slot = self.ability().expect("a chosen card");
         let target_kept = match self {
-            CardPick::Target { chosen, .. } => game.uses_of(slot).contains(&chosen),
+            CardPick::Target { chosen, .. } => encounter.uses_of(slot).contains(&chosen),
             _ => true,
         };
-        let kept = yours && game.active_unit() == Some(explorer) && usable(game, slot);
+        let kept = yours && encounter.active_unit() == Some(explorer) && usable(encounter, slot);
         if kept && target_kept {
             self
         } else {
@@ -829,15 +834,15 @@ impl CardPick {
     }
 
     /// What a left click on `aim` does: the next pick and the command to send. `aim` was
-    /// resolved with `self.uses(game)`.
-    pub fn click(self, aim: Aim, game: &Game) -> (CardPick, Option<Command>) {
+    /// resolved with `self.uses(encounter)`.
+    pub fn click(self, aim: Aim, encounter: &Encounter) -> (CardPick, Option<Command>) {
         let explorer = match self {
             CardPick::None => None,
             CardPick::Card { explorer, .. } | CardPick::Target { explorer, .. } => Some(explorer),
         };
         match (aim, explorer) {
-            (Aim::Hud(HudHit::Card(slot)), _) => (self.after_card(slot, game), None),
-            (Aim::Hud(HudHit::PayDie(i)), _) => match (self, self.paying(game).get(i)) {
+            (Aim::Hud(HudHit::Card(slot)), _) => (self.after_card(slot, encounter), None),
+            (Aim::Hud(HudHit::PayDie(i)), _) => match (self, self.paying(encounter).get(i)) {
                 (CardPick::Target { chosen, .. }, Some(&die)) => {
                     (CardPick::None, Some(Command::UseWith { die, chosen }))
                 }
@@ -858,12 +863,12 @@ impl CardPick {
 
     /// Clicking the card in `slot`: the chosen card again puts it back, and a usable card is
     /// chosen in place of any other.
-    fn after_card(self, slot: usize, game: &Game) -> CardPick {
+    fn after_card(self, slot: usize, encounter: &Encounter) -> CardPick {
         if self.ability() == Some(slot) {
             return CardPick::None;
         }
-        match game.active_unit() {
-            Some(explorer) if usable(game, slot) => CardPick::Card {
+        match encounter.active_unit() {
+            Some(explorer) if usable(encounter, slot) => CardPick::Card {
                 explorer,
                 ability: slot,
             },
@@ -872,21 +877,21 @@ impl CardPick {
     }
 
     /// The dice the pay banner offers, once a target is chosen.
-    pub fn paying(self, game: &Game) -> Vec<DieRef> {
+    pub fn paying(self, encounter: &Encounter) -> Vec<DieRef> {
         match self {
-            CardPick::Target { chosen, .. } => game.dice_paying(chosen.ability),
+            CardPick::Target { chosen, .. } => encounter.dice_paying(chosen.ability),
             _ => Vec::new(),
         }
     }
 
     /// The pay banner's line, as in "Flamer on Ur-Ghul: pick a die".
-    pub fn banner_line(self, game: &Game) -> Option<String> {
+    pub fn banner_line(self, encounter: &Encounter) -> Option<String> {
         let CardPick::Target { chosen, .. } = self else {
             return None;
         };
-        let name = game.active_loadout()?.get(chosen.ability)?.name;
+        let name = encounter.active_loadout()?.get(chosen.ability)?.name;
         let on = match chosen.target {
-            Target::Unit(id) => format!("on {}", stats(game.unit(id)?.kind).name),
+            Target::Unit(id) => format!("on {}", stats(encounter.unit(id)?.kind).name),
             Target::Hex(_) => "to that hex".to_string(),
         };
         Some(format!("{name} {on}: pick a die"))
@@ -942,13 +947,13 @@ fn use_under(
     pick: Pick,
     uses: &[AbilityUse],
     held: Option<usize>,
-    game: &Game,
+    encounter: &Encounter,
 ) -> Option<AbilityUse> {
     let (unit, hex) = match pick {
-        Pick::Unit(id) => (Some(Target::Unit(id)), game.unit(id)?.pos),
+        Pick::Unit(id) => (Some(Target::Unit(id)), encounter.unit(id)?.pos),
         Pick::Hex(h) => (None, h),
     };
-    let on_hex = game
+    let on_hex = encounter
         .stacks()
         .remove(&hex)
         .unwrap_or_default()
@@ -971,27 +976,27 @@ fn use_under(
 impl Aim {
     /// HUD first (it is drawn on top), then cards, then ground. Only meaningful on the
     /// explorer's activation; in any other phase every click is ignored. `uses` is
-    /// `game.uses()`, and `held` is the loadout slot whose key is down.
+    /// `encounter.uses()`, and `held` is the loadout slot whose key is down.
     pub fn resolve(
         mouse: Vec2,
         hud: &HudLayout,
         view: &View,
-        game: &Game,
+        encounter: &Encounter,
         uses: &[AbilityUse],
         held: Option<usize>,
     ) -> Aim {
-        if game.active_loadout().is_none() {
+        if encounter.active_loadout().is_none() {
             return Aim::Nothing;
         }
         if let Some(hit) = hud.hit(mouse) {
             return Aim::Hud(hit);
         }
-        let Some(pick) = view.pick(mouse, game) else {
+        let Some(pick) = view.pick(mouse, encounter) else {
             return Aim::Nothing;
         };
         Aim::Board {
             pick,
-            chosen: use_under(pick, uses, held, game),
+            chosen: use_under(pick, uses, held, encounter),
         }
     }
 
@@ -1026,7 +1031,7 @@ impl Aim {
 
     /// The roll a click here would make: the attack chosen against the unit under the cursor,
     /// its distance from the active explorer, and the chances for that distance.
-    pub fn odds(self, game: &Game) -> Option<TargetOdds> {
+    pub fn odds(self, encounter: &Encounter) -> Option<TargetOdds> {
         let Aim::Board {
             chosen: Some(chosen),
             ..
@@ -1037,12 +1042,12 @@ impl Aim {
         let Target::Unit(id) = chosen.target else {
             return None;
         };
-        let ability = game.active_loadout()?.get(chosen.ability)?;
+        let ability = encounter.active_loadout()?.get(chosen.ability)?;
         let Effect::Attack(attack) = ability.effect else {
             return None;
         };
-        let from = game.unit(game.active_unit()?)?.pos;
-        let distance = from.distance(game.unit(id)?.pos);
+        let from = encounter.unit(encounter.active_unit()?)?.pos;
+        let distance = from.distance(encounter.unit(id)?.pos);
         let dice = attack.table.dice_at(distance)?;
         Some(TargetOdds {
             ability: chosen.ability,
@@ -1056,7 +1061,7 @@ impl Aim {
     /// unit, as in "Flamer, 2 hexes: 67% hit, 33% crit"; then each other ability that fits the
     /// same target with the key to hold for it, as in "hold C: Heavy attack". Empty when a
     /// click does nothing.
-    pub fn label(self, uses: &[AbilityUse], game: &Game) -> Vec<String> {
+    pub fn label(self, uses: &[AbilityUse], encounter: &Encounter) -> Vec<String> {
         let Aim::Board {
             chosen: Some(chosen),
             ..
@@ -1064,11 +1069,11 @@ impl Aim {
         else {
             return Vec::new();
         };
-        let Some(abilities) = game.active_loadout().map(|l| l.abilities()) else {
+        let Some(abilities) = encounter.active_loadout().map(|l| l.abilities()) else {
             return Vec::new();
         };
         let name = abilities[chosen.ability].name;
-        let first = match self.odds(game) {
+        let first = match self.odds(encounter) {
             Some(o) => format!(
                 "{name}, {}: {}% hit, {}% crit",
                 hexes(o.distance),
@@ -1113,8 +1118,8 @@ pub fn wrap(line: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<Stri
 mod tests {
     use super::*;
     use crate::board::Board;
+    use crate::encounter::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
     use crate::enemy_turn::testing::wounded;
-    use crate::game::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
     use crate::hex::Hex;
     use crate::rng::doubles::{Script, Zero};
     use crate::view::{
@@ -1131,18 +1136,19 @@ mod tests {
         (2560.0, 1440.0),
     ];
 
-    /// Explorer id 2 acts first under the all-zero rng (shuffle swaps it to the front); every die is a 1.
-    fn explorer_turn() -> Game {
+    /// Explorer id 2 acts first under the all-zero rng (shuffle swaps it to the front); every die
+    /// is a 1.
+    fn explorer_turn() -> Encounter {
         let units = vec![
             Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
         ];
-        let game = Game::with_units(Board::dungeon(), units, &mut Zero);
+        let encounter = Encounter::with_units(Board::dungeon(), units, &mut Zero);
         assert!(matches!(
-            game.phase,
+            encounter.phase,
             Phase::ExplorerActivation { unit: 2, .. }
         ));
-        game
+        encounter
     }
 
     const MOVE_SLOT: usize = 0;
@@ -1152,51 +1158,54 @@ mod tests {
     const TEST_HEAL_SLOT: usize = 3;
 
     /// Unit 2 is active holding one selected die of `value`.
-    fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Game {
-        let mut game = Game::with_units(Board::dungeon(), units, &mut Zero);
+    fn explorer_2_holds(units: Vec<Unit>, value: u8) -> Encounter {
+        let mut encounter = Encounter::with_units(Board::dungeon(), units, &mut Zero);
         let dice = vec![Die {
             value,
             spent: false,
         }];
-        game.phase = Phase::ExplorerActivation {
+        encounter.phase = Phase::ExplorerActivation {
             unit: 2,
             dice,
             selected_die: Some(DieRef::Own(0)),
             destiny_spent: 0,
         };
-        game
+        encounter
     }
 
-    fn default_view(game: &Game) -> (HudLayout, View) {
+    fn default_view(encounter: &Encounter) -> (HudLayout, View) {
         let hud = HudLayout::new(vec2(1280.0, 800.0), false);
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         (
             hud,
-            OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas()),
+            OrbitCamera::framed(&f, &encounter.board, hud.canvas()).view(&f, hud.canvas()),
         )
     }
 
     /// The pixel a player clicks to pick unit `id`: partway up its card.
-    fn card_px(game: &Game, view: &View, id: UnitId) -> Vec2 {
-        let p = placements(game).into_iter().find(|p| p.id == id).unwrap();
+    fn card_px(encounter: &Encounter, view: &View, id: UnitId) -> Vec2 {
+        let p = placements(encounter)
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
         view.project(p.base + vec3(0.0, 0.6 * card_height(p.radius), 0.0))
             .unwrap()
     }
 
     /// A pixel on the ground of `h` that no card covers.
-    fn ground_px(game: &Game, view: &View, h: Hex) -> Vec2 {
+    fn ground_px(encounter: &Encounter, view: &View, h: Hex) -> Vec2 {
         (0..6)
             .map(|k| {
                 view.project(hex_corner(world_of(h), k, 0.8 * crate::view::HEX_R))
                     .unwrap()
             })
-            .find(|&p| view.pick(p, game) == Some(Pick::Hex(h)))
+            .find(|&p| view.pick(p, encounter) == Some(Pick::Hex(h)))
             .expect("a corner of the tile shows ground")
     }
 
-    fn aim_at(game: &Game, p: Vec2, held: Option<usize>) -> Aim {
-        let (hud, view) = default_view(game);
-        Aim::resolve(p, &hud, &view, game, &game.uses(), held)
+    fn aim_at(encounter: &Encounter, p: Vec2, held: Option<usize>) -> Aim {
+        let (hud, view) = default_view(encounter);
+        Aim::resolve(p, &hud, &view, encounter, &encounter.uses(), held)
     }
 
     fn use_on(ability: usize, target: Target) -> Option<Command> {
@@ -1210,17 +1219,17 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, Hex::from_offset(12, 1)),
             Unit::new(3, Kind::NEGAVOLT, Hex::from_offset(12, 3)),
         ];
-        let game = Game::with_units(Board::dungeon(), units, &mut Zero);
+        let encounter = Encounter::with_units(Board::dungeon(), units, &mut Zero);
         for size in SIZES {
             let hud = HudLayout::new(vec2(size.0, size.1), false);
             let cards: Vec<(Turn, Rect)> = hud
-                .initiative_cards(&game)
+                .initiative_cards(&encounter)
                 .map(|(_, t, r)| (t, r))
                 .collect();
             assert_eq!(cards.len(), 3);
             for &(turn, rect) in &cards {
-                let unit = game.members(turn)[0];
-                let hovered = hud.hovered_enemy(&game, rect.center());
+                let unit = encounter.members(turn)[0];
+                let hovered = hud.hovered_enemy(&encounter, rect.center());
                 assert_eq!(hovered.map(|(c, _)| c), stats(unit.kind).card());
                 assert_eq!(
                     hovered.map(|(_, r)| r),
@@ -1239,7 +1248,7 @@ mod tests {
                     "{size:?}: under the top bar"
                 );
             }
-            assert_eq!(hud.hovered_enemy(&game, vec2(5.0, 5.0)), None);
+            assert_eq!(hud.hovered_enemy(&encounter, vec2(5.0, 5.0)), None);
         }
     }
 
@@ -1267,29 +1276,29 @@ mod tests {
             Unit::new(2, Kind::Explorer, start),
             Unit::new(3, Kind::Explorer, dest),
         ];
-        let mut game = explorer_2_holds(units, 6);
-        let (_, view) = default_view(&game);
+        let mut encounter = explorer_2_holds(units, 6);
+        let (_, view) = default_view(&encounter);
         let move_there = use_on(MOVE_SLOT, Target::Hex(dest));
         assert_eq!(
-            aim_at(&game, card_px(&game, &view, 3), None).click(),
+            aim_at(&encounter, card_px(&encounter, &view, 3), None).click(),
             move_there
         );
-        let cmd = aim_at(&game, ground_px(&game, &view, dest), None).click();
+        let cmd = aim_at(&encounter, ground_px(&encounter, &view, dest), None).click();
         assert_eq!(cmd, move_there);
-        cmd.unwrap().apply(&mut game, &mut Zero);
-        assert_eq!(game.unit(2).unwrap().pos, dest);
+        cmd.unwrap().apply(&mut encounter, &mut Zero);
+        assert_eq!(encounter.unit(2).unwrap().pos, dest);
     }
 
     /// What a left click at `p` does to `pick`, aiming with the uses `pick` offers.
     fn click_at(
         pick: CardPick,
-        game: &Game,
+        encounter: &Encounter,
         hud: &HudLayout,
         p: Vec2,
     ) -> (CardPick, Option<Command>) {
-        let (_, view) = default_view(game);
-        let aim = Aim::resolve(p, hud, &view, game, &pick.uses(game), None);
-        pick.click(aim, game)
+        let (_, view) = default_view(encounter);
+        let aim = Aim::resolve(p, hud, &view, encounter, &pick.uses(encounter), None);
+        pick.click(aim, encounter)
     }
 
     fn card_hit(slot: usize) -> Aim {
@@ -1298,49 +1307,49 @@ mod tests {
 
     #[test]
     fn clicking_a_usable_card_chooses_it_and_clicking_it_again_puts_it_back() {
-        let game = explorer_turn();
+        let encounter = explorer_turn();
         let chosen = CardPick::Card {
             explorer: 2,
             ability: MOVE_SLOT,
         };
         assert_eq!(
-            CardPick::None.click(card_hit(MOVE_SLOT), &game),
+            CardPick::None.click(card_hit(MOVE_SLOT), &encounter),
             (chosen, None)
         );
         assert_eq!(
-            chosen.click(card_hit(MOVE_SLOT), &game),
+            chosen.click(card_hit(MOVE_SLOT), &encounter),
             (CardPick::None, None)
         );
         assert_eq!(
-            CardPick::None.click(card_hit(ATTACK_SLOT), &game),
+            CardPick::None.click(card_hit(ATTACK_SLOT), &encounter),
             (CardPick::None, None),
             "every die is a 1, too low to attack, and the drone is out of reach"
         );
         assert_eq!(
-            chosen.click(card_hit(ATTACK_SLOT), &game),
+            chosen.click(card_hit(ATTACK_SLOT), &encounter),
             (chosen, None),
             "an unusable card leaves the chosen one"
         );
         assert_eq!(
-            ability_states(&game, &game.uses(), chosen, None)[MOVE_SLOT],
+            ability_states(&encounter, &encounter.uses(), chosen, None)[MOVE_SLOT],
             AbilityState::Chosen
         );
     }
 
     #[test]
     fn a_chosen_card_lights_its_targets_and_a_target_then_a_banner_die_uses_it() {
-        let mut game = explorer_turn();
-        let (hud, view) = default_view(&game);
+        let mut encounter = explorer_turn();
+        let (hud, view) = default_view(&encounter);
         let dest = Hex::from_offset(3, 1);
-        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &game).0;
-        assert!(game.uses().is_empty(), "no die is selected");
+        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &encounter).0;
+        assert!(encounter.uses().is_empty(), "no die is selected");
         assert!(
-            pick.uses(&game)
+            pick.uses(&encounter)
                 .iter()
                 .any(|u| u.target == Target::Hex(dest))
         );
 
-        let (pick, command) = click_at(pick, &game, &hud, ground_px(&game, &view, dest));
+        let (pick, command) = click_at(pick, &encounter, &hud, ground_px(&encounter, &view, dest));
         let step = AbilityUse {
             ability: MOVE_SLOT,
             target: Target::Hex(dest),
@@ -1354,14 +1363,14 @@ mod tests {
         );
         assert_eq!(command, None, "a target alone sends nothing");
         assert_eq!(
-            pick.banner_line(&game).unwrap(),
+            pick.banner_line(&encounter).unwrap(),
             "Move to that hex: pick a die"
         );
-        assert_eq!(pick.paying(&game)[..4], [0, 1, 2, 3].map(DieRef::Own));
+        assert_eq!(pick.paying(&encounter)[..4], [0, 1, 2, 3].map(DieRef::Own));
 
-        let hud = hud.with_paying(pick.paying(&game).len());
+        let hud = hud.with_paying(pick.paying(&encounter).len());
         let banner = hud.pay_banner().unwrap();
-        let (pick, command) = click_at(pick, &game, &hud, banner.dice[2].center());
+        let (pick, command) = click_at(pick, &encounter, &hud, banner.dice[2].center());
         assert_eq!(pick, CardPick::None);
         assert_eq!(
             command,
@@ -1370,9 +1379,9 @@ mod tests {
                 chosen: step
             })
         );
-        command.unwrap().apply(&mut game, &mut Zero);
-        assert_eq!(game.unit(2).unwrap().pos, dest);
-        let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+        command.unwrap().apply(&mut encounter, &mut Zero);
+        assert_eq!(encounter.unit(2).unwrap().pos, dest);
+        let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
             panic!("still unit 2's activation")
         };
         assert!(dice[2].spent && !dice[0].spent);
@@ -1380,20 +1389,24 @@ mod tests {
 
     #[test]
     fn a_hand_die_click_drops_the_pick_and_still_selects_the_die() {
-        let game = explorer_turn();
-        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &game).0;
+        let encounter = explorer_turn();
+        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &encounter).0;
         assert_eq!(
-            pick.click(Aim::Hud(HudHit::Die(DieRef::Own(1))), &game),
+            pick.click(Aim::Hud(HudHit::Die(DieRef::Own(1))), &encounter),
             (CardPick::None, Some(Command::SelectDie(DieRef::Own(1))))
         );
     }
 
     #[test]
     fn a_pick_is_dropped_once_it_no_longer_applies() {
-        let mut game = explorer_turn();
-        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &game).0;
-        assert_eq!(pick.checked(&game, true), pick);
-        assert_eq!(pick.checked(&game, false), CardPick::None, "not your turn");
+        let mut encounter = explorer_turn();
+        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &encounter).0;
+        assert_eq!(pick.checked(&encounter, true), pick);
+        assert_eq!(
+            pick.checked(&encounter, false),
+            CardPick::None,
+            "not your turn"
+        );
         let elsewhere = CardPick::Target {
             explorer: 2,
             chosen: AbilityUse {
@@ -1402,7 +1415,7 @@ mod tests {
             },
         };
         assert_eq!(
-            elsewhere.checked(&game, true),
+            elsewhere.checked(&encounter, true),
             CardPick::None,
             "out of reach"
         );
@@ -1410,21 +1423,26 @@ mod tests {
             explorer: 1,
             ability: MOVE_SLOT,
         };
-        assert_eq!(other.checked(&game, true), CardPick::None, "another unit");
+        assert_eq!(
+            other.checked(&encounter, true),
+            CardPick::None,
+            "another unit"
+        );
         for die in 0..4 {
-            game.select_die(DieRef::Own(die));
+            encounter.select_die(DieRef::Own(die));
             let near = Hex::from_offset(2 - (die as i32 % 2), 1);
-            game.use_ability(
-                AbilityUse {
-                    ability: MOVE_SLOT,
-                    target: Target::Hex(near),
-                },
-                &mut Zero,
-            )
-            .unwrap();
+            encounter
+                .use_ability(
+                    AbilityUse {
+                        ability: MOVE_SLOT,
+                        target: Target::Hex(near),
+                    },
+                    &mut Zero,
+                )
+                .unwrap();
         }
         assert_eq!(
-            pick.checked(&game, true),
+            pick.checked(&encounter, true),
             CardPick::None,
             "no die left to pay"
         );
@@ -1474,19 +1492,21 @@ mod tests {
                 Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
             ]
         };
-        let states = |game: &Game| ability_states(game, &game.uses(), CardPick::None, None);
+        let states = |encounter: &Encounter| {
+            ability_states(encounter, &encounter.uses(), CardPick::None, None)
+        };
 
-        let mut game = explorer_2_holds(units(Hex::from_offset(2, 1)), 2);
+        let mut encounter = explorer_2_holds(units(Hex::from_offset(2, 1)), 2);
         assert_eq!(
-            states(&game),
+            states(&encounter),
             [Ready, TooLow, TooLow, NoTarget, TooLow],
             "a 2 moves; nobody is wounded"
         );
-        if let Phase::ExplorerActivation { selected_die, .. } = &mut game.phase {
+        if let Phase::ExplorerActivation { selected_die, .. } = &mut encounter.phase {
             *selected_die = None;
         }
-        assert_eq!(states(&game), [NoDieSelected; 5]);
-        let hovered = |slot| ability_states(&game, &[], CardPick::None, Some(slot))[slot];
+        assert_eq!(states(&encounter), [NoDieSelected; 5]);
+        let hovered = |slot| ability_states(&encounter, &[], CardPick::None, Some(slot))[slot];
         assert_eq!(
             (0..5).map(hovered).collect::<Vec<_>>(),
             [Ready, TooLow, TooLow, NoTarget, TooLow],
@@ -1500,8 +1520,8 @@ mod tests {
             "the drone is out of the heavy attack's 1 hex"
         );
         assert_eq!(states(&explorer_turn()).len(), 3, "one per slot");
-        game.end(crate::stats::Ending::Victory);
-        assert_eq!(states(&game), []);
+        encounter.end(crate::stats::Ending::Victory);
+        assert_eq!(states(&encounter), []);
     }
 
     #[test]
@@ -1540,7 +1560,7 @@ mod tests {
         assert_eq!(shown(&log, 40), 30..40, "back to following");
         log.scroll(5);
         log.update(4, 10);
-        assert_eq!(shown(&log, 4), 0..4, "a new game's short log");
+        assert_eq!(shown(&log, 4), 0..4, "a new encounter's short log");
     }
 
     #[test]
@@ -1593,14 +1613,14 @@ mod tests {
             Unit::new(3, Kind::Explorer, dest),
             Unit::new(4, Kind::Explorer, dest),
         ];
-        let mut game = explorer_2_holds(units, 1);
-        let (_, view) = default_view(&game);
-        let before = game.phase.clone();
-        if let Some(cmd) = aim_at(&game, ground_px(&game, &view, dest), None).click() {
-            cmd.apply(&mut game, &mut Zero);
+        let mut encounter = explorer_2_holds(units, 1);
+        let (_, view) = default_view(&encounter);
+        let before = encounter.phase.clone();
+        if let Some(cmd) = aim_at(&encounter, ground_px(&encounter, &view, dest), None).click() {
+            cmd.apply(&mut encounter, &mut Zero);
         }
-        assert_eq!(game.unit(2).unwrap().pos, Hex::from_offset(1, 1));
-        assert_eq!(game.phase, before, "the die is not spent");
+        assert_eq!(encounter.unit(2).unwrap().pos, Hex::from_offset(1, 1));
+        assert_eq!(encounter.phase, before, "the die is not spent");
     }
 
     #[test]
@@ -1611,49 +1631,49 @@ mod tests {
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit::new(4, Kind::DRONE, target),
         ];
-        let game = explorer_2_holds(units, 6);
-        let (_, view) = default_view(&game);
-        let ground = aim_at(&game, ground_px(&game, &view, target), None).click();
+        let encounter = explorer_2_holds(units, 6);
+        let (_, view) = default_view(&encounter);
+        let ground = aim_at(&encounter, ground_px(&encounter, &view, target), None).click();
         assert_eq!(ground, use_on(ATTACK_SLOT, Target::Unit(1)));
-        let card = aim_at(&game, card_px(&game, &view, 4), None).click();
+        let card = aim_at(&encounter, card_px(&encounter, &view, 4), None).click();
         assert_eq!(card, use_on(ATTACK_SLOT, Target::Unit(4)));
     }
 
     /// Test explorer 2 holds a 3 beside drone 1, so Attack and Heavy attack both fit the drone.
-    fn two_attacks_fit_drone_1() -> (Game, Vec2) {
+    fn two_attacks_fit_drone_1() -> (Encounter, Vec2) {
         let units = vec![
             Unit::new(1, Kind::DRONE, Hex::from_offset(2, 1)),
             Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
         ];
-        let game = explorer_2_holds(units, 3);
-        let (_, view) = default_view(&game);
-        let drone = card_px(&game, &view, 1);
-        (game, drone)
+        let encounter = explorer_2_holds(units, 3);
+        let (_, view) = default_view(&encounter);
+        let drone = card_px(&encounter, &view, 1);
+        (encounter, drone)
     }
 
     #[test]
     fn a_plain_click_uses_the_first_ability_that_fits_and_a_held_key_the_other() {
-        let (game, drone) = two_attacks_fit_drone_1();
+        let (encounter, drone) = two_attacks_fit_drone_1();
         assert_eq!(
-            aim_at(&game, drone, None).click(),
+            aim_at(&encounter, drone, None).click(),
             use_on(ATTACK_SLOT, Target::Unit(1))
         );
         assert_eq!(
-            aim_at(&game, drone, Some(HEAVY_ATTACK_SLOT)).click(),
+            aim_at(&encounter, drone, Some(HEAVY_ATTACK_SLOT)).click(),
             use_on(HEAVY_ATTACK_SLOT, Target::Unit(1))
         );
     }
 
     #[test]
     fn a_held_key_that_fits_nothing_under_the_cursor_falls_back_to_the_first_ability() {
-        let (game, drone) = two_attacks_fit_drone_1();
+        let (encounter, drone) = two_attacks_fit_drone_1();
         assert_eq!(
-            aim_at(&game, drone, Some(MOVE_SLOT)).click(),
+            aim_at(&encounter, drone, Some(MOVE_SLOT)).click(),
             use_on(ATTACK_SLOT, Target::Unit(1)),
             "move does not take a unit"
         );
         assert_eq!(
-            aim_at(&game, drone, Some(TEST_HEAL_SLOT)).click(),
+            aim_at(&encounter, drone, Some(TEST_HEAL_SLOT)).click(),
             use_on(ATTACK_SLOT, Target::Unit(1)),
             "heal does not take a drone"
         );
@@ -1661,21 +1681,28 @@ mod tests {
 
     #[test]
     fn the_cursor_label_names_the_ability_a_click_uses_and_the_key_for_the_other() {
-        let (game, drone) = two_attacks_fit_drone_1();
-        let uses = game.uses();
+        let (encounter, drone) = two_attacks_fit_drone_1();
+        let uses = encounter.uses();
         assert_eq!(
-            aim_at(&game, drone, None).label(&uses, &game),
+            aim_at(&encounter, drone, None).label(&uses, &encounter),
             ["Attack, 1 hex: 67% hit, 33% crit", "hold C: Heavy attack"]
         );
         assert_eq!(
-            aim_at(&game, drone, Some(HEAVY_ATTACK_SLOT)).label(&uses, &game),
+            aim_at(&encounter, drone, Some(HEAVY_ATTACK_SLOT)).label(&uses, &encounter),
             ["Heavy attack, 1 hex: 67% hit, 33% crit", "hold X: Attack"]
         );
-        let (_, view) = default_view(&game);
-        let open_hex = ground_px(&game, &view, Hex::from_offset(1, 2));
-        assert_eq!(aim_at(&game, open_hex, None).label(&uses, &game), ["Move"]);
-        let far_hex = ground_px(&game, &view, Hex::from_offset(12, 1));
-        assert!(aim_at(&game, far_hex, None).label(&uses, &game).is_empty());
+        let (_, view) = default_view(&encounter);
+        let open_hex = ground_px(&encounter, &view, Hex::from_offset(1, 2));
+        assert_eq!(
+            aim_at(&encounter, open_hex, None).label(&uses, &encounter),
+            ["Move"]
+        );
+        let far_hex = ground_px(&encounter, &view, Hex::from_offset(12, 1));
+        assert!(
+            aim_at(&encounter, far_hex, None)
+                .label(&uses, &encounter)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1686,9 +1713,9 @@ mod tests {
             Unit::new(2, Kind::Explorer, home),
             wounded(3, Kind::Explorer, home),
         ];
-        let game = explorer_2_holds(units, 6);
-        let (_, view) = default_view(&game);
-        let click = aim_at(&game, card_px(&game, &view, 3), None).click();
+        let encounter = explorer_2_holds(units, 6);
+        let (_, view) = default_view(&encounter);
+        let click = aim_at(&encounter, card_px(&encounter, &view, 3), None).click();
         assert_eq!(click, None, "no heal and no move onto your own hex");
     }
 
@@ -1699,19 +1726,19 @@ mod tests {
             Unit::new(1, Kind::DRONE, Hex::from_offset(12, 1)),
             wounded(2, Kind::Explorer, home),
         ];
-        let mut game = explorer_2_holds(units, 1);
-        let (_, view) = default_view(&game);
+        let mut encounter = explorer_2_holds(units, 1);
+        let (_, view) = default_view(&encounter);
         let heal_self = use_on(HEAL_SLOT, Target::Unit(2));
         assert_eq!(
-            aim_at(&game, ground_px(&game, &view, home), None).click(),
+            aim_at(&encounter, ground_px(&encounter, &view, home), None).click(),
             heal_self
         );
-        let cmd = aim_at(&game, card_px(&game, &view, 2), None).click();
+        let cmd = aim_at(&encounter, card_px(&encounter, &view, 2), None).click();
         assert_eq!(cmd, heal_self);
-        cmd.unwrap().apply(&mut game, &mut Zero);
-        assert_eq!(game.unit(2).unwrap().wounds(), Some(Wounds::default()));
+        cmd.unwrap().apply(&mut encounter, &mut Zero);
+        assert_eq!(encounter.unit(2).unwrap().wounds(), Some(Wounds::default()));
         assert!(matches!(
-            &game.phase,
+            &encounter.phase,
             Phase::ExplorerActivation { dice, .. } if dice[0].spent
         ));
     }
@@ -1724,10 +1751,10 @@ mod tests {
             Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
             wounded(3, Kind::Explorer, friend_hex),
         ];
-        let game = explorer_2_holds(units, 6);
-        let (_, view) = default_view(&game);
+        let encounter = explorer_2_holds(units, 6);
+        let (_, view) = default_view(&encounter);
         assert_eq!(
-            aim_at(&game, card_px(&game, &view, 3), None).click(),
+            aim_at(&encounter, card_px(&encounter, &view, 3), None).click(),
             use_on(MOVE_SLOT, Target::Hex(friend_hex))
         );
     }
@@ -1807,7 +1834,7 @@ mod tests {
         }
     }
 
-    /// A finished game of `rounds` rounds, four explorers and `enemies` enemy cards.
+    /// A finished encounter of `rounds` rounds, four explorers and `enemies` enemy cards.
     fn finished(rounds: usize, enemies: usize) -> Finished {
         let cards = [
             "Spindle Drone",
@@ -1830,7 +1857,7 @@ mod tests {
 
     #[test]
     fn only_the_window_that_deals_gets_a_play_again_button_on_the_banner() {
-        let game = finished(3, 2);
+        let encounter = finished(3, 2);
         for (w, h) in SIZES {
             let hud = HudLayout::new(vec2(w, h), false);
             let banner = hud.banner(true);
@@ -1838,18 +1865,18 @@ mod tests {
             assert!(banner.card.contains(again.point()), "{w}x{h}");
             assert!(banner.card.contains(vec2(again.right(), again.bottom())));
             assert!(!again.overlaps(&banner.stats_button), "{w}x{h}");
-            let hit = hud.end_hit(EndView::Banner, &game, true, again.center());
+            let hit = hud.end_hit(EndView::Banner, &encounter, true, again.center());
             assert_eq!(hit, Some(EndInput::PlayAgain), "{w}x{h}");
 
             assert!(hud.banner(false).play_again.is_none());
-            let theirs = hud.end_hit(EndView::Banner, &game, false, again.center());
+            let theirs = hud.end_hit(EndView::Banner, &encounter, false, again.center());
             assert_ne!(theirs, Some(EndInput::PlayAgain), "{w}x{h}");
         }
     }
 
     #[test]
     fn the_stats_button_opens_the_totals_and_closing_returns_to_the_banner() {
-        let game = finished(3, 2);
+        let encounter = finished(3, 2);
         for (w, h, you_deal) in SIZES
             .iter()
             .flat_map(|&(w, h)| [(w, h, false), (w, h, true)])
@@ -1859,18 +1886,18 @@ mod tests {
             let button = banner.stats_button;
             assert!(banner.card.contains(button.point()));
             assert!(banner.card.contains(vec2(button.right(), button.bottom())));
-            let opened = hud.end_hit(EndView::Banner, &game, you_deal, button.center());
+            let opened = hud.end_hit(EndView::Banner, &encounter, you_deal, button.center());
             assert_eq!(opened, Some(EndInput::Toggle), "{w}x{h}");
             let view = EndView::Banner.after(EndInput::Toggle, 3);
             assert_eq!(view, EndView::Stats(StatsPage::Total));
             assert_eq!(
-                hud.end_hit(EndView::Banner, &game, you_deal, banner.card.point()),
+                hud.end_hit(EndView::Banner, &encounter, you_deal, banner.card.point()),
                 None
             );
 
             let open = EndView::Stats(StatsPage::Round(1));
-            let close = hud.stats_view(&game).close.center();
-            let closed = hud.end_hit(open, &game, you_deal, close);
+            let close = hud.stats_view(&encounter).close.center();
+            let closed = hud.end_hit(open, &encounter, you_deal, close);
             assert_eq!(closed, Some(EndInput::Close));
             assert_eq!(open.after(EndInput::Close, 3), EndView::Banner);
             assert_eq!(open.after(EndInput::Toggle, 3), EndView::Banner);
@@ -1887,8 +1914,8 @@ mod tests {
         for (w, h) in SIZES {
             let hud = HudLayout::new(vec2(w, h), false);
             for (rounds, enemies) in [(1, 1), (3, 2), (12, 3), (30, 4)] {
-                let game = finished(rounds, enemies);
-                let stats = hud.stats_view(&game);
+                let encounter = finished(rounds, enemies);
+                let stats = hud.stats_view(&encounter);
                 let screen = Rect::new(0.0, 0.0, w, h);
                 let card = stats.card;
                 assert!(card.y >= hud.top_bar.bottom() && screen.contains(card.point()));
@@ -1905,7 +1932,7 @@ mod tests {
                     assert!(card.contains(tab.point()) && tab.right() <= card.right());
                     assert!(tab.intersect(stats.close).is_none(), "{w}x{h} {rounds}");
                     let view = EndView::Stats(StatsPage::Total);
-                    let hit = hud.end_hit(view, &game, false, tab.center());
+                    let hit = hud.end_hit(view, &encounter, false, tab.center());
                     assert_eq!(hit, Some(EndInput::Show(page)), "{w}x{h} {rounds}");
                     assert_eq!(view.after(hit.unwrap(), rounds), EndView::Stats(page));
                 }
@@ -1913,7 +1940,7 @@ mod tests {
                     assert!(pair[0].1.right() < pair[1].1.x, "{w}x{h} {rounds}");
                 }
                 assert!(stats.facts.y >= stats.tabs[0].1.bottom());
-                let kinds = game.enemy_kinds().len();
+                let kinds = encounter.enemy_kinds().len();
                 assert_eq!(
                     (stats.explorers.rows.len(), stats.enemies.rows.len()),
                     (4, kinds)
@@ -2044,36 +2071,38 @@ mod tests {
         assert_eq!(
             feed.shown(20.0),
             [(0, 1.0), (1, 1.0)],
-            "a new game starts over"
+            "a new encounter starts over"
         );
     }
 
     #[test]
     fn clicks_on_hud_never_reach_the_board() {
-        let mut game = explorer_turn();
-        let f = Framing::of(&game.board);
+        let mut encounter = explorer_turn();
+        let f = Framing::of(&encounter.board);
         for (w, h) in SIZES {
             let hud = HudLayout::new(vec2(w, h), false);
-            let view = OrbitCamera::framed(&f, &game.board, hud.canvas()).view(&f, hud.canvas());
+            let view =
+                OrbitCamera::framed(&f, &encounter.board, hud.canvas()).view(&f, hud.canvas());
             let d2 = hud.dice[2].center();
             assert_eq!(
-                Aim::resolve(d2, &hud, &view, &game, &[], None).click(),
+                Aim::resolve(d2, &hud, &view, &encounter, &[], None).click(),
                 Some(Command::SelectDie(DieRef::Own(2)))
             );
             for i in 0..DESTINY_DICE {
                 assert_eq!(
-                    Aim::resolve(hud.destiny[i].center(), &hud, &view, &game, &[], None).click(),
+                    Aim::resolve(hud.destiny[i].center(), &hud, &view, &encounter, &[], None)
+                        .click(),
                     Some(Command::SelectDie(DieRef::Destiny(i)))
                 );
             }
             let e = hud.end_button.center();
             assert_eq!(
-                Aim::resolve(e, &hud, &view, &game, &[], None).click(),
+                Aim::resolve(e, &hud, &view, &encounter, &[], None).click(),
                 Some(Command::EndActivation)
             );
             let hud = hud.with_lift(HandLift::settled(&[false, true, false]));
             let card = hud.ability_cards()[1].center();
-            let on_card = Aim::resolve(card, &hud, &view, &game, &[], None);
+            let on_card = Aim::resolve(card, &hud, &view, &encounter, &[], None);
             assert_eq!(on_card, Aim::Hud(HudHit::Card(1)));
             assert_eq!(
                 on_card.click(),
@@ -2081,31 +2110,31 @@ mod tests {
                 "die first, a card only shows information"
             );
             assert_eq!(
-                Aim::resolve(hud.log_tab.center(), &hud, &view, &game, &[], None),
+                Aim::resolve(hud.log_tab.center(), &hud, &view, &encounter, &[], None),
                 Aim::Hud(HudHit::LogTab)
             );
             assert_eq!(
-                Aim::resolve(hud.log_tab.center(), &hud, &view, &game, &[], None).click(),
+                Aim::resolve(hud.log_tab.center(), &hud, &view, &encounter, &[], None).click(),
                 None,
-                "main.rs opens the drawer, not the game"
+                "main.rs opens the drawer, not the encounter"
             );
         }
-        game.end(crate::stats::Ending::Victory);
+        encounter.end(crate::stats::Ending::Victory);
         let hud = HudLayout::new(vec2(1280.0, 800.0), false);
         let view = OrbitCamera::default().view(&f, hud.canvas());
         assert_eq!(
-            Aim::resolve(hud.dice[0].center(), &hud, &view, &game, &[], None),
+            Aim::resolve(hud.dice[0].center(), &hud, &view, &encounter, &[], None),
             Aim::Nothing
         );
     }
 
-    /// The whole input path minus the window: pixel -> Aim -> Command -> Game.
+    /// The whole input path minus the window: pixel -> Aim -> Command -> Encounter.
     #[test]
     fn click_path_moves_through_an_orbited_camera() {
         let f = Framing::of(&Board::dungeon());
         for (w, h) in [(1280.0, 800.0), (1900.0, 1000.0), (800.0, 600.0)] {
             for yaw in [0.0, 1.0, 2.5, 4.0, 5.5] {
-                let mut game = explorer_turn();
+                let mut encounter = explorer_turn();
                 let hud = HudLayout::new(vec2(w, h), false);
                 let mut cam = OrbitCamera::default(); // zoom 1 keeps the whole board on stage at any yaw
                 let orbit = CameraInput {
@@ -2115,23 +2144,24 @@ mod tests {
                 cam.apply(&orbit, 0.0, &f, hud.canvas());
                 let view = cam.view(&f, hud.canvas());
 
-                let click = |game: &mut Game, p: Vec2| {
-                    let cmd = Aim::resolve(p, &hud, &view, game, &game.uses(), None).click();
+                let click = |encounter: &mut Encounter, p: Vec2| {
+                    let cmd =
+                        Aim::resolve(p, &hud, &view, encounter, &encounter.uses(), None).click();
                     if let Some(c) = cmd {
-                        c.apply(game, &mut Zero);
+                        c.apply(encounter, &mut Zero);
                     }
                     cmd
                 };
                 // Select die 0, click a hex two steps east of the explorer.
-                click(&mut game, hud.dice[0].center());
+                click(&mut encounter, hud.dice[0].center());
                 let dest = Hex::from_offset(3, 1);
                 let p = view.project(world_of(dest)).unwrap();
                 assert_eq!(
-                    click(&mut game, p),
+                    click(&mut encounter, p),
                     use_on(MOVE_SLOT, Target::Hex(dest)),
                     "{w}x{h} yaw {yaw}"
                 );
-                assert_eq!(game.unit(2).unwrap().pos, dest);
+                assert_eq!(encounter.unit(2).unwrap().pos, dest);
             }
         }
     }
@@ -2139,7 +2169,7 @@ mod tests {
     #[test]
     fn click_path_attacks_a_drone_through_a_zoomed_and_panned_camera() {
         let target = Hex::from_offset(2, 1);
-        let mut game = Game::with_units(
+        let mut encounter = Encounter::with_units(
             Board::dungeon(),
             vec![
                 Unit::new(1, Kind::DRONE, target),
@@ -2151,16 +2181,16 @@ mod tests {
             value: 6,
             spent: false,
         }];
-        game.phase = Phase::ExplorerActivation {
+        encounter.phase = Phase::ExplorerActivation {
             unit: 2,
             dice,
             selected_die: None,
             destiny_spent: 0,
         };
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         let hud = HudLayout::new(vec2(1280.0, 800.0), false);
         let c = hud.canvas();
-        let mut cam = OrbitCamera::framed(&f, &game.board, c);
+        let mut cam = OrbitCamera::framed(&f, &encounter.board, c);
         let toward = cam.view(&f, c).project(world_of(target)).unwrap();
         for _ in 0..12 {
             cam.apply(
@@ -2188,13 +2218,16 @@ mod tests {
         let view = cam.view(&f, c);
 
         let mut a_hit = Script(vec![4]);
-        for p in [hud.dice[0].center(), card_px(&game, &view, 1)] {
-            if let Some(cmd) = Aim::resolve(p, &hud, &view, &game, &game.uses(), None).click() {
-                cmd.apply(&mut game, &mut a_hit);
+        for p in [hud.dice[0].center(), card_px(&encounter, &view, 1)] {
+            if let Some(cmd) =
+                Aim::resolve(p, &hud, &view, &encounter, &encounter.uses(), None).click()
+            {
+                cmd.apply(&mut encounter, &mut a_hit);
             }
         }
         assert!(
-            game.unit(1)
+            encounter
+                .unit(1)
                 .is_none_or(|u| u.pips().contains(&Pip::EnemyWound)),
             "drone took the hit"
         );

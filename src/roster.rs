@@ -4,7 +4,7 @@
 
 use crate::ability::{self, Ability, Effect, HealReach, Loadout};
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
-use crate::game::Size;
+use crate::encounter::Size;
 use crate::rng::Rng;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub const MAX_LABEL_LEN: usize = 2;
 pub const MAX_ACTION_DICE: usize = 4;
-/// How many explorers every game has.
+/// How many explorers every encounter has.
 pub const PARTY_SIZE: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +111,7 @@ pub const ROSTER: Roster = Roster::new(&[
     AMALLYN_SHADOWGUIDE,
 ]);
 
-/// Who plays a new game: a random deal from `ROSTER`, or the explorers the host picked, in
+/// Who plays a new encounter: a random deal from `ROSTER`, or the explorers the host picked, in
 /// pick order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Party {
@@ -120,7 +120,7 @@ pub enum Party {
 }
 
 impl Party {
-    /// The explorers for one game. `Random` deals afresh each time it is called.
+    /// The explorers for one encounter. `Random` deals afresh each time it is called.
     pub fn deal(self, rng: &mut impl Rng) -> Vec<&'static Character> {
         match self {
             Party::Random => ROSTER.deal(PARTY_SIZE, rng),

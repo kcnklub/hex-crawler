@@ -12,11 +12,11 @@ mod baked;
 mod board;
 mod deployment;
 mod drone;
+mod encounter;
 mod enemy;
 mod enemy_sheet;
 mod enemy_turn;
 mod floor;
-mod game;
 mod hex;
 mod hud;
 mod lighting;
@@ -38,7 +38,9 @@ mod view;
 mod walls;
 
 use attack::{ActionDie, Outcome};
-use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Side, Strike, Throw, Unit, stats};
+use encounter::{
+    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, stats,
+};
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
     HudLayout, LogFeed, LogScroll, StatsPage, ability_states,
@@ -173,8 +175,8 @@ fn parse_seed(s: &str) -> Option<u64> {
 }
 
 /// Keyboard shortcuts exist only on the explorer's activation, like the dice they drive.
-fn read_keyboard_command(game: &Game) -> Option<Command> {
-    if !matches!(game.phase, Phase::ExplorerActivation { .. }) {
+fn read_keyboard_command(encounter: &Encounter) -> Option<Command> {
+    if !matches!(encounter.phase, Phase::ExplorerActivation { .. }) {
         return None;
     }
     if is_key_pressed(KeyCode::Space) {
@@ -247,7 +249,7 @@ async fn play() {
         .ok();
     let mut menu = Menu::new(&args.name.unwrap_or_else(|| default_name(login)));
     let me = menu.name().to_string();
-    // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
+    // The screenshot and smoke-test hooks look at a solo encounter, so they skip the menu.
     let solo_hooks = [
         "HEX_CRAWLER_ATTACK",
         "HEX_CRAWLER_CARD",
@@ -296,7 +298,8 @@ async fn play() {
             }
         };
         let mut session = match choice {
-            // A hook's game is made up, so it saves no stats file to mix in with real games.
+            // A hook's encounter is made up, so it saves no stats file to mix in with real
+            // encounters.
             Choice::Alone(me, party) => {
                 Session::local(me, party, seed(), stats_dir().filter(|_| !solo_hooks))
             }
@@ -316,20 +319,21 @@ async fn play() {
             },
         };
         if std::env::var("HEX_CRAWLER_STACK").is_ok()
-            && let Some(game) = session.solo_game_mut()
+            && let Some(encounter) = session.solo_encounter_mut()
         {
-            stack_first_two(game);
+            stack_first_two(encounter);
         }
-        // `HEX_CRAWLER_END=victory|defeat`: start the solo game already over, to see the banner.
+        // `HEX_CRAWLER_END=victory|defeat`: start the solo encounter already over, to see the
+        // banner.
         if let Ok(end) = std::env::var("HEX_CRAWLER_END")
-            && let Some(game) = session.solo_game_mut()
+            && let Some(encounter) = session.solo_encounter_mut()
         {
             let outcome = match end.as_str() {
                 "victory" => Ending::Victory,
                 "defeat" => Ending::Defeat,
                 _ => panic!("HEX_CRAWLER_END=victory|defeat"),
             };
-            play_sample_rounds(game, outcome);
+            play_sample_rounds(encounter, outcome);
         }
         if let Some(why) = run_table(session, &mut pointer, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
@@ -361,7 +365,7 @@ fn seed() -> u64 {
     seed
 }
 
-/// Where the host saves each finished game's stats: `HEX_CRAWLER_STATS_DIR`, else a
+/// Where the host saves each finished encounter's stats: `HEX_CRAWLER_STATS_DIR`, else a
 /// `hex-crawler-stats` folder beside the executable. `None` when neither is known.
 fn stats_dir() -> Option<std::path::PathBuf> {
     match std::env::var_os("HEX_CRAWLER_STATS_DIR") {
@@ -376,22 +380,22 @@ fn stats_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Screenshot hook: put the second explorer on the first one's hex.
-fn stack_first_two(game: &mut Game) {
-    let explorers: Vec<usize> = (0..game.units.len())
-        .filter(|&i| view::is_explorer(game, game.units[i].id))
+fn stack_first_two(encounter: &mut Encounter) {
+    let explorers: Vec<usize> = (0..encounter.units.len())
+        .filter(|&i| view::is_explorer(encounter, encounter.units[i].id))
         .collect();
-    game.units[explorers[1]].pos = game.units[explorers[0]].pos;
+    encounter.units[explorers[1]].pos = encounter.units[explorers[0]].pos;
 }
 
 /// Screenshot hook: three rounds of made-up attacks, wounds and a heal by the units on the
 /// board, recorded as events, then the end, so the stats card has counts to show.
-fn play_sample_rounds(game: &mut Game, outcome: Ending) {
+fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
     let side = |side| -> Vec<(Who, &'static str)> {
-        (game.units.iter())
+        (encounter.units.iter())
             .filter(|u| stats(u.kind).side() == side)
             .map(|u| {
                 let first = stats(u.kind).loadout().map(|l| l.abilities()[0].name);
-                (game.who(u.id), first.unwrap_or(""))
+                (encounter.who(u.id), first.unwrap_or(""))
             })
             .collect()
     };
@@ -448,8 +452,8 @@ fn play_sample_rounds(game: &mut Game, outcome: Ending) {
             by: winners[k % winners.len()].0.clone(),
         });
     }
-    game.events.extend(events);
-    game.end(outcome);
+    encounter.events.extend(events);
+    encounter.end(outcome);
 }
 
 /// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
@@ -483,24 +487,24 @@ fn sample_attack(events: &mut Vec<Event>, by: &Who, at: &Who, n: usize) {
 /// The camera a new deal starts with: the probe pose, aimed at the explorers when
 /// `HEX_CRAWLER_FOCUS` is set. `None` frames the board on the first frame, when the live size
 /// is known.
-fn probe_camera(probe: Option<OrbitCamera>, game: &Game) -> Option<OrbitCamera> {
+fn probe_camera(probe: Option<OrbitCamera>, encounter: &Encounter) -> Option<OrbitCamera> {
     let mut cam = probe?;
     if std::env::var("HEX_CRAWLER_FOCUS").is_ok() {
-        let at = view::placements(game)
+        let at = view::placements(encounter)
             .iter()
-            .filter(|p| view::is_explorer(game, p.id))
+            .filter(|p| view::is_explorer(encounter, p.id))
             .map(|p| p.base)
             .fold((Vec3::ZERO, 0.0), |(sum, n), b| (sum + b, n + 1.0));
-        cam.focus(&Framing::of(&game.board), at.0 / at.1);
+        cam.focus(&Framing::of(&encounter.board), at.0 / at.1);
     }
     Some(cam)
 }
 
 /// Smoke test for release builds: print what a click on each unit's card hits, then quit.
-fn pick_check(game: &Game, view: &view::View) -> ! {
-    for p in view::placements(game) {
+fn pick_check(encounter: &Encounter, view: &view::View) -> ! {
+    for p in view::placements(encounter) {
         let at = p.base + vec3(0.0, 0.6 * view::card_height(p.radius), 0.0);
-        let hit = view.project(at).and_then(|px| view.pick(px, game));
+        let hit = view.project(at).and_then(|px| view.pick(px, encounter));
         eprintln!("pickcheck unit {} -> {:?}", p.id, hit);
     }
     std::process::exit(0);
@@ -645,7 +649,7 @@ fn parse_card_hook(s: &str) -> Option<(usize, bool)> {
 }
 
 /// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]`: a made-up strike shown in the roll
-/// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the game.
+/// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the encounter.
 fn strike_hook() -> Option<(Strike, f64)> {
     let hook = std::env::var("HEX_CRAWLER_STRIKE").ok()?;
     let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]";
@@ -746,11 +750,17 @@ impl rng::Rng for Always {
     }
 }
 
-fn strike_closest_enemy(game: &mut Game, face: u8) {
-    let explorer = |id| view::is_explorer(game, id);
-    let attacker = (game.active_unit().filter(|&id| explorer(id)))
-        .or_else(|| game.units.iter().map(|u| u.id).find(|&id| explorer(id)))
-        .and_then(|id| game.unit(id))
+fn strike_closest_enemy(encounter: &mut Encounter, face: u8) {
+    let explorer = |id| view::is_explorer(encounter, id);
+    let attacker = (encounter.active_unit().filter(|&id| explorer(id)))
+        .or_else(|| {
+            encounter
+                .units
+                .iter()
+                .map(|u| u.id)
+                .find(|&id| explorer(id))
+        })
+        .and_then(|id| encounter.unit(id))
         .expect("an explorer");
     let (id, pos) = (attacker.id, attacker.pos);
     let attack = (stats(attacker.kind).loadout().into_iter())
@@ -760,7 +770,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
             _ => None,
         })
         .expect("an explorer with an attack");
-    let (distance, victim) = (game.units.iter())
+    let (distance, victim) = (encounter.units.iter())
         .filter(|u| !explorer(u.id))
         .map(|u| (u.pos.distance(pos), u.id))
         .min()
@@ -769,7 +779,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
         .rev()
         .find_map(|d| attack.table.dice_at(d))
         .expect("dice at some distance");
-    game.strike(id, victim, attack, dice, false, &mut Always(face));
+    encounter.strike(id, victim, attack, dice, false, &mut Always(face));
 }
 
 /// One table, from its first frame until Esc (`None`) or the table ending (`Some(why)`).
@@ -805,8 +815,8 @@ async fn run_table(
     let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
-    // `HEX_CRAWLER_STATS=total|<round>`: open a finished game's stats at that page on the first
-    // play frame.
+    // `HEX_CRAWLER_STATS=total|<round>`: open a finished encounter's stats at that page on the
+    // first play frame.
     let stats_hook: Option<StatsPage> = std::env::var("HEX_CRAWLER_STATS")
         .ok()
         .map(|s| parse_stats_page(&s).expect("HEX_CRAWLER_STATS=total|<round from 1>"));
@@ -900,41 +910,44 @@ async fn run_table(
             }
             Screen::Play(play) => {
                 let now = held.unwrap_or_else(get_time);
-                let game = &play.deal.game;
+                let encounter = &play.deal.encounter;
                 if framed_deal != Some(play.deal.number) {
                     framed_deal = Some(play.deal.number);
-                    camera = probe_camera(probe, game);
+                    camera = probe_camera(probe, encounter);
                     turns = TurnCamera::default();
                     log = LogScroll::default();
                     feed = LogFeed::default();
-                    banner = RollBanner::past(game.strikes.len());
+                    banner = RollBanner::past(encounter.strikes.len());
                     lift = HandLift::default();
                     pick = CardPick::None;
                     end = EndView::Banner;
                 }
-                banner.update(&game.strikes, now);
-                // Input reads the real game; drawing shows it as the dice have revealed it.
-                let shown = (game.as_shown(banner.landed(&game.strikes, now))).map(|game| Deal {
-                    number: play.deal.number,
-                    game,
-                    seats: play.deal.seats.clone(),
-                });
+                banner.update(&encounter.strikes, now);
+                // Input reads the real encounter; drawing shows it as the dice have revealed it.
+                let shown =
+                    (encounter.as_shown(banner.landed(&encounter.strikes, now))).map(|encounter| {
+                        Deal {
+                            number: play.deal.number,
+                            encounter,
+                            seats: play.deal.seats.clone(),
+                        }
+                    });
                 let drawn = Play {
                     deal: shown.as_ref().unwrap_or(play.deal),
                     ..play
                 };
-                let drawn_game = &drawn.deal.game;
-                feed.update(drawn_game.log.len(), now);
+                let drawn_encounter = &drawn.deal.encounter;
+                feed.update(drawn_encounter.log.len(), now);
                 // The ownership gate: off your turn the cursor aims at nothing and no key
                 // acts. The host checks the same rule again.
                 let yours = play.control == Control::You;
-                pick = pick.checked(game, yours);
-                let uses = pick.uses(game);
+                pick = pick.checked(encounter, yours);
+                let uses = pick.uses(encounter);
                 let hovered_card = (card_hover_hook)
                     .or_else(|| hud.with_lift(lift).hovered_card(cursor))
                     .filter(|_| yours);
-                let states = ability_states(game, &game.uses(), pick, hovered_card);
-                let cards = (drawn_game.shown_explorer())
+                let states = ability_states(encounter, &encounter.uses(), pick, hovered_card);
+                let cards = (drawn_encounter.shown_explorer())
                     .and_then(|e| stats(e.kind).loadout())
                     .map_or(0, |l| l.abilities().len());
                 let raise: Vec<bool> = (0..cards)
@@ -950,9 +963,11 @@ async fn run_table(
                     Some(_) => lift = HandLift::settled(&raise),
                     None => lift.step(&raise, get_frame_time()),
                 }
-                let hud = hud.with_lift(lift).with_paying(pick.paying(game).len());
-                let framing = Framing::of(&game.board);
-                let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
+                let hud = hud
+                    .with_lift(lift)
+                    .with_paying(pick.paying(encounter).len());
+                let framing = Framing::of(&encounter.board);
+                let framed = || OrbitCamera::framed(&framing, &encounter.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
                 let mut input = read_camera_input(cursor, mouse, last_mouse, &touch);
                 let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
@@ -960,7 +975,7 @@ async fn run_table(
                 input.wheel = camera_wheel;
                 // The stats card covers the board, and its arrow keys step through the pages.
                 if probe.is_none() && end == EndView::Banner {
-                    turns.watch(game);
+                    turns.watch(encounter);
                     if is_key_pressed(KeyCode::Home) {
                         *cam = framed();
                         turns.stop();
@@ -974,22 +989,24 @@ async fn run_table(
                 let view = cam.view(&framing, hud.canvas());
                 let focus = cam.target(&framing);
                 if pickcheck {
-                    pick_check(game, &view);
+                    pick_check(encounter, &view);
                 }
 
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
                 let aim = match yours {
-                    true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
+                    true => Aim::resolve(cursor, &hud, &view, encounter, &uses, held),
                     false => Aim::Nothing,
                 };
                 let mut end_hover = None;
-                let over = matches!(game.phase, Phase::Over(_));
+                let over = matches!(encounter.phase, Phase::Over(_));
                 if over {
                     deal = yours && is_key_pressed(KeyCode::R);
                 }
                 // The end banner shows only once the last strike's dice land, so it takes
                 // input only then.
-                if let (Phase::Over(finished), Phase::Over(_)) = (&game.phase, &drawn_game.phase) {
+                if let (Phase::Over(finished), Phase::Over(_)) =
+                    (&encounter.phase, &drawn_encounter.phase)
+                {
                     let rounds = finished.summary.rounds.len();
                     end_hover = hud.end_hit(end, finished, yours, cursor);
                     let input = [
@@ -1007,17 +1024,17 @@ async fn run_table(
                     }
                 }
                 if !over && yours {
-                    command = read_keyboard_command(game);
+                    command = read_keyboard_command(encounter);
                     if let Some(Command::SelectDie(_)) = command {
                         pick = CardPick::None;
                     } else if clicked {
-                        (pick, command) = pick.click(aim, game);
+                        (pick, command) = pick.click(aim, encounter);
                     }
                 }
 
                 set_camera(&view);
                 draw_world(
-                    drawn_game,
+                    drawn_encounter,
                     scenery,
                     focus,
                     &uses,
@@ -1029,12 +1046,12 @@ async fn run_table(
                 draw_nameplates(&drawn, &view, &hud, fonts);
                 let hover_at = match hover_hook {
                     Some(n) => hud
-                        .initiative_cards(drawn_game)
+                        .initiative_cards(drawn_encounter)
                         .nth(n)
                         .map(|(_, _, r)| r.center()),
                     None => Some(cursor),
                 };
-                let hovered = hover_at.and_then(|at| hud.hovered_enemy(drawn_game, at));
+                let hovered = hover_at.and_then(|at| hud.hovered_enemy(drawn_encounter, at));
                 let roll = match &strike_hook {
                     Some((sample, seconds)) => {
                         let sample = std::slice::from_ref(sample);
@@ -1042,7 +1059,7 @@ async fn run_table(
                         banner.update(sample, 0.0);
                         banner.shown(sample, *seconds)
                     }
-                    None => banner.shown(&game.strikes, now),
+                    None => banner.shown(&encounter.strikes, now),
                 };
                 let state = HudState {
                     log: &mut log,
@@ -1055,15 +1072,15 @@ async fn run_table(
                     hovered_card,
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
-                draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
+                draw_cursor_label(&aim.label(&uses, encounter), cursor, &hud, fonts);
                 play_frames += 1;
                 if play_frames == 1 {
                     if let (Some(n), true) = (die_hook, yours) {
                         command = Some(Command::SelectDie(DieRef::Own(n)));
                     }
                     if let (Some((n, target)), true) = (card_hook, yours) {
-                        pick = pick.click(Aim::Hud(HudHit::Card(n)), game).0;
-                        let first = game.uses_of(n).into_iter().min_by_key(|u| u.target);
+                        pick = pick.click(Aim::Hud(HudHit::Card(n)), encounter).0;
+                        let first = encounter.uses_of(n).into_iter().min_by_key(|u| u.target);
                         if let (CardPick::Card { explorer, .. }, Some(chosen), true) =
                             (pick, first, target)
                         {
@@ -1086,11 +1103,11 @@ async fn run_table(
         if let Some((seconds, face)) = attack_hook
             && play_frames == 1
             && held.is_none()
-            && let Some(game) = session.solo_game_mut()
+            && let Some(encounter) = session.solo_encounter_mut()
         {
-            strike_closest_enemy(game, face);
+            strike_closest_enemy(encounter, face);
             let now = get_time();
-            banner.update(&game.strikes, now);
+            banner.update(&encounter.strikes, now);
             held = Some(now + seconds);
         }
         if let Some(command) = command {

@@ -1,11 +1,11 @@
 //! The roll banner's timing: which strikes are new, when each one plays, and what each of its
 //! dice shows at a given moment, tumbling or landed. Strikes play one after another. Also how
-//! long a strike takes to play, which game.rs waits out before an enemy acts. Pure: render.rs
+//! long a strike takes to play, which encounter.rs waits out before an enemy acts. Pure: render.rs
 //! draws the frame.
 
 use std::collections::VecDeque;
 
-use crate::game::{Strike, Throw};
+use crate::encounter::{Strike, Throw};
 
 /// Seconds the banner fades in before its first die rolls.
 const INTRO: f32 = 0.2;
@@ -84,7 +84,7 @@ pub struct RollBanner {
 
 impl RollBanner {
     /// A banner that plays only strikes after the first `strikes`, so a window that joins
-    /// mid-game does not replay old dice.
+    /// mid-encounter does not replay old dice.
     pub fn past(strikes: usize) -> RollBanner {
         RollBanner {
             seen: strikes,
@@ -92,7 +92,7 @@ impl RollBanner {
         }
     }
 
-    /// Once per frame with the game's strikes and the clock in seconds. A new strike starts
+    /// Once per frame with the encounter's strikes and the clock in seconds. A new strike starts
     /// once the one before it is gone.
     pub fn update(&mut self, strikes: &[Strike], now: f64) {
         if strikes.len() < self.seen {
@@ -200,7 +200,7 @@ mod tests {
     use super::*;
     use crate::attack::ActionDie;
     use crate::drone::Threat;
-    use crate::game::{Before, Kind, Phase, Unit};
+    use crate::encounter::{Before, Kind, Phase, Unit};
     use crate::hex::Hex;
     use crate::negavolt;
 
@@ -430,6 +430,9 @@ mod tests {
         let new = [strike(vec![attack(8, None, false)])];
         banner.update(&new, 1.0);
         let frame = banner.shown(&new, 1.0).unwrap();
-        assert_eq!(frame.strike, &new[0], "the new game's strike plays at once");
+        assert_eq!(
+            frame.strike, &new[0],
+            "the new encounter's strike plays at once"
+        );
     }
 }
