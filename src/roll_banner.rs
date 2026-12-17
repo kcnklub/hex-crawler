@@ -47,7 +47,7 @@ pub fn faces(strike: &Strike, throw: Throw) -> u8 {
 /// What one throw's die shows at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Showing {
-    /// Not rolled yet.
+    /// The first throw, not rolled yet.
     Hidden,
     /// Rolling: the faces to draw this frame. `set_aside` is the best-of-two die beside it.
     /// `progress` runs from 0 to 1 over the tumble.
@@ -65,7 +65,8 @@ pub enum Showing {
 }
 
 /// One frame of the banner: the strike playing, what each of its throws shows, in order, and
-/// the banner's opacity.
+/// the banner's opacity. A throw after the first is left out until it starts rolling, so the
+/// banner never shows a die is coming before the one before it lands.
 #[derive(Debug, PartialEq)]
 pub struct Frame<'a> {
     pub strike: &'a Strike,
@@ -130,6 +131,9 @@ impl RollBanner {
         let fade_out = (play_seconds(strike) - t) / FADE;
         let throws = (strike.throws.iter().enumerate())
             .map(|(k, &throw)| showing(strike, i, k, throw, t))
+            .enumerate()
+            .take_while(|&(k, shown)| k == 0 || shown != Showing::Hidden)
+            .map(|(_, shown)| shown)
             .collect();
         Some(Frame {
             strike,
@@ -300,10 +304,14 @@ mod tests {
                 .collect()
         };
         let mut kinds_at = |now| kinds(at(&mut banner, &strikes, now).unwrap());
-        assert_eq!(kinds_at(0.1), ["hidden", "hidden", "hidden"]);
-        assert_eq!(kinds_at(0.5), ["tumbling", "hidden", "hidden"]);
-        assert_eq!(kinds_at(1.1), ["landed", "hidden", "hidden"]);
-        assert_eq!(kinds_at(1.6), ["landed", "tumbling", "hidden"]);
+        assert_eq!(kinds_at(0.1), ["hidden"]);
+        assert_eq!(kinds_at(0.5), ["tumbling"]);
+        assert_eq!(
+            kinds_at(1.1),
+            ["landed"],
+            "the next die is not shown before it rolls"
+        );
+        assert_eq!(kinds_at(1.6), ["landed", "tumbling"]);
         assert_eq!(kinds_at(2.6), ["landed", "landed", "tumbling"]);
         assert_eq!(kinds_at(3.5), ["landed", "landed", "landed"]);
     }

@@ -1665,8 +1665,9 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
         _ => die,
     };
     let col_w = |throw: Throw| dice_w(throw).max(112.0 * s);
-    let row_w = strike.throws.iter().map(|&t| col_w(t)).sum::<f32>()
-        + col_gap * strike.throws.len().saturating_sub(1) as f32;
+    let shown = &strike.throws[..frame.throws.len()];
+    let row_w = shown.iter().map(|&t| col_w(t)).sum::<f32>()
+        + col_gap * shown.len().saturating_sub(1) as f32;
     let stage = hud.canvas().stage;
     let title = format!("{} attacks {}", strike.attacker, strike.victim);
     let title_size = fitted(&fonts.display, &title, stage.w - 96.0 * s, 24.0 * s);
@@ -1714,7 +1715,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     let die_y = card.y + 90.0 * s;
     let stamp_y = die_y + die + 40.0 * s;
     let mut x = cx - row_w / 2.0;
-    for (&throw, &showing) in strike.throws.iter().zip(&frame.throws) {
+    for (&throw, &showing) in shown.iter().zip(&frame.throws) {
         let col_cx = x + col_w(throw) / 2.0;
         x += col_w(throw) + col_gap;
         let sides = roll_banner::faces(strike, throw);
