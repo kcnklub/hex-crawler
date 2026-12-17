@@ -490,6 +490,26 @@ pub struct Strike {
     pub before: Before,
 }
 
+impl Strike {
+    /// `throw` as it counts: an attack throw on a target in cover with the outcome it landed as.
+    pub fn landed(&self, throw: Throw) -> Throw {
+        match throw {
+            Throw::Attack {
+                face,
+                set_aside,
+                outcome,
+                reroll,
+            } if self.in_cover => Throw::Attack {
+                face,
+                set_aside,
+                outcome: through_cover(outcome),
+                reroll,
+            },
+            _ => throw,
+        }
+    }
+}
+
 /// What a strike can change, as it was just before the strike, so the board can keep showing
 /// it until the strike's dice land.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1941,6 +1961,13 @@ mod tests {
             }],
             "the banner still shows the rolled hit"
         );
+        assert!(matches!(
+            strike.landed(strike.throws[0]),
+            Throw::Attack {
+                outcome: Outcome::Miss,
+                ..
+            }
+        ));
         assert_eq!(landed_attacks(&game), [Outcome::Miss]);
     }
 

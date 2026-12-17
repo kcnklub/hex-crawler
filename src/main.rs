@@ -606,11 +606,12 @@ fn parse_card_hook(s: &str) -> Option<(usize, bool)> {
     Some((n.parse().ok()?, target))
 }
 
-/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]`: a made-up strike shown in the roll
-/// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the game.
+/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence|cover|cover-crit]`: a made-up
+/// strike shown in the roll banner with its clock stopped `seconds` in, for screenshots. It
+/// changes nothing in the game.
 fn strike_hook() -> Option<(Strike, f64)> {
     let hook = std::env::var("HEX_CRAWLER_STRIKE").ok()?;
-    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]";
+    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence|cover|cover-crit]";
     let (seconds, kind) = hook.split_once(',').unwrap_or((&hook, "hit"));
     let seconds: f64 = seconds.trim().parse().expect(usage);
     let attack = |die: ActionDie, face, set_aside, reroll| Throw::Attack {
@@ -681,6 +682,33 @@ fn strike_hook() -> Option<(Strike, f64)> {
             d8,
             vec![attack(d8, 2, None, false), attack(d8, 8, None, true)],
         ),
+        "cover" => Strike {
+            in_cover: true,
+            ..strike(
+                "Janus Draik",
+                "Spindle Drone 2",
+                d6,
+                vec![attack(d6, 5, None, false)],
+            )
+        },
+        "cover-crit" => Strike {
+            in_cover: true,
+            ..strike(
+                "Ur-Ghul 3",
+                "Espern Locarno",
+                d8,
+                vec![
+                    attack(d8, 8, None, false),
+                    Throw::Defence {
+                        die: d8,
+                        face: 3,
+                        set_aside: None,
+                        attack: attack::Outcome::Hit,
+                        left: attack::Outcome::Hit,
+                    },
+                ],
+            )
+        },
         _ => panic!("{usage}"),
     };
     Some((sample, seconds))
