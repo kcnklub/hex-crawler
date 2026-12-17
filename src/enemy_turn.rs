@@ -204,14 +204,6 @@ fn seen_by_an_explorer(game: &Game, hex: Hex) -> bool {
         .any(|e| game.board.has_line_of_sight(e, hex))
 }
 
-/// In cover from `foe` when an edge of the enemy's own hex is cover and the hex across it is
-/// nearer the foe.
-fn in_cover_from(game: &Game, pos: Hex, foe: Hex) -> bool {
-    pos.neighbors()
-        .into_iter()
-        .any(|n| game.board.cover_between(pos, n) && n.distance(foe) < pos.distance(foe))
-}
-
 /// Whether `column`'s situation holds for an enemy on `pos`.
 fn in_situation(game: &Game, column: Column, pos: Hex) -> bool {
     let visible: Vec<Hex> = explorer_hexes(game)
@@ -222,7 +214,7 @@ fn in_situation(game: &Game, column: Column, pos: Hex) -> bool {
     match column {
         Column::Hidden => visible.is_empty(),
         Column::Engaged => closest == Some(1),
-        Column::InCover => visible.iter().all(|&e| in_cover_from(game, pos, e)),
+        Column::InCover => visible.iter().all(|&e| game.board.in_cover(e, pos)),
         Column::Close => matches!(closest, Some(2 | 3)),
         Column::Other => true,
     }
@@ -571,6 +563,30 @@ mod tests {
         let mut game = table(board, units);
         acts(&mut game, 2, vec![d20(1), d6(1)]);
         assert!(logged(&game, "Spindle Drone 2 rolls 1 (In cover): Aim"));
+    }
+
+    #[test]
+    fn cover_anywhere_between_the_explorer_and_the_drone_reads_the_in_cover_column() {
+        let board = Board::new(line_board(12).cells(), [Edge::between(h(2), h(3))]);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(5)),
+        ];
+        let mut game = table(board, units);
+        acts(&mut game, 2, vec![d20(1), d6(1)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 1 (In cover): Aim"));
+    }
+
+    #[test]
+    fn cover_on_the_explorers_own_hex_leaves_the_drone_out_of_cover() {
+        let board = Board::new(line_board(12).cells(), [Edge::between(h(0), h(1))]);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(5)),
+        ];
+        let mut game = table(board, units);
+        acts(&mut game, 2, vec![d20(1)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 1 (Other): Fall back"));
     }
 
     #[test]

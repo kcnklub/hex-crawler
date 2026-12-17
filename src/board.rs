@@ -1,6 +1,6 @@
 //! The map as the rules see it: open and blocked hexes, cover edges, walking distances,
 //! reachable hexes and line of sight. Knows nothing about units; game.rs passes in who stands
-//! where as `Traffic`. Cover is stored but no rule reads it yet. Pure, no drawing.
+//! where as `Traffic`. Also whether a target is in cover from an attacker. Pure, no drawing.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -121,6 +121,7 @@ impl Board {
         self.cover.iter().copied()
     }
 
+    #[cfg(test)]
     pub fn cover_between(&self, a: Hex, b: Hex) -> bool {
         self.cover.contains(&Edge::between(a, b))
     }
@@ -202,6 +203,28 @@ impl Board {
         from.hexes_between_on_each_side(to)
             .into_iter()
             .any(|mut line| line.all(|h| self.terrain(h) == Some(Terrain::Open)))
+    }
+
+    /// True when the line from `attacker` to `target` touches or crosses a cover edge that is
+    /// not a side of the attacker's own hex. Not symmetric: swapping the two can move a cover
+    /// edge onto or off the attacker's hex.
+    pub fn in_cover(&self, attacker: Hex, target: Hex) -> bool {
+        let walks = attacker.hexes_between_on_each_side(target).map(|line| {
+            std::iter::once(attacker)
+                .chain(line)
+                .chain([target])
+                .collect::<Vec<Hex>>()
+        });
+        let crossed = walks
+            .iter()
+            .flat_map(|w| w.windows(2).map(|p| (p[0], p[1])));
+        // Where the line runs along a border, the two walks pass either side of it.
+        let along = walks[0].iter().copied().zip(walks[1].iter().copied());
+        crossed.chain(along).any(|(a, b)| {
+            a != attacker
+                && b != attacker
+                && Edge::try_between(a, b).is_some_and(|e| self.cover.contains(&e))
+        })
     }
 
     /// The hex within `max_distance` of `from` that is closest by walking distance to any of
@@ -471,6 +494,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn line_with_cover(a: Hex, b: Hex) -> Board {
+        Board::new(line_cells(8), [Edge::between(a, b)])
+    }
+
+    #[test]
+    fn cover_between_attacker_and_target_puts_the_target_in_cover() {
+        let h = Hex::new;
+        assert!(line_with_cover(h(1, 0), h(2, 0)).in_cover(h(0, 0), h(4, 0)));
+        assert!(line_with_cover(h(3, 0), h(4, 0)).in_cover(h(0, 0), h(4, 0)));
+    }
+
+    #[test]
+    fn cover_beyond_the_target_does_nothing() {
+        let h = Hex::new;
+        assert!(!line_with_cover(h(4, 0), h(5, 0)).in_cover(h(0, 0), h(4, 0)));
+        assert!(!line_board(8).in_cover(h(0, 0), h(4, 0)));
+    }
+
+    #[test]
+    fn cover_on_a_side_of_the_attackers_hex_does_nothing() {
+        let h = Hex::new;
+        let board = line_with_cover(h(1, 0), h(2, 0));
+        assert!(!board.in_cover(h(1, 0), h(4, 0)));
+        assert!(
+            board.in_cover(h(4, 0), h(1, 0)),
+            "the same edge shelters a target standing on it"
+        );
+    }
+
+    #[test]
+    fn a_neighbour_is_never_in_cover() {
+        let h = Hex::new;
+        let board = line_with_cover(h(1, 0), h(2, 0));
+        assert!(!board.in_cover(h(1, 0), h(2, 0)));
+        assert!(!board.in_cover(h(2, 0), h(1, 0)));
+    }
+
+    #[test]
+    fn a_line_along_a_border_touches_the_cover_on_it_and_beside_it() {
+        let (from, to) = (Hex::new(0, 0), Hex::new(2, -1));
+        let sides = [Hex::new(1, 0), Hex::new(1, -1)];
+        let with = |a: Hex, b: Hex| {
+            let hexes = [from, to, sides[0], sides[1]].map(|h| {
+                (
+                    h,
+                    Cell {
+                        terrain: Terrain::Open,
+                        piece: 0,
+                    },
+                )
+            });
+            Board::new(hexes, [Edge::between(a, b)])
+        };
+        assert!(with(sides[0], sides[1]).in_cover(from, to), "along it");
+        assert!(with(sides[0], to).in_cover(from, to), "one side");
+        assert!(with(sides[1], to).in_cover(from, to), "the other side");
+        assert!(!with(from, sides[0]).in_cover(from, to), "attacker's hex");
     }
 
     #[test]
