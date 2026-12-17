@@ -3141,7 +3141,7 @@ mod tests {
     }
 
     #[test]
-    fn a_encounter_reads_back_the_same_at_every_step_of_play() {
+    fn an_encounter_reads_back_the_same_at_every_step_of_play() {
         let (mut saw_explorer, mut saw_enemy) = (false, false);
         for seed in 0..200 {
             let mut rng = Lcg(seed);
@@ -3224,7 +3224,7 @@ mod tests {
     }
 
     #[test]
-    fn a_encounter_records_its_rounds_turns_attacks_wounds_and_end_as_events() {
+    fn an_encounter_records_its_rounds_turns_attacks_wounds_and_end_as_events() {
         let units = vec![
             hurt(1, Kind::Explorer, h(0), (2, 1)),
             Unit::new(2, Kind::DRONE, h(1)),

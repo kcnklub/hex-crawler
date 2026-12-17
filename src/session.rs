@@ -873,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn dealing_again_after_a_encounter_counts_up() {
+    fn dealing_again_after_an_encounter_counts_up() {
         let (mut host, mut alice, _) = dealt_pair();
         host.deal();
         assert_eq!(deal_number(&host), 1, "no new deal mid-encounter");
