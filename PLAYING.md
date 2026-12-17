@@ -47,6 +47,17 @@ On your turn you can spend a Destiny die just like one of your own dice, but at 
 turn. Click it or press 5 to 9. Once spent it is gone for everyone. An explorer who has taken
 every wound can still spend them. Leftovers do not carry over: the next round rolls a new set.
 
+## Cover
+
+The low walls along some hex sides are cover. A unit is in cover from an attacker when the
+straight line between them touches or crosses one of those sides, unless that side is a side
+of the attacker's own hex. So a unit next to its attacker is never in cover. An attack on a
+unit in cover counts each hit as a miss and each crit as a hit. It works the same for explorers
+and enemies. Cover never blocks sight or movement.
+
+The cursor label over a target in cover says "in cover" and gives the odds after cover. The roll
+banner says "in cover" too, and shows a result cover lowered struck through beside what landed.
+
 ## How enemies act
 
 Each enemy group is all Spindle Drones, all Ur-Ghuls or all Negavolt Cultists. Each time an

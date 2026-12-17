@@ -44,6 +44,12 @@ _Avoid_: crit damage, critical wound
 The roll an explorer makes when an enemy attack hits or crits them, with their character's defence dice. Each die reads like an attack die: a miss fails, a hit is a success, a crit a crit success. A success cancels a hit and turns a crit into a normal wound; a crit success cancels either. Enemies make no defence roll; some have a wound save on their card instead.
 _Avoid_: armour save, block, defense
 
+## Attacks
+
+**Cover**:
+A hex side that shelters a target. A target is in cover when the line from the attacker touches or crosses a cover side that is not a side of the attacker's own hex, so a neighbour is never in cover. An attack on a target in cover counts each hit as a miss and each crit as a hit, before any defence roll. Cover never blocks sight or movement.
+_Avoid_: obstacle, shield
+
 ## Dice
 
 **Destiny die**:

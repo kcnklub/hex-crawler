@@ -1653,8 +1653,8 @@ fn throw_result(throw: Throw) -> (&'static str, Color, f32) {
 }
 
 /// The small caption over a throw's dice.
-fn throw_caption(throw: Throw) -> String {
-    match throw {
+fn throw_caption(throw: Throw, in_cover: bool) -> String {
+    let caption = match throw {
         Throw::Attack { reroll: true, .. } => "RE-ROLL".to_string(),
         Throw::Attack {
             set_aside: Some(_), ..
@@ -1668,6 +1668,10 @@ fn throw_caption(throw: Throw) -> String {
             min_total, bonus, ..
         } if bonus > 0 => format!("SAVE {min_total}+, +{bonus} NEARBY"),
         Throw::Save { min_total, .. } => format!("SAVE {min_total}+"),
+    };
+    match throw {
+        Throw::Attack { .. } if in_cover => format!("{caption}, IN COVER"),
+        _ => caption,
     }
 }
 
@@ -1690,12 +1694,19 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
         } => die + pair_gap + aside,
         _ => die,
     };
-    let col_w = |throw: Throw| dice_w(throw).max(112.0 * s);
+    let lowered = |throw: Throw| strike.landed(throw) != throw;
+    let col_w = |throw: Throw| {
+        let stamp_w = if lowered(throw) { 150.0 } else { 112.0 };
+        dice_w(throw).max(stamp_w * s)
+    };
     let shown = &strike.throws[..frame.throws.len()];
     let row_w = shown.iter().map(|&t| col_w(t)).sum::<f32>()
         + col_gap * shown.len().saturating_sub(1) as f32;
     let stage = hud.canvas().stage;
-    let title = format!("{} attacks {}", strike.attacker, strike.victim);
+    let title = match strike.in_cover {
+        true => format!("{} attacks {} in cover", strike.attacker, strike.victim),
+        false => format!("{} attacks {}", strike.attacker, strike.victim),
+    };
     let title_size = fitted(&fonts.display, &title, stage.w - 96.0 * s, 24.0 * s);
     let title_w = text_width_in(&fonts.display, &title, title_size);
     let w = (row_w.max(title_w) + 64.0 * s).min(stage.w - 24.0 * s);
@@ -1753,7 +1764,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
             aside,
             aside,
         );
-        let caption = throw_caption(throw);
+        let caption = throw_caption(throw, strike.in_cover);
         let caption_size = fitted(&fonts.body_semibold, &caption, col_w(throw), 12.0 * s);
         let caption_alpha = if showing == Showing::Hidden { 0.5 } else { 1.0 };
         text_centered(
@@ -1823,7 +1834,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
                 age,
             } => {
                 let pop = 1.0 + 0.25 * (1.0 - age / LAND_POP).max(0.0);
-                let (word, color, spread) = throw_result(throw);
+                let (word, color, spread) = throw_result(strike.landed(throw));
                 let kept = grown(kept, (pop - 1.0) * die / 2.0);
                 let round = if sides == 6 { 0.2 } else { 0.5 };
                 glow(kept, round * kept.w, faded(color, a), spread * s * pop);
@@ -1833,8 +1844,22 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
                 }
                 let size = 24.0 * s * pop;
                 let word_w = text_width_in(&fonts.display, word, size);
-                let at = col_cx - word_w / 2.0;
-                text_shadowed(&fonts.display, word, at, stamp_y, size, faded(color, a));
+                if lowered(throw) {
+                    let (rolled, rolled_color, _) = throw_result(throw);
+                    let (small, gap) = (0.75 * size, 10.0 * s);
+                    let rolled_w = text_width_in(&fonts.display, rolled, small);
+                    let at = col_cx - (rolled_w + gap + word_w) / 2.0;
+                    let rolled_color = faded(rolled_color, 0.8 * a);
+                    text_shadowed(&fonts.display, rolled, at, stamp_y, small, rolled_color);
+                    let strike_y = stamp_y - 0.35 * small;
+                    let (x0, x1) = (at - 3.0 * s, at + rolled_w + 3.0 * s);
+                    draw_line(x0, strike_y, x1, strike_y, 1.5 * s, rolled_color);
+                    let at = at + rolled_w + gap;
+                    text_shadowed(&fonts.display, word, at, stamp_y, size, faded(color, a));
+                } else {
+                    let at = col_cx - word_w / 2.0;
+                    text_shadowed(&fonts.display, word, at, stamp_y, size, faded(color, a));
+                }
             }
         }
     }

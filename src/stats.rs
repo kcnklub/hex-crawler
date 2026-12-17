@@ -55,13 +55,14 @@ pub enum Event {
         die: u8,
         destiny: bool,
     },
-    /// One attack roll, with the outcome that stands after any re-roll.
+    /// One attack roll, with the outcome that stands after any re-roll and after cover.
     Attacked {
         attacker: Who,
         victim: Who,
         outcome: Outcome,
         rerolled: bool,
         distance: u32,
+        in_cover: bool,
     },
     /// An explorer's defence roll against an attack that landed: `attack` is what the attack
     /// rolled and `left` what stood after the defence.
@@ -455,6 +456,7 @@ mod tests {
                 outcome: Outcome::Crit,
                 rerolled: false,
                 distance: 1,
+                in_cover: false,
             },
             Event::Wounded {
                 unit: drone(2),
@@ -479,6 +481,7 @@ mod tests {
                 outcome: Outcome::Miss,
                 rerolled: true,
                 distance: 2,
+                in_cover: false,
             },
             Event::Activated {
                 unit: drone(3),
@@ -495,6 +498,7 @@ mod tests {
                 outcome: Outcome::Crit,
                 rerolled: false,
                 distance: 1,
+                in_cover: false,
             },
             Event::Wounded {
                 unit: janus(),
@@ -533,6 +537,7 @@ mod tests {
                 outcome: Outcome::Hit,
                 rerolled: false,
                 distance: 1,
+                in_cover: false,
             },
             Event::WoundSaved { unit: drone(3) },
             Event::Ended {

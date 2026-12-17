@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, after_defence};
+use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, after_defence, through_cover};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
@@ -484,8 +484,30 @@ pub struct Strike {
     pub attacker: String,
     pub victim: String,
     pub die: ActionDie,
+    /// The victim was in cover, so each `Throw::Attack` counts as `through_cover` of its roll.
+    pub in_cover: bool,
     pub throws: Vec<Throw>,
     pub before: Before,
+}
+
+impl Strike {
+    /// `throw` as it counts: an attack throw on a target in cover with the outcome it landed as.
+    pub fn landed(&self, throw: Throw) -> Throw {
+        match throw {
+            Throw::Attack {
+                face,
+                set_aside,
+                outcome,
+                reroll,
+            } if self.in_cover => Throw::Attack {
+                face,
+                set_aside,
+                outcome: through_cover(outcome),
+                reroll,
+            },
+            _ => throw,
+        }
+    }
 }
 
 /// What a strike can change, as it was just before the strike, so the board can keep showing
@@ -502,7 +524,8 @@ pub struct Before {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Throw {
-    /// `set_aside` is the face best of two did not keep. `reroll` marks the re-roll of a miss.
+    /// `outcome` is what the die rolled, before any cover. `set_aside` is the face best of two
+    /// did not keep. `reroll` marks the re-roll of a miss.
     Attack {
         face: u8,
         set_aside: Option<u8>,
@@ -1206,34 +1229,48 @@ impl Game {
             phase: self.phase.clone(),
             threat: self.threat,
         };
-        let first = dice.roll(rng);
-        let mut outcome = first.outcome;
-        let mut throws = vec![attack_throw(first, false)];
         let (by, struck) = (self.unit(attacker).unwrap(), self.unit(victim).unwrap());
         let distance = by.pos.distance(struck.pos);
+        let in_cover = self.board.in_cover(by.pos, struck.pos);
         let (attacker_label, victim_label) = (by.label(), struck.label());
-        self.say(format!(
-            "{attacker_label} {} {victim_label} (rolled {})",
-            outcome.verb(),
-            first.roll
-        ));
-        let rerolled = reroll_misses && outcome == Outcome::Miss;
+        let landed = |rolled| {
+            if in_cover {
+                through_cover(rolled)
+            } else {
+                rolled
+            }
+        };
+        let attack_line = |roll: AttackRoll, rolled_word: &str| {
+            let line = format!(
+                "{attacker_label} {} {victim_label} ({rolled_word} {})",
+                roll.outcome.verb(),
+                roll.roll
+            );
+            match landed(roll.outcome) {
+                same if same == roll.outcome => line,
+                Outcome::Hit => format!("{line}, but cover turns it into a hit"),
+                _ => format!("{line}, but cover turns it into a miss"),
+            }
+        };
+        let first = dice.roll(rng);
+        let mut rolled = first.outcome;
+        let mut throws = vec![attack_throw(first, false)];
+        self.say(attack_line(first, "rolled"));
+        let rerolled = reroll_misses && rolled == Outcome::Miss;
         if rerolled {
             let reroll = dice.roll(rng);
-            outcome = reroll.outcome;
+            rolled = reroll.outcome;
             throws.push(attack_throw(reroll, true));
-            self.say(format!(
-                "{attacker_label} {} {victim_label} (re-rolled {})",
-                outcome.verb(),
-                reroll.roll
-            ));
+            self.say(attack_line(reroll, "re-rolled"));
         }
+        let mut outcome = landed(rolled);
         self.events.push(Event::Attacked {
             attacker: self.who(attacker),
             victim: self.who(victim),
             outcome,
             rerolled,
             distance,
+            in_cover,
         });
         if outcome != Outcome::Miss
             && let Some(defence) = stats(self.unit(victim).unwrap().kind).defence()
@@ -1273,6 +1310,7 @@ impl Game {
             attacker: attacker_label,
             victim: victim_label,
             die: dice.die(),
+            in_cover,
             throws,
             before,
         };
@@ -1481,12 +1519,16 @@ mod tests {
         acts, d6, d20, defence, enemy_wounds, h, hurt, line_board, logged, out_of_wounds, table,
         wounded, wounds,
     };
-    use crate::hex::connected;
+    use crate::hex::{Edge, connected};
     use crate::rng::doubles::{Lcg, Script};
 
     /// A game on a straight corridor where explorer 1 is active with the given dice.
     fn explorer_turn(units: Vec<Unit>, faces: [u8; 4]) -> Game {
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        explorer_turn_on(line_board(12), units, faces)
+    }
+
+    fn explorer_turn_on(board: Board, units: Vec<Unit>, faces: [u8; 4]) -> Game {
+        let mut game = Game::with_units(board, units, &mut Script(vec![]));
         game.begin_activation(
             1,
             &mut Script(faces.iter().map(|&f| f as u32 - 1).collect()),
@@ -1871,6 +1913,85 @@ mod tests {
             game.log.last().unwrap(),
             "Explorer 1 hits Spindle Drone 2 (rolled 5)"
         );
+    }
+
+    /// Explorer 1 on hex 0 and a drone on hex `q`, with cover on the drone's near side.
+    fn drone_behind_cover_at(q: i32) -> Game {
+        let cover = Edge::between(h(q - 1), h(q));
+        explorer_turn_on(
+            Board::new(line_board(12).cells(), [cover]),
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(q)),
+            ],
+            [3, 3, 4, 5],
+        )
+    }
+
+    fn landed_attacks(game: &Game) -> Vec<Outcome> {
+        (game.events.iter())
+            .filter_map(|e| match e {
+                Event::Attacked { outcome, .. } => Some(*outcome),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cover_turns_an_explorers_rolled_hit_into_a_miss_that_does_no_damage() {
+        let mut game = drone_behind_cover_at(3);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), 0);
+        assert_eq!(
+            game.log.last().unwrap(),
+            "Explorer 1 hits Spindle Drone 2 (rolled 5), but cover turns it into a miss"
+        );
+        let [strike] = &game.strikes[..] else {
+            panic!("one strike, not {:?}", game.strikes)
+        };
+        assert!(strike.in_cover);
+        assert_eq!(
+            strike.throws,
+            [Throw::Attack {
+                face: 5,
+                set_aside: None,
+                outcome: Outcome::Hit,
+                reroll: false,
+            }],
+            "the banner still shows the rolled hit"
+        );
+        assert!(matches!(
+            strike.landed(strike.throws[0]),
+            Throw::Attack {
+                outcome: Outcome::Miss,
+                ..
+            }
+        ));
+        assert_eq!(landed_attacks(&game), [Outcome::Miss]);
+    }
+
+    #[test]
+    fn cover_turns_an_explorers_rolled_crit_into_a_hit_for_hit_damage() {
+        let mut game = drone_behind_cover_at(3);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(7)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), EXPLORER_ATTACK.hit_damage);
+        assert!(logged(
+            &game,
+            "Explorer 1 crits Spindle Drone 2 (rolled 7), but cover turns it into a hit"
+        ));
+        assert_eq!(landed_attacks(&game), [Outcome::Hit]);
+    }
+
+    #[test]
+    fn a_neighbour_behind_cover_is_hit_in_full() {
+        let mut game = drone_behind_cover_at(1);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(9)).unwrap();
+        assert!(game.unit(2).is_none(), "the crit's 3 damage destroys it");
+        assert!(logged(&game, "Explorer 1 crits Spindle Drone 2 (rolled 9)"));
+        assert!(!game.strikes[0].in_cover);
     }
 
     #[test]
@@ -3337,6 +3458,7 @@ mod tests {
             outcome: Outcome::Hit,
             rerolled: false,
             distance: 1,
+            in_cover: false,
         };
         let failed_defence = Event::Defended {
             unit: explorer.clone(),

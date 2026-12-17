@@ -8,7 +8,8 @@ description: "See the game running: screenshots of the current checkout. Use to 
 `scripts/screens.sh` builds the checkout in release mode and saves the Play screen, HUD
 included, at each camera pose. With `--all-screens` it also saves the menu, the menu with Join
 open, the character select screen, the lobby, the Play screen with a die selected, with an
-ability card chosen, with the pay banner open and with the log drawer open, both end banners,
+ability card chosen, with the pay banner open and with the log drawer open, the roll banner
+showing attacks lowered by cover, both end banners,
 and the stats card.
 
 1. Run `scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--headless|--window] [--out DIR] [pose ...]`.
@@ -25,7 +26,9 @@ and the stats card.
      `screen-play-pay` (card 1 and its first target chosen, so the pay banner lists the dice),
      `screen-play-hover` and `screen-play-hover-blocked` (cards 1 and 3 hovered with no die
      selected, so one glows playable and the other shows why it is not),
-     `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory`, `screen-defeat`,
+     `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-roll-cover` and
+     `screen-roll-cover-crit` (the roll banner showing a hit and a crit lowered by cover),
+     `screen-victory`, `screen-defeat`,
      `screen-stats` (a victory's stats, whole game) and `screen-stats-round` (a defeat's stats,
      round 2) after the pose shots.
    - Output goes to `target/screens` by default, cleared each run. It prints the small shots'
@@ -71,11 +74,13 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_CARD_HOVER=<n>` treats ability card n in the hand, from 0, as hovered, so it is
   raised. Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_STACK` puts the second explorer on the first one's hex.
-- `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]` shows a made-up strike in
-  the roll banner with its clock stopped `seconds` in, so a shot catches the dice tumbling or
-  landed. `hit` is one d6 (the default), `best` is best of two d8, `save` is a d12 hit then a
-  d20 wound save, `reroll` is a d8 miss and its re-roll, and `defence` is a d8 crit that the
-  explorer's d8 defence of 6 turns into a wound. The first die tumbles from 0.2 to 1.0
+- `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence|cover|cover-crit]` shows a
+  made-up strike in the roll banner with its clock stopped `seconds` in, so a shot catches the
+  dice tumbling or landed. `hit` is one d6 (the default), `best` is best of two d8, `save` is
+  a d12 hit then a d20 wound save, `reroll` is a d8 miss and its re-roll, and `defence` is a
+  d8 crit that the explorer's d8 defence of 6 turns into a wound. `cover` is a d6 hit that
+  cover turns into a miss, and `cover-crit` a d8 crit on an explorer in cover that lands as a
+  hit, then a failed defence of 3. The first die tumbles from 0.2 to 1.0
   seconds, and each later one starts 1.15 seconds after the one before. The game itself is
   unchanged. Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_ATTACK=<seconds>[,<face>]` has the active explorer, else the first one, strike

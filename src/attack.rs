@@ -1,6 +1,6 @@
 //! How an attack is rolled: hit dice with miss, hit and crit faces, range bands, damage, extra
-//! attacks on high dice, what an explorer's defence roll leaves of an attack, and the rules text
-//! for each. Pure; game.rs chooses targets, checks line of sight and applies damage.
+//! attacks on high dice, what cover and an explorer's defence roll leave of an attack, and the
+//! rules text for each. Pure; game.rs chooses targets, checks line of sight and applies damage.
 
 use serde::{Deserialize, Serialize};
 
@@ -418,6 +418,14 @@ impl Outcome {
     }
 }
 
+/// What an attack on a target in cover counts as: a hit becomes a miss and a crit a hit.
+pub fn through_cover(rolled: Outcome) -> Outcome {
+    match rolled {
+        Outcome::Crit => Outcome::Hit,
+        Outcome::Hit | Outcome::Miss => Outcome::Miss,
+    }
+}
+
 /// What is left of an attack after the defender's roll. A defence hit cancels a hit and
 /// turns a crit into a hit; a defence crit cancels either.
 pub fn after_defence(attack: Outcome, defence: Outcome) -> Outcome {
@@ -765,6 +773,13 @@ mod tests {
                 left,
                 "{attack:?} against a {defence:?} defence"
             );
+        }
+    }
+
+    #[test]
+    fn cover_turns_a_hit_into_a_miss_and_a_crit_into_a_hit() {
+        for (rolled, landed) in [(Miss, Miss), (Hit, Miss), (Crit, Hit)] {
+            assert_eq!(through_cover(rolled), landed, "a rolled {rolled:?}");
         }
     }
 }
