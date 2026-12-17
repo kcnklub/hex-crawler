@@ -12,13 +12,13 @@ use crate::ability::{
     AttackFacts, Cost, Effect, EffectFacts, Facts, HealReach, Target, VolleyFacts,
 };
 use crate::assets::{self, ENEMIES, EXPLORERS};
-use crate::attack::Dice;
+use crate::attack::{Dice, Outcome};
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::game::{
-    AbilityUse, DESTINY_DICE, DieRef, Game, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip, Turn,
-    Unit, UnitId, stats,
+    AbilityUse, DESTINY_DICE, DieRef, Game, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
+    Throw, Turn, Unit, UnitId, stats,
 };
 use crate::hud::{
     AbilityState, Aim, FEED_LINES, HudHit, HudLayout, LogFeed, LogScroll, ability_states,
@@ -29,6 +29,7 @@ use crate::menu::{
     Field, JoinRow, LobbyLayout, Menu, MenuHit, MenuLayout, PartyMode, PartyPick, SelectHit,
     SelectLayout,
 };
+use crate::roll_banner::{Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
@@ -750,11 +751,13 @@ fn short_label(kind: Kind, id: UnitId) -> String {
     format!("{}{id}", stats(kind).label)
 }
 
-/// What the HUD needs besides the game: the log's scroll and feed, and the clock in seconds.
+/// What the HUD needs besides the game: the log's scroll and feed, the clock in seconds, and
+/// the roll banner's frame when a strike is playing.
 pub struct HudState<'a> {
     pub log: &'a mut LogScroll,
     pub feed: &'a LogFeed,
     pub now: f64,
+    pub roll: Option<Frame<'a>>,
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
@@ -776,6 +779,9 @@ pub fn draw_hud(
     }
     draw_help(hud, fonts);
     draw_hand(play, hud, aim, art, fonts);
+    if let Some(frame) = &state.roll {
+        draw_roll_banner(frame, hud, fonts);
+    }
     if matches!(game.phase, Phase::Victory | Phase::Defeat) {
         draw_banner(play, hud, fonts);
     }
@@ -1554,7 +1560,14 @@ fn draw_die(rect: Rect, value: u8, look: DieLook, s: f32) {
     }
     let c = rect.center();
     let o = rect.w * 0.26;
-    let pips: &[(f32, f32)] = match value {
+    for (dx, dy) in pip_offsets(value) {
+        draw_circle(c.x + dx * o, c.y + dy * o, rect.w * 0.085, pip);
+    }
+}
+
+/// Where the pips of a d6 face sit, as steps of -1, 0 or 1 from the centre.
+fn pip_offsets(value: u8) -> &'static [(f32, f32)] {
+    match value {
         1 => &[(0.0, 0.0)],
         2 => &[(-1.0, -1.0), (1.0, 1.0)],
         3 => &[(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)],
@@ -1574,10 +1587,294 @@ fn draw_die(rect: Rect, value: u8, look: DieLook, s: f32) {
             (-1.0, 1.0),
             (1.0, 1.0),
         ],
-    };
-    for (dx, dy) in pips {
-        draw_circle(c.x + dx * o, c.y + dy * o, rect.w * 0.085, pip);
     }
+}
+
+/// A crit's stamp and glow: brighter than the crimson text, so it outshines a hit.
+const CRIT_RED: Color = Color::new(1.0, 0.36, 0.26, 1.0);
+
+/// Seconds a landed die takes to shrink from its pop back to its size.
+const LAND_POP: f32 = 0.22;
+
+/// The word stamped under a landed throw, its colour, and how far its glow spreads at scale 1.
+fn throw_result(throw: Throw) -> (&'static str, Color, f32) {
+    match throw {
+        Throw::Attack {
+            outcome: Outcome::Miss,
+            ..
+        } => ("MISS", MUTED, 5.0),
+        Throw::Attack {
+            outcome: Outcome::Hit,
+            ..
+        } => ("HIT", GOLD, 12.0),
+        Throw::Attack {
+            outcome: Outcome::Crit,
+            ..
+        } => ("CRIT", CRIT_RED, 18.0),
+        Throw::Save { negated: true, .. } => ("NEGATED", HEAL_HINT, 12.0),
+        Throw::Save { negated: false, .. } => ("WOUNDED", CRIMSON_TEXT, 12.0),
+    }
+}
+
+/// The small caption over a throw's dice.
+fn throw_caption(throw: Throw) -> String {
+    match throw {
+        Throw::Attack { reroll: true, .. } => "RE-ROLL".to_string(),
+        Throw::Attack {
+            set_aside: Some(_), ..
+        } => "BEST OF 2".to_string(),
+        Throw::Attack { .. } => "ROLL".to_string(),
+        Throw::Save {
+            min_total, bonus, ..
+        } if bonus > 0 => format!("SAVE {min_total}+, +{bonus} NEARBY"),
+        Throw::Save { min_total, .. } => format!("SAVE {min_total}+"),
+    }
+}
+
+/// The strike playing now, over the top of the board: who attacks whom, then each throw's
+/// dice tumbling and landing in turn, with the result stamped under each.
+fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
+    let s = hud.scale;
+    let a = frame.opacity;
+    let strike = frame.strike;
+    let die = 60.0 * s;
+    let aside = 0.78 * die;
+    let pair_gap = 12.0 * s;
+    let col_gap = 36.0 * s;
+    let dice_w = |throw: Throw| match throw {
+        Throw::Attack {
+            set_aside: Some(_), ..
+        } => die + pair_gap + aside,
+        _ => die,
+    };
+    let col_w = |throw: Throw| dice_w(throw).max(112.0 * s);
+    let row_w = strike.throws.iter().map(|&t| col_w(t)).sum::<f32>()
+        + col_gap * strike.throws.len().saturating_sub(1) as f32;
+    let stage = hud.canvas().stage;
+    let title = format!("{} attacks {}", strike.attacker, strike.victim);
+    let title_size = fitted(&fonts.display, &title, stage.w - 96.0 * s, 24.0 * s);
+    let title_w = text_width_in(&fonts.display, &title, title_size);
+    let w = (row_w.max(title_w) + 64.0 * s).min(stage.w - 24.0 * s);
+    let cx = stage.center().x;
+    let card = Rect::new(
+        cx - w / 2.0,
+        stage.y + 14.0 * s - (1.0 - a) * 12.0 * s,
+        w,
+        214.0 * s,
+    );
+    fill_round(
+        moved(card, 0.0, 4.0 * s),
+        10.0 * s,
+        Color::new(0.0, 0.0, 0.0, 0.45 * a),
+    );
+    fill_round(card, 10.0 * s, faded(FELT_DARK, a));
+    stroke_round(card, 10.0 * s, 2.0 * s, faded(GOLD, a));
+    stroke_round(
+        grown(card, -7.0 * s),
+        6.0 * s,
+        1.0 * s,
+        faded(GOLD, 0.4 * a),
+    );
+    text_centered(
+        &fonts.display,
+        &title,
+        cx,
+        card.y + 40.0 * s,
+        title_size,
+        faded(PARCHMENT, a),
+    );
+    let rule_y = card.y + 54.0 * s;
+    draw_line(
+        cx - 90.0 * s,
+        rule_y,
+        cx + 90.0 * s,
+        rule_y,
+        1.0 * s,
+        faded(GOLD, 0.5 * a),
+    );
+
+    let caption_y = card.y + 76.0 * s;
+    let die_y = card.y + 90.0 * s;
+    let stamp_y = die_y + die + 40.0 * s;
+    let mut x = cx - row_w / 2.0;
+    for (&throw, &showing) in strike.throws.iter().zip(&frame.throws) {
+        let col_cx = x + col_w(throw) / 2.0;
+        x += col_w(throw) + col_gap;
+        let sides = match throw {
+            Throw::Attack { .. } => strike.die.faces(),
+            Throw::Save { .. } => 20,
+        };
+        let left = col_cx - dice_w(throw) / 2.0;
+        let kept = Rect::new(left, die_y, die, die);
+        let other = Rect::new(
+            left + die + pair_gap,
+            die_y + (die - aside) / 2.0,
+            aside,
+            aside,
+        );
+        let caption = throw_caption(throw);
+        let caption_size = fitted(&fonts.body_semibold, &caption, col_w(throw), 12.0 * s);
+        let caption_alpha = if showing == Showing::Hidden { 0.5 } else { 1.0 };
+        text_centered(
+            &fonts.body_semibold,
+            &caption,
+            col_cx,
+            caption_y,
+            caption_size,
+            faded(MUTED, caption_alpha * a),
+        );
+        match showing {
+            Showing::Hidden => {
+                for r in [
+                    Some(kept),
+                    matches!(
+                        throw,
+                        Throw::Attack {
+                            set_aside: Some(_),
+                            ..
+                        }
+                    )
+                    .then_some(other),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    fill_round(r, 0.16 * r.w, faded(FELT, 0.8 * a));
+                    stroke_round(r, 0.16 * r.w, 1.0 * s, faded(EDGE, a));
+                }
+            }
+            Showing::Tumbling {
+                face,
+                set_aside,
+                progress,
+            } => {
+                let settle = (1.0 - progress).powi(2);
+                let bounce = (progress * PI * 3.0).sin().abs() * settle * 14.0 * s;
+                let tilt = |f: u8| settle * if f.is_multiple_of(2) { 0.5 } else { -0.45 };
+                let die_rect = moved(kept, 0.0, -bounce);
+                draw_roll_die(
+                    die_rect,
+                    sides,
+                    face,
+                    tilt(face),
+                    faded(PARCHMENT, a),
+                    fonts,
+                    s,
+                );
+                if let Some(f) = set_aside {
+                    draw_roll_die(
+                        moved(other, 0.0, -bounce),
+                        sides,
+                        f,
+                        tilt(f + 1),
+                        faded(PARCHMENT, a),
+                        fonts,
+                        s,
+                    );
+                }
+            }
+            Showing::Landed {
+                face,
+                set_aside,
+                age,
+            } => {
+                let pop = 1.0 + 0.25 * (1.0 - age / LAND_POP).max(0.0);
+                let (word, color, spread) = throw_result(throw);
+                let kept = grown(kept, (pop - 1.0) * die / 2.0);
+                let round = if sides == 6 { 0.2 } else { 0.5 };
+                glow(kept, round * kept.w, faded(color, a), spread * s * pop);
+                draw_roll_die(kept, sides, face, 0.0, faded(PARCHMENT, a), fonts, s);
+                if let Some(f) = set_aside {
+                    draw_roll_die(other, sides, f, 0.0, faded(SET_ASIDE_FACE, a), fonts, s);
+                }
+                let size = 24.0 * s * pop;
+                let word_w = text_width_in(&fonts.display, word, size);
+                let at = col_cx - word_w / 2.0;
+                text_shadowed(&fonts.display, word, at, stamp_y, size, faded(color, a));
+            }
+        }
+    }
+}
+
+/// The face of the die best of two did not keep: dull but solid, so its number stays readable.
+const SET_ASIDE_FACE: Color = Color::new(0.55, 0.53, 0.48, 1.0);
+
+/// One die in the roll banner on a `face_color` face, as see-through as that colour, turned
+/// `tilt` radians: a d6 with pips, any other die a numbered face in its own outline (a d8 a
+/// diamond, a d12 a pentagon, a d20 a hexagon with a triangle facet).
+fn draw_roll_die(
+    rect: Rect,
+    sides: u8,
+    face: u8,
+    tilt: f32,
+    face_color: Color,
+    fonts: &Fonts,
+    s: f32,
+) {
+    let alpha = face_color.a;
+    let c = rect.center();
+    let turned = |p: Vec2| c + Vec2::from_angle(tilt).rotate(p - c);
+    let drop = vec2(0.0, 4.0 * s);
+    let shadow_color = Color::new(0.0, 0.0, 0.0, 0.45 * alpha);
+    let ink = faded(INK, alpha);
+    if sides == 6 {
+        let outline: Vec<Vec2> = rounded(rect, 0.16 * rect.w)
+            .into_iter()
+            .map(turned)
+            .collect();
+        fill_poly(
+            &outline.iter().map(|&p| p + drop).collect::<Vec<_>>(),
+            shadow_color,
+        );
+        fill_poly(&outline, face_color);
+        let o = rect.w * 0.26;
+        for &(dx, dy) in pip_offsets(face) {
+            let p = turned(c + vec2(dx, dy) * o);
+            draw_circle(p.x, p.y, rect.w * 0.085, ink);
+        }
+        return;
+    }
+    let corners = match sides {
+        8 => 4,
+        12 => 5,
+        _ => 6,
+    };
+    let r = 0.56 * rect.w;
+    let at = |k: usize, n: usize, r: f32| {
+        c + Vec2::from_angle(tilt - FRAC_PI_2 + k as f32 * TAU / n as f32) * r
+    };
+    let outline: Vec<Vec2> = (0..corners).map(|k| at(k, corners, r)).collect();
+    fill_poly(
+        &outline.iter().map(|&p| p + drop).collect::<Vec<_>>(),
+        shadow_color,
+    );
+    fill_poly(&outline, face_color);
+    let edge = faded(BRASS, alpha);
+    stroke_poly(&outline, 1.5 * s, edge);
+    let facet = faded(BRASS, 0.45 * alpha);
+    match sides {
+        8 => draw_line(
+            outline[1].x,
+            outline[1].y,
+            outline[3].x,
+            outline[3].y,
+            1.0 * s,
+            facet,
+        ),
+        20 => stroke_poly(&[0, 1, 2].map(|k| at(k, 3, 0.62 * r)), 1.0 * s, facet),
+        _ => {}
+    }
+    let size = if sides == 20 { 0.36 } else { 0.46 } * rect.w;
+    let text = face.to_string();
+    let dims = measure_in(&fonts.numbers_bold, &text, size);
+    draw_text_in(
+        &fonts.numbers_bold,
+        &text,
+        c.x - dims.width / 2.0,
+        c.y - dims.height / 2.0 + dims.offset_y,
+        size,
+        ink,
+    );
 }
 
 /// The round's Destiny pool in gold, and how many the active explorer has used. Once they have

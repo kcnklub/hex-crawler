@@ -58,3 +58,14 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_CARD_HOVER=<n>` treats ability card n in the hand, from 0, as hovered, so it is
   raised. Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_STACK` puts the second explorer on the first one's hex.
+- `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]` shows a made-up strike in the roll
+  banner with its clock stopped `seconds` in, so a shot catches the dice tumbling or landed.
+  `hit` is one d6 (the default), `best` is best of two d8, `save` is a d12 hit then a d20
+  wound save, and `reroll` is a d8 miss and its re-roll. The first die tumbles from 0.2 to 1.0
+  seconds, and each later one starts 1.15 seconds after the one before. The game itself is
+  unchanged. Export it before `scripts/screens.sh`.
+- `HEX_CRAWLER_ATTACK=<seconds>[,<face>]` has the active explorer, else the first one, strike
+  the closest enemy with its first attack on the first play frame, in reach or not, every die
+  showing `face` (6 if left out). The clock then stops `seconds` into that strike's roll
+  banner. Unlike `HEX_CRAWLER_STRIKE` the strike is real, so a shot at 0.6 shows the board
+  before the die lands and one at 1.5 shows the wound. Export it before `scripts/screens.sh`.

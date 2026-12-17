@@ -2,10 +2,12 @@
 //! attacks on high dice, and the rules text for each. Pure; game.rs chooses targets, checks
 //! line of sight and applies damage.
 
+use serde::{Deserialize, Serialize};
+
 use crate::rng::Rng;
 
 /// A die that hits on 5+. Bigger dice crit on more faces: a d6 on 6, a d8 on 7+, a d12 on 9+.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionDie {
     D6,
     D8,
@@ -81,6 +83,7 @@ impl ActionDie {
         AttackRoll {
             roll,
             outcome: self.outcome(roll),
+            set_aside: None,
         }
     }
 
@@ -108,10 +111,14 @@ impl Dice {
             Dice::One(die) => die.roll(rng),
             Dice::BestOfTwo(die) => {
                 let (first, second) = (die.roll(rng), die.roll(rng));
-                if second.outcome > first.outcome {
-                    second
+                let (kept, other) = if second.outcome > first.outcome {
+                    (second, first)
                 } else {
-                    first
+                    (first, second)
+                };
+                AttackRoll {
+                    set_aside: Some(other.roll),
+                    ..kept
                 }
             }
         }
@@ -394,7 +401,7 @@ impl Attack {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Outcome {
     Miss,
     Hit,
@@ -416,6 +423,8 @@ pub struct AttackRoll {
     /// The face the kept die showed.
     pub roll: u8,
     pub outcome: Outcome,
+    /// The face of the die best of two did not keep.
+    pub set_aside: Option<u8>,
 }
 
 #[cfg(test)]
@@ -513,7 +522,8 @@ mod tests {
             TABLE.dice_at(2).unwrap().roll(&mut rng),
             AttackRoll {
                 roll: 5,
-                outcome: Hit
+                outcome: Hit,
+                set_aside: None,
             }
         );
         assert_eq!(rng.0, [0], "one draw per attack");
@@ -535,14 +545,23 @@ mod tests {
 
     #[test]
     fn best_of_two_rolls_both_and_keeps_the_better() {
-        let kept_crit = AttackRoll {
+        let kept_crit = |set_aside| AttackRoll {
             roll: 7,
             outcome: Crit,
+            set_aside: Some(set_aside),
         };
         let mut rng = Script(vec![0, 6, 2]);
-        assert_eq!(Dice::BestOfTwo(D8).roll(&mut rng), kept_crit);
+        assert_eq!(Dice::BestOfTwo(D8).roll(&mut rng), kept_crit(1));
         assert_eq!(rng.0, [2], "two draws per attack");
-        assert_eq!(Dice::BestOfTwo(D8).roll(&mut Script(vec![6, 0])), kept_crit);
+        assert_eq!(
+            Dice::BestOfTwo(D8).roll(&mut Script(vec![6, 0])),
+            kept_crit(1)
+        );
+        assert_eq!(
+            Dice::BestOfTwo(D8).roll(&mut Script(vec![6, 7])),
+            kept_crit(8),
+            "the first roll is kept on a tie"
+        );
         assert_eq!(
             Dice::BestOfTwo(D12).roll(&mut Script(vec![1, 4])).outcome,
             Hit

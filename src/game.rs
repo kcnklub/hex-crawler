@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{Attack, AttackRoll, Dice, Outcome};
+use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
@@ -18,6 +18,7 @@ use crate::enemy_turn;
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
+use crate::roll_banner;
 use crate::roster::{Character, Party, Rgb};
 
 pub type UnitId = u32;
@@ -252,7 +253,7 @@ pub const DESTINY_DICE: usize = 5;
 pub const MAX_DESTINY_PER_TURN: usize = 2;
 
 /// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unit {
     pub id: UnitId,
     pub kind: Kind,
@@ -425,7 +426,7 @@ pub enum Phase {
     Defeat,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Round {
     pub number: u32,
     pub order: Vec<Turn>,
@@ -461,14 +462,59 @@ impl PartialEq<&str> for LogLine {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// One strike's dice in the order they were rolled, so every window can play them back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Strike {
+    pub attacker: String,
+    pub victim: String,
+    pub die: ActionDie,
+    pub throws: Vec<Throw>,
+    pub before: Before,
+}
+
+/// What a strike can change, as it was just before the strike, so the board can keep showing
+/// it until the strike's dice land.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    /// The struck unit.
+    pub victim: Unit,
+    /// The log's length.
+    pub log: usize,
+    pub phase: Phase,
+    pub threat: Threat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Throw {
+    /// `set_aside` is the face best of two did not keep. `reroll` marks the re-roll of a miss.
+    Attack {
+        face: u8,
+        set_aside: Option<u8>,
+        outcome: Outcome,
+        reroll: bool,
+    },
+    /// The victim's d20 wound save: `face` plus `bonus` negates the wound at `min_total` or more.
+    Save {
+        face: u8,
+        bonus: u8,
+        min_total: u8,
+        negated: bool,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Game {
     pub board: Board,
     pub units: Vec<Unit>,
     pub round: Round,
     pub phase: Phase,
     pub log: Vec<LogLine>,
+    pub strikes: Vec<Strike>,
     pub threat: Threat,
+    /// Seconds the roll banner still needs to play every strike so far. Enemy timers wait
+    /// until it is 0. Host only, like the enemy timer.
+    #[serde(skip)]
+    dice_showing: f32,
 }
 
 impl Game {
@@ -533,10 +579,41 @@ impl Game {
             },
             phase: Phase::Defeat,
             log: Vec::new(),
+            strikes: Vec::new(),
             threat: Threat::default(),
+            dice_showing: 0.0,
         };
         game.start_round(rng);
         game
+    }
+
+    /// The game as the board shows it while the dice of every strike after the first `landed`
+    /// are still rolling. `None` when every strike has landed.
+    pub fn as_shown(&self, landed: usize) -> Option<Game> {
+        let rolling = self.strikes.get(landed..).filter(|s| !s.is_empty())?;
+        let first = &rolling[0].before;
+        let mut shown = self.clone();
+        shown.log.truncate(first.log);
+        shown.threat = first.threat;
+        if matches!(self.phase, Phase::Victory | Phase::Defeat) {
+            shown.phase = first.phase.clone();
+        }
+        let mut restored = Vec::new();
+        for Strike { before, .. } in rolling {
+            let unit = &before.victim;
+            if restored.contains(&unit.id) {
+                continue;
+            }
+            restored.push(unit.id);
+            match shown.units.iter_mut().find(|u| u.id == unit.id) {
+                Some(shown_unit) => *shown_unit = unit.clone(),
+                None => {
+                    let at = shown.units.partition_point(|u| u.id < unit.id);
+                    shown.units.insert(at, unit.clone());
+                }
+            }
+        }
+        Some(shown)
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
@@ -979,22 +1056,53 @@ impl Game {
         reroll_misses: bool,
         rng: &mut impl Rng,
     ) {
-        let AttackRoll { roll, mut outcome } = dice.roll(rng);
+        let attack_throw = |roll: AttackRoll, reroll| Throw::Attack {
+            face: roll.roll,
+            set_aside: roll.set_aside,
+            outcome: roll.outcome,
+            reroll,
+        };
+        let before = Before {
+            victim: self.unit(victim).unwrap().clone(),
+            log: self.log.len(),
+            phase: self.phase.clone(),
+            threat: self.threat,
+        };
+        let first = dice.roll(rng);
+        let mut outcome = first.outcome;
+        let mut throws = vec![attack_throw(first, false)];
         let victim_label = self.unit(victim).unwrap().label();
         self.say(format!(
-            "{attacker} {} {victim_label} (rolled {roll})",
-            outcome.verb()
+            "{attacker} {} {victim_label} (rolled {})",
+            outcome.verb(),
+            first.roll
         ));
         if reroll_misses && outcome == Outcome::Miss {
             let reroll = dice.roll(rng);
             outcome = reroll.outcome;
+            throws.push(attack_throw(reroll, true));
             self.say(format!(
                 "{attacker} {} {victim_label} (re-rolled {})",
                 outcome.verb(),
                 reroll.roll
             ));
         }
-        if outcome == Outcome::Miss || self.saves_the_wound(victim, rng) {
+        let save = match outcome {
+            Outcome::Miss => None,
+            _ => self.roll_wound_save(victim, rng),
+        };
+        let negated = matches!(save, Some(Throw::Save { negated: true, .. }));
+        throws.extend(save);
+        let strike = Strike {
+            attacker: attacker.to_string(),
+            victim: victim_label,
+            die: dice.die(),
+            throws,
+            before,
+        };
+        self.dice_showing += roll_banner::play_seconds(&strike);
+        self.strikes.push(strike);
+        if outcome == Outcome::Miss || negated {
             return;
         }
         match (self.unit(victim).unwrap().health, outcome) {
@@ -1033,12 +1141,10 @@ impl Game {
         self.say(format!("{label} takes {kind}"));
     }
 
-    /// Rolls the struck unit's wound save when its card has one. True when it negates the wound.
-    fn saves_the_wound(&mut self, victim: UnitId, rng: &mut impl Rng) -> bool {
+    /// Rolls the struck unit's wound save when its card has one.
+    fn roll_wound_save(&mut self, victim: UnitId, rng: &mut impl Rng) -> Option<Throw> {
         let unit = self.unit(victim).unwrap();
-        let Some(save) = stats(unit.kind).card().and_then(|c| c.wound_save) else {
-            return false;
-        };
+        let save = stats(unit.kind).card().and_then(|c| c.wound_save)?;
         let (kind, pos, label) = (unit.kind, unit.pos, unit.label());
         let nearby = self
             .units
@@ -1052,7 +1158,12 @@ impl Game {
         self.say(format!(
             "{label} rolls {roll} + {bonus} against the wound: {result}"
         ));
-        negated
+        Some(Throw::Save {
+            face: roll,
+            bonus,
+            min_total: save.min_total,
+            negated,
+        })
     }
 
     /// Removes up to `wounds` wounds from an enemy.
@@ -1097,8 +1208,15 @@ impl Game {
     }
 
     /// Ticks the enemy's timers: it acts once `ENEMY_DELAY` runs out, and the next turn
-    /// starts once `ENEMY_HOLD` runs out after that.
-    pub fn update(&mut self, dt: f32, rng: &mut impl Rng) {
+    /// starts once `ENEMY_HOLD` runs out after that. Neither timer runs while dice still show.
+    pub fn update(&mut self, mut dt: f32, rng: &mut impl Rng) {
+        if self.dice_showing > 0.0 {
+            dt -= self.dice_showing;
+            self.dice_showing = (-dt).max(0.0);
+            if dt <= 0.0 {
+                return;
+            }
+        }
         if let Phase::EnemyActivation { unit, timer, acted } = &mut self.phase {
             *timer -= dt;
             if *timer > 0.0 {
@@ -1373,6 +1491,24 @@ mod tests {
     }
 
     #[test]
+    fn the_next_enemy_waits_until_the_explorers_dice_have_shown() {
+        let mut game = drone_at(2);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(3)).unwrap();
+        let dice = roll_banner::play_seconds(&game.strikes[0]);
+        game.end_activation(&mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(2));
+        let waiting =
+            |game: &Game| matches!(game.phase, Phase::EnemyActivation { acted: false, .. });
+        game.update(dice, &mut Script(vec![]));
+        assert!(waiting(&game), "its delay starts once the dice are gone");
+        game.update(ENEMY_DELAY - 0.1, &mut Script(vec![]));
+        assert!(waiting(&game));
+        game.update(0.2, &mut Script(vec![d20(16), d6(1), d6(1)]));
+        assert!(!waiting(&game), "then it acts after its own delay");
+    }
+
+    #[test]
     fn attack_rejects_a_drone_past_the_longest_attack() {
         let Reach::Hexes(max) = EXPLORER_ATTACK.table.max_distance() else {
             panic!("the explorer attack has a farthest hex");
@@ -1446,6 +1582,57 @@ mod tests {
             "{:?}",
             game.log
         );
+    }
+
+    #[test]
+    fn the_board_shows_a_hit_only_once_its_dice_have_landed() {
+        let mut game = drone_at(3);
+        game.select_die(DieRef::Own(0));
+        let lines_before = game.log.clone();
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), 1);
+        let shown = game.as_shown(0).expect("a strike still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
+        assert_eq!(shown.log, lines_before, "no line about the hit yet");
+        assert!(game.as_shown(game.strikes.len()).is_none());
+    }
+
+    #[test]
+    fn the_board_shows_a_kill_and_victory_only_once_its_dice_have_landed() {
+        let mut game = drone_at(1);
+        game.select_die(DieRef::Own(0));
+        let lines_before = game.log.clone();
+        attack(&mut game, 2, &mut roll(9)).unwrap();
+        assert_eq!(game.phase, Phase::Victory);
+        let shown = game.as_shown(0).expect("a strike still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
+        assert_eq!(
+            shown.units.iter().map(|u| u.id).collect::<Vec<_>>(),
+            [1, 2],
+            "the drone is back in its place"
+        );
+        assert_eq!(shown.log, lines_before);
+        assert!(matches!(
+            shown.phase,
+            Phase::ExplorerActivation { unit: 1, .. }
+        ));
+        assert!(game.as_shown(game.strikes.len()).is_none());
+    }
+
+    #[test]
+    fn each_strike_shows_once_its_own_dice_have_landed() {
+        let mut game = drone_at(3);
+        game.select_die(DieRef::Own(0));
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        let after_first = game.log.clone();
+        game.select_die(DieRef::Own(1));
+        attack(&mut game, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&game, 2), 2);
+        let shown = game.as_shown(1).expect("the second strike still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(1));
+        assert_eq!(shown.log, after_first);
+        let shown = game.as_shown(0).expect("both strikes still rolling");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
     }
 
     #[test]
@@ -1814,6 +2001,8 @@ mod tests {
             "it stays active while the camera shows it"
         );
         game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        assert_eq!(game.active_unit(), Some(2), "it waits while its dice show");
+        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(
             game.unit(3).unwrap().pos,
             h(10),
@@ -1843,7 +2032,7 @@ mod tests {
         ]);
         game.wound_enemy(3, 3);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
-        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.active_unit(), Some(4));
     }
 
@@ -1855,7 +2044,7 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(10), d6(5)]));
-        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(game.phase, Phase::Defeat);
         game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         assert_eq!(game.unit(3).unwrap().pos, h(5));
@@ -1976,6 +2165,41 @@ mod tests {
             "Negavolt Cultist 2 rolls 16 + 4 against the wound: negated"
         ));
         assert_eq!(enemy_wounds(&game, 2), 0);
+    }
+
+    #[test]
+    fn a_strike_records_its_dice_in_the_order_they_were_rolled() {
+        let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
+        attack_with(&mut game, 2, vec![d6(5), d20(16)]);
+        let [strike] = &game.strikes[..] else {
+            panic!("one strike, not {:?}", game.strikes)
+        };
+        assert_eq!(
+            (strike.attacker.as_str(), strike.victim.as_str(), strike.die),
+            ("Explorer 1", "Negavolt Cultist 2", ActionDie::D8)
+        );
+        assert_eq!(
+            strike.throws,
+            [
+                Throw::Attack {
+                    face: 5,
+                    set_aside: None,
+                    outcome: Outcome::Hit,
+                    reroll: false,
+                },
+                Throw::Save {
+                    face: 16,
+                    bonus: 4,
+                    min_total: 20,
+                    negated: true,
+                },
+            ]
+        );
+        assert_eq!(
+            read_back(&game).strikes,
+            game.strikes,
+            "a joiner gets the same dice"
+        );
     }
 
     #[test]

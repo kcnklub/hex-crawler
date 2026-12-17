@@ -26,6 +26,7 @@ mod negavolt;
 mod net;
 mod render;
 mod rng;
+mod roll_banner;
 mod roster;
 mod session;
 mod sky;
@@ -34,7 +35,8 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use game::{DESTINY_DICE, DieRef, Game, Phase, stats};
+use attack::ActionDie;
+use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Strike, Throw, Unit, stats};
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, Command, HandLift, HudHit, HudLayout, LogFeed, LogScroll,
     ability_states,
@@ -49,9 +51,10 @@ use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
     draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
 };
+use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
-use session::{Ended, MacroRng, Screen, Session};
-use table::Control;
+use session::{Ended, MacroRng, Play, Screen, Session};
+use table::{Control, Deal};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
 /// `HEX_CRAWLER_SIZE=<w>x<h>` opens the window at that size instead of 1280x800.
@@ -199,6 +202,7 @@ async fn play() {
     let me = menu.name().to_string();
     // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
     let solo_hooks = [
+        "HEX_CRAWLER_ATTACK",
         "HEX_CRAWLER_DIE",
         "HEX_CRAWLER_END",
         "HEX_CRAWLER_HOVER",
@@ -208,6 +212,7 @@ async fn play() {
         "HEX_CRAWLER_PROBE",
         "HEX_CRAWLER_SHOT",
         "HEX_CRAWLER_STACK",
+        "HEX_CRAWLER_STRIKE",
     ]
     .iter()
     .any(|key| std::env::var_os(key).is_some());
@@ -458,6 +463,119 @@ fn select_frame(
     choice
 }
 
+/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]`: a made-up strike shown in the roll
+/// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the game.
+fn strike_hook() -> Option<(Strike, f64)> {
+    let hook = std::env::var("HEX_CRAWLER_STRIKE").ok()?;
+    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll]";
+    let (seconds, kind) = hook.split_once(',').unwrap_or((&hook, "hit"));
+    let seconds: f64 = seconds.trim().parse().expect(usage);
+    let attack = |die: ActionDie, face, set_aside, reroll| Throw::Attack {
+        face,
+        set_aside,
+        outcome: die.outcome(face),
+        reroll,
+    };
+    let strike = |attacker: &str, victim: &str, die, throws| Strike {
+        attacker: attacker.to_string(),
+        victim: victim.to_string(),
+        die,
+        throws,
+        before: Before {
+            victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),
+            log: 0,
+            phase: Phase::Defeat,
+            threat: drone::Threat::default(),
+        },
+    };
+    let (d6, d8, d12) = (ActionDie::D6, ActionDie::D8, ActionDie::D12);
+    let sample = match kind.trim() {
+        "hit" => strike(
+            "Janus Draik",
+            "Spindle Drone 2",
+            d6,
+            vec![attack(d6, 5, None, false)],
+        ),
+        "best" => strike(
+            "Taddeus the Purifier",
+            "Ur-Ghul 3",
+            d8,
+            vec![attack(d8, 7, Some(3), false)],
+        ),
+        "save" => strike(
+            "Janus Draik",
+            "Negavolt Cultist 4",
+            d12,
+            vec![
+                attack(d12, 10, None, false),
+                Throw::Save {
+                    face: 17,
+                    bonus: 4,
+                    min_total: 20,
+                    negated: true,
+                },
+            ],
+        ),
+        "reroll" => strike(
+            "Negavolt Cultist 4",
+            "Espern Locarno",
+            d8,
+            vec![attack(d8, 2, None, false), attack(d8, 8, None, true)],
+        ),
+        _ => panic!("{usage}"),
+    };
+    Some((sample, seconds))
+}
+
+/// `HEX_CRAWLER_ATTACK=<seconds>[,<face>]`: on the first play frame the active explorer, else
+/// the first one, strikes the closest enemy with its first attack, in reach or not, every die
+/// showing `face` (6 if left out). The clock then stops `seconds` into that strike's roll
+/// banner, for screenshots of the board while the dice roll and after they land.
+fn attack_hook() -> Option<(f64, u8)> {
+    let hook = std::env::var("HEX_CRAWLER_ATTACK").ok()?;
+    let usage = "HEX_CRAWLER_ATTACK=<seconds>[,<face>]";
+    let (seconds, face) = hook.split_once(',').unwrap_or((&hook, "6"));
+    Some((
+        seconds.trim().parse().expect(usage),
+        face.trim().parse().expect(usage),
+    ))
+}
+
+/// Every roll comes up `face`.
+struct Always(u8);
+
+impl rng::Rng for Always {
+    fn below(&mut self, n: u32) -> u32 {
+        (self.0 as u32).clamp(1, n) - 1
+    }
+}
+
+fn strike_closest_enemy(game: &mut Game, face: u8) {
+    let explorer = |id| view::is_explorer(game, id);
+    let attacker = (game.active_unit().filter(|&id| explorer(id)))
+        .or_else(|| game.units.iter().map(|u| u.id).find(|&id| explorer(id)))
+        .and_then(|id| game.unit(id))
+        .expect("an explorer");
+    let (label, pos) = (attacker.label(), attacker.pos);
+    let attack = (stats(attacker.kind).loadout().into_iter())
+        .flat_map(|l| l.abilities())
+        .find_map(|a| match a.effect {
+            ability::Effect::Attack(attack) => Some(attack),
+            _ => None,
+        })
+        .expect("an explorer with an attack");
+    let (distance, victim) = (game.units.iter())
+        .filter(|u| !explorer(u.id))
+        .map(|u| (u.pos.distance(pos), u.id))
+        .min()
+        .expect("an enemy");
+    let dice = (0..=distance)
+        .rev()
+        .find_map(|d| attack.table.dice_at(d))
+        .expect("dice at some distance");
+    game.strike(&label, victim, attack, dice, false, &mut Always(face));
+}
+
 /// One table, from its first frame until Esc (`None`) or the host's table ending for this
 /// joiner (`Some(why)`). Dropping the session closes its connections.
 async fn run_table(
@@ -493,6 +611,11 @@ async fn run_table(
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
     let mut feed = LogFeed::default();
+    let mut banner = RollBanner::default();
+    let strike_hook = strike_hook();
+    let attack_hook = attack_hook();
+    // The clock the attack hook holds still.
+    let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
     let mut framed_deal = None;
     let mut last_cursor: Vec2 = mouse_position().into();
@@ -543,6 +666,7 @@ async fn run_table(
                 }
             }
             Screen::Play(play) => {
+                let now = held.unwrap_or_else(get_time);
                 let game = &play.deal.game;
                 if framed_deal != Some(play.deal.number) {
                     framed_deal = Some(play.deal.number);
@@ -550,14 +674,27 @@ async fn run_table(
                     turns = TurnCamera::default();
                     log = LogScroll::default();
                     feed = LogFeed::default();
+                    banner = RollBanner::past(game.strikes.len());
                     lift = HandLift::default();
                 }
-                feed.update(game.log.len(), get_time());
+                banner.update(&game.strikes, now);
+                // Input reads the real game; drawing shows it as the dice have revealed it.
+                let shown = (game.as_shown(banner.landed(&game.strikes, now))).map(|game| Deal {
+                    number: play.deal.number,
+                    game,
+                    seats: play.deal.seats.clone(),
+                });
+                let drawn = Play {
+                    deal: shown.as_ref().unwrap_or(play.deal),
+                    ..play
+                };
+                let drawn_game = &drawn.deal.game;
+                feed.update(drawn_game.log.len(), now);
                 let uses = game.uses();
                 let hovered_card =
                     card_hover_hook.or_else(|| hud.with_lift(lift).hovered_card(cursor));
                 let states = ability_states(game, &uses);
-                let cards = (game.shown_explorer())
+                let cards = (drawn_game.shown_explorer())
                     .and_then(|e| stats(e.kind).loadout())
                     .map_or(0, |l| l.abilities().len());
                 let raise: Vec<bool> = (0..cards)
@@ -613,23 +750,33 @@ async fn run_table(
                 }
 
                 set_camera(&view);
-                draw_world(game, scenery, focus, &uses, aim.hover(), art, &view);
+                draw_world(drawn_game, scenery, focus, &uses, aim.hover(), art, &view);
                 set_default_camera();
-                draw_nameplates(&play, &view, &hud, fonts);
+                draw_nameplates(&drawn, &view, &hud, fonts);
                 let hover_at = match hover_hook {
                     Some(n) => hud
-                        .initiative_cards(game)
+                        .initiative_cards(drawn_game)
                         .nth(n)
                         .map(|(_, _, r)| r.center()),
                     None => Some(cursor),
                 };
-                let hovered = hover_at.and_then(|at| hud.hovered_enemy(game, at));
+                let hovered = hover_at.and_then(|at| hud.hovered_enemy(drawn_game, at));
+                let roll = match &strike_hook {
+                    Some((sample, seconds)) => {
+                        let sample = std::slice::from_ref(sample);
+                        let mut banner = RollBanner::default();
+                        banner.update(sample, 0.0);
+                        banner.shown(sample, *seconds)
+                    }
+                    None => banner.shown(&game.strikes, now),
+                };
                 let state = HudState {
                     log: &mut log,
                     feed: &feed,
-                    now: get_time(),
+                    now,
+                    roll,
                 };
-                draw_hud(&play, &hud, aim, art, fonts, hovered, state);
+                draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
                 play_frames += 1;
                 if play_frames == 1 {
@@ -646,6 +793,16 @@ async fn run_table(
             }
         }
         last_cursor = cursor;
+        if let Some((seconds, face)) = attack_hook
+            && play_frames == 1
+            && held.is_none()
+            && let Some(game) = session.solo_game_mut()
+        {
+            strike_closest_enemy(game, face);
+            let now = get_time();
+            banner.update(&game.strikes, now);
+            held = Some(now + seconds);
+        }
         if let Some(command) = command {
             session.submit(command);
         }
