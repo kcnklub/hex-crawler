@@ -42,7 +42,7 @@ pub enum HealReach {
 }
 
 /// What an ability is used on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Target {
     Hex(Hex),
     Unit(UnitId),

@@ -21,7 +21,7 @@ use crate::game::{
     Throw, Turn, Unit, UnitId, stats,
 };
 use crate::hud::{
-    AbilityState, Aim, Banner, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
+    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
@@ -762,6 +762,8 @@ pub struct HudState<'a> {
     pub roll: Option<Frame<'a>>,
     pub end: EndView,
     pub end_hover: Option<EndInput>,
+    /// The card-first pick, for the chosen card and the pay banner.
+    pub pick: CardPick,
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
@@ -782,7 +784,8 @@ pub fn draw_hud(
         None => draw_feed(game, hud, fonts, state.feed, state.now),
     }
     draw_help(hud, fonts);
-    draw_hand(play, hud, aim, art, fonts);
+    draw_hand(play, hud, aim, state.pick, art, fonts);
+    draw_pay_banner(game, hud, aim, state.pick, fonts);
     if let Some(frame) = &state.roll {
         draw_roll_banner(frame, hud, fonts);
     }
@@ -1380,7 +1383,7 @@ fn draw_help(hud: &HudLayout, fonts: &Fonts) {
 
 /// The player's hand: the explorer's medallion, the action dice, a card per ability, the
 /// Destiny tray and the End button.
-fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
+fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, pick: CardPick, art: &Art, fonts: &Fonts) {
     let game = &play.deal.game;
     let s = hud.scale;
     let h = hud.hand;
@@ -1407,7 +1410,7 @@ fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
         return;
     };
     let facts = loadout.facts();
-    let states = ability_states(game, &game.uses());
+    let states = ability_states(game, &game.uses(), pick);
     let cards = hud.ability_cards();
     for (i, (f, rect)) in facts.iter().zip(cards).enumerate() {
         let state = states
@@ -1945,6 +1948,34 @@ fn draw_destiny(game: &Game, hud: &HudLayout, fonts: &Fonts) {
     }
 }
 
+/// The banner asking which die pays for the card-first pick, one button per die that can.
+fn draw_pay_banner(game: &Game, hud: &HudLayout, aim: Aim, pick: CardPick, fonts: &Fonts) {
+    let (Some(b), Some(line)) = (hud.pay_banner(), pick.banner_line(game)) else {
+        return;
+    };
+    let s = hud.scale;
+    fill_round(moved(b.card, 0.0, 4.0 * s), 10.0 * s, SHADOW);
+    fill_round(b.card, 10.0 * s, FELT_DARK);
+    stroke_round(b.card, 10.0 * s, 2.0 * s, GOLD);
+    let size = fitted(&fonts.display, &line, b.card.w - 24.0 * s, 17.0 * s);
+    let cx = b.card.center().x;
+    text_centered(&fonts.display, &line, cx, b.line_y, size, PARCHMENT);
+    let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+        return;
+    };
+    for (i, (die, &rect)) in pick.paying(game).iter().zip(&b.dice).enumerate() {
+        let (face, colour) = match *die {
+            DieRef::Own(k) => (dice[k].value, PARCHMENT),
+            DieRef::Destiny(k) => (game.round.destiny[k].value, GOLD),
+        };
+        let look = match aim == Aim::Hud(HudHit::PayDie(i)) {
+            true => DieLook::Selected(colour),
+            false => DieLook::Ready(colour),
+        };
+        draw_die(rect, face, look, s);
+    }
+}
+
 /// The outline of a banner with pointed ends.
 fn banner_shape(r: Rect, point: f32) -> Vec<Vec2> {
     let cy = r.center().y;
@@ -2032,7 +2063,7 @@ fn cost_face(cost: Cost) -> Option<String> {
 fn draw_cost_die(at: Rect, cost: Cost, state: AbilityState, fonts: &Fonts, s: f32) {
     let (face, ink) = match state {
         AbilityState::TooLow => (CRIMSON, PARCHMENT),
-        AbilityState::Ready => (GOLD, INK),
+        AbilityState::Ready | AbilityState::Chosen => (GOLD, INK),
         AbilityState::NoDieSelected | AbilityState::NoTarget => (PARCHMENT, INK),
     };
     let rad = 0.2 * at.w;
@@ -2072,16 +2103,21 @@ fn draw_cost_die(at: Rect, cost: Cost, state: AbilityState, fonts: &Fonts, s: f3
 
 /// One ability as a parchment card: its name, the die that pays for it, what it does, and
 /// the key that picks it. Shared by the hand and the select screen. `state` lights a ready
-/// card, dims one the selected die cannot pay for, and greys one with nothing in reach.
+/// card, lights a chosen one brighter and tags it, dims one the selected die cannot pay for,
+/// and greys one with nothing in reach.
 pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, s: f32) {
-    let ready = state == AbilityState::Ready;
+    let chosen = state == AbilityState::Chosen;
+    let lit = chosen || state == AbilityState::Ready;
     let rad = 7.0 * s;
     shadow(r, rad, s);
-    if ready {
+    if chosen {
+        glow(r, rad, GOLD, 22.0 * s);
+    } else if lit {
         glow(r, rad, GOLD, 12.0 * s);
     }
-    fill_round(r, rad, if ready { GOLD } else { BRASS });
-    let face = grown(r, -2.0 * s);
+    fill_round(r, rad, if lit { GOLD } else { BRASS });
+    let rim = if chosen { 4.0 } else { 2.0 };
+    let face = grown(r, -rim * s);
     fill_round(face, rad - 2.0 * s, PARCHMENT);
     let pad = 7.0 * s;
     let inner_w = face.w - 2.0 * pad;
@@ -2169,25 +2205,31 @@ pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts,
             faded(INK, 0.85),
         );
     }
-    match state {
-        AbilityState::TooLow => fill_round(r, rad, faded(FELT_DARK, 0.38)),
+    let tag = match state {
+        AbilityState::TooLow => {
+            fill_round(r, rad, faded(FELT_DARK, 0.38));
+            None
+        }
         AbilityState::NoTarget => {
             fill_round(r, rad, Color::new(0.35, 0.36, 0.40, 0.3));
-            let tag = "NO TARGET";
-            let size = 10.0 * s;
-            let w = text_width_in(&fonts.body_bold, tag, size) + 12.0 * s;
-            let pill = Rect::new(r.center().x - w / 2.0, r.y - 8.0 * s, w, 16.0 * s);
-            fill_round(pill, 8.0 * s, INK);
-            text_centered(
-                &fonts.body_bold,
-                tag,
-                pill.center().x,
-                pill.y + 11.5 * s,
-                size,
-                PARCHMENT,
-            );
+            Some(("NO TARGET", INK, PARCHMENT))
         }
-        AbilityState::NoDieSelected | AbilityState::Ready => {}
+        AbilityState::Chosen => Some(("CHOSEN", GOLD, INK)),
+        AbilityState::NoDieSelected | AbilityState::Ready => None,
+    };
+    if let Some((tag, fill, ink)) = tag {
+        let size = 10.0 * s;
+        let w = text_width_in(&fonts.body_bold, tag, size) + 12.0 * s;
+        let pill = Rect::new(r.center().x - w / 2.0, r.y - 8.0 * s, w, 16.0 * s);
+        fill_round(pill, 8.0 * s, fill);
+        text_centered(
+            &fonts.body_bold,
+            tag,
+            pill.center().x,
+            pill.y + 11.5 * s,
+            size,
+            ink,
+        );
     }
     let die = 24.0 * s;
     draw_cost_die(

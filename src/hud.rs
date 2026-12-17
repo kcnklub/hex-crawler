@@ -1,5 +1,6 @@
 //! HUD geometry, click and wheel resolution, the log drawer's scroll and the fading log feed,
-//! and whether each of the active explorer's abilities is usable now. Pure: no drawing, no device reads.
+//! whether each of the active explorer's abilities is usable now, and `CardPick`, acting by
+//! clicking an ability card first. Pure: no drawing, no device reads.
 
 use std::ops::Range;
 
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::ability::{Effect, MAX_ABILITIES, Target};
 use crate::attack::Chance;
 use crate::enemy::Card;
-use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Turn, stats};
+use crate::game::{AbilityUse, DESTINY_DICE, DieRef, Game, Turn, UnitId, stats};
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::stats::{Finished, Summary, Tally};
@@ -48,11 +49,17 @@ pub struct HudLayout {
     pub log: Option<Rect>,
     /// How far each ability card is raised this frame.
     pub lift: HandLift,
+    /// How many dice the pay banner offers; 0 while it is closed.
+    pub paying: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
     Die(DieRef),
+    /// The ability card in this loadout slot.
+    Card(usize),
+    /// The n-th die on the pay banner, in `CardPick::paying` order.
+    PayDie(usize),
     EndButton,
     /// The log tab: a click opens or closes the drawer.
     LogTab,
@@ -143,11 +150,46 @@ impl HudLayout {
             feed,
             log: log_open.then_some(drawer),
             lift: HandLift::default(),
+            paying: 0,
         }
     }
 
     pub fn with_lift(self, lift: HandLift) -> HudLayout {
         HudLayout { lift, ..self }
+    }
+
+    /// Opens the pay banner with `n` dice, or closes it with 0.
+    pub fn with_paying(self, n: usize) -> HudLayout {
+        HudLayout { paying: n, ..self }
+    }
+
+    /// The pay banner: centred over the ability cards and above a raised one, so it covers
+    /// neither them nor the dice. A row of die buttons under its line of text.
+    pub fn pay_banner(&self) -> Option<PayBanner> {
+        let n = self.paying;
+        if n == 0 {
+            return None;
+        }
+        let s = self.scale;
+        let (die, gap, pad, line_h) = (44.0 * s, 10.0 * s, 14.0 * s, 26.0 * s);
+        let row_w = n as f32 * die + (n - 1) as f32 * gap;
+        let w = (row_w + 2.0 * pad).max(300.0 * s).min(self.screen.x);
+        let h = pad + line_h + die + pad;
+        let raised_top = self.screen.y - (CARD_RAISED_GAP + CARD_H) * s;
+        let x = (self.cards.center().x - w / 2.0).clamp(0.0, self.screen.x - w);
+        let card = Rect::new(x, raised_top - 10.0 * s - h, w, h);
+        let row_x = card.center().x - row_w / 2.0;
+        let dice = (0..n)
+            .map(|i| {
+                let x = row_x + i as f32 * (die + gap);
+                Rect::new(x, card.bottom() - pad - die, die, die)
+            })
+            .collect();
+        Some(PayBanner {
+            card,
+            line_y: card.y + pad + 0.7 * line_h,
+            dice,
+        })
     }
 
     /// The part of the window left for the 3D picture: the full width between the bars.
@@ -202,6 +244,12 @@ impl HudLayout {
     }
 
     pub fn hit(&self, mouse: Vec2) -> Option<HudHit> {
+        if let Some(banner) = self.pay_banner()
+            && banner.card.contains(mouse)
+        {
+            let die = banner.dice.iter().position(|r| r.contains(mouse));
+            return Some(die.map_or(HudHit::Chrome, HudHit::PayDie));
+        }
         if let Some(i) = self.dice.iter().position(|r| r.contains(mouse)) {
             return Some(HudHit::Die(DieRef::Own(i)));
         }
@@ -212,8 +260,8 @@ impl HudLayout {
             return Some(HudHit::EndButton);
         }
         // Drawn over the log tab and the drawer, so a raised card takes the click.
-        if self.ability_cards().iter().any(|r| r.contains(mouse)) {
-            return Some(HudHit::Chrome);
+        if let Some(i) = self.ability_cards().iter().rposition(|r| r.contains(mouse)) {
+            return Some(HudHit::Card(i));
         }
         if self.log_tab.contains(mouse) {
             return Some(HudHit::LogTab);
@@ -447,6 +495,15 @@ pub struct Banner {
     pub stats_button: Rect,
 }
 
+/// The banner that asks which die pays for the card-first pick: its card, the baseline of its
+/// line of text, and one button per die.
+#[derive(Clone, Debug)]
+pub struct PayBanner {
+    pub card: Rect,
+    pub line_y: f32,
+    pub dice: Vec<Rect>,
+}
+
 /// The stats card: a tab per page along its top, a close button, the page's facts, and a
 /// table of explorers and one of enemies. `scale` sizes its text; it stays at three quarters
 /// or more, so the counts read in a small window.
@@ -623,17 +680,20 @@ pub enum AbilityState {
     /// The die pays, but nothing is in reach.
     NoTarget,
     Ready,
+    /// Clicked first, card-first; see `CardPick`.
+    Chosen,
 }
 
 /// One state per loadout slot of the active explorer, in loadout order. Empty outside an
 /// explorer's activation. `uses` is `game.uses()`.
-pub fn ability_states(game: &Game, uses: &[AbilityUse]) -> Vec<AbilityState> {
+pub fn ability_states(game: &Game, uses: &[AbilityUse], pick: CardPick) -> Vec<AbilityState> {
     let Some(loadout) = game.active_loadout() else {
         return Vec::new();
     };
     let die = game.selected_value();
     (loadout.abilities().iter().enumerate())
         .map(|(slot, ability)| match die {
+            _ if pick.ability() == Some(slot) => AbilityState::Chosen,
             None => AbilityState::NoDieSelected,
             Some(value) if !ability.can_pay(value) => AbilityState::TooLow,
             Some(_) if uses.iter().any(|u| u.ability == slot) => AbilityState::Ready,
@@ -657,6 +717,11 @@ pub enum Command {
     SelectDie(DieRef),
     EndActivation,
     Use(AbilityUse),
+    /// Selects `die` and spends it on `chosen`, as the pay banner does.
+    UseWith {
+        die: DieRef,
+        chosen: AbilityUse,
+    },
 }
 
 impl Command {
@@ -666,6 +731,143 @@ impl Command {
             Command::SelectDie(die) => game.select_die(die),
             Command::EndActivation => game.end_activation(rng),
             Command::Use(chosen) => drop(game.use_ability(chosen, rng)),
+            Command::UseWith { die, chosen } => drop(game.use_ability_with(die, chosen, rng)),
+        }
+    }
+}
+
+/// Acting card first, held by main.rs across frames: click an ability card, and the board
+/// lights its targets; click a target, and the pay banner lists the dice that can pay; click
+/// one to spend it there. Clicking a die in the hand still selects it, die first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardPick {
+    #[default]
+    None,
+    /// The card in loadout slot `ability` is chosen.
+    Card { explorer: UnitId, ability: usize },
+    /// The card and its target are chosen; the banner asks for a die.
+    Target {
+        explorer: UnitId,
+        chosen: AbilityUse,
+    },
+}
+
+/// Whether the active explorer's ability in `slot` has a target and a die that can pay it.
+fn usable(game: &Game, slot: usize) -> bool {
+    !game.uses_of(slot).is_empty() && !game.dice_paying(slot).is_empty()
+}
+
+impl CardPick {
+    /// The loadout slot of the chosen card.
+    pub fn ability(self) -> Option<usize> {
+        match self {
+            CardPick::None => None,
+            CardPick::Card { ability, .. } => Some(ability),
+            CardPick::Target { chosen, .. } => Some(chosen.ability),
+        }
+    }
+
+    /// What the board offers this frame: the chosen card's targets, else the selected die's.
+    pub fn uses(self, game: &Game) -> Vec<AbilityUse> {
+        match self.ability() {
+            Some(slot) => game.uses_of(slot),
+            None => game.uses(),
+        }
+    }
+
+    /// The pick, or `None` once it no longer applies: off your turn, another unit acting, the
+    /// card left with no target or no die to pay it, or the chosen target out of its reach.
+    pub fn checked(self, game: &Game, yours: bool) -> CardPick {
+        let explorer = match self {
+            CardPick::None => return self,
+            CardPick::Card { explorer, .. } | CardPick::Target { explorer, .. } => explorer,
+        };
+        let slot = self.ability().expect("a chosen card");
+        let target_kept = match self {
+            CardPick::Target { chosen, .. } => game.uses_of(slot).contains(&chosen),
+            _ => true,
+        };
+        let kept = yours && game.active_unit() == Some(explorer) && usable(game, slot);
+        if kept && target_kept {
+            self
+        } else {
+            CardPick::None
+        }
+    }
+
+    /// What a left click on `aim` does: the next pick and the command to send. `aim` was
+    /// resolved with `self.uses(game)`.
+    pub fn click(self, aim: Aim, game: &Game) -> (CardPick, Option<Command>) {
+        let explorer = match self {
+            CardPick::None => None,
+            CardPick::Card { explorer, .. } | CardPick::Target { explorer, .. } => Some(explorer),
+        };
+        match (aim, explorer) {
+            (Aim::Hud(HudHit::Card(slot)), _) => (self.after_card(slot, game), None),
+            (Aim::Hud(HudHit::PayDie(i)), _) => match (self, self.paying(game).get(i)) {
+                (CardPick::Target { chosen, .. }, Some(&die)) => {
+                    (CardPick::None, Some(Command::UseWith { die, chosen }))
+                }
+                _ => (self, None),
+            },
+            (Aim::Hud(HudHit::Die(die)), _) => (CardPick::None, Some(Command::SelectDie(die))),
+            (
+                Aim::Board {
+                    chosen: Some(chosen),
+                    ..
+                },
+                Some(explorer),
+            ) => (CardPick::Target { explorer, chosen }, None),
+            (Aim::Board { .. }, Some(_)) => (self, None),
+            _ => (self, aim.click()),
+        }
+    }
+
+    /// Clicking the card in `slot`: the chosen card again puts it back, and a usable card is
+    /// chosen in place of any other.
+    fn after_card(self, slot: usize, game: &Game) -> CardPick {
+        if self.ability() == Some(slot) {
+            return CardPick::None;
+        }
+        match game.active_unit() {
+            Some(explorer) if usable(game, slot) => CardPick::Card {
+                explorer,
+                ability: slot,
+            },
+            _ => self,
+        }
+    }
+
+    /// The dice the pay banner offers, once a target is chosen.
+    pub fn paying(self, game: &Game) -> Vec<DieRef> {
+        match self {
+            CardPick::Target { chosen, .. } => game.dice_paying(chosen.ability),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pay banner's line, as in "Flamer on Ur-Ghul: pick a die".
+    pub fn banner_line(self, game: &Game) -> Option<String> {
+        let CardPick::Target { chosen, .. } = self else {
+            return None;
+        };
+        let name = game.active_loadout()?.get(chosen.ability)?.name;
+        let on = match chosen.target {
+            Target::Unit(id) => format!("on {}", stats(game.unit(id)?.kind).name),
+            Target::Hex(_) => "to that hex".to_string(),
+        };
+        Some(format!("{name} {on}: pick a die"))
+    }
+
+    /// What the hover ring outlines: what `aim` would, else the chosen target.
+    pub fn ring(self, aim: Aim) -> Option<Pick> {
+        match (aim.hover(), self) {
+            (Some(pick), _) => Some(pick),
+            (None, CardPick::Target { chosen, .. }) => Some(match chosen.target {
+                Target::Hex(h) => Pick::Hex(h),
+                Target::Unit(id) => Pick::Unit(id),
+            }),
+            (None, _) => None,
         }
     }
 }
@@ -768,7 +970,9 @@ impl Aim {
                 chosen: Some(u), ..
             } => Some(Command::Use(u)),
             Aim::Board { chosen: None, .. }
-            | Aim::Hud(HudHit::Chrome | HudHit::Log | HudHit::LogTab)
+            | Aim::Hud(
+                HudHit::Card(_) | HudHit::PayDie(_) | HudHit::Chrome | HudHit::Log | HudHit::LogTab,
+            )
             | Aim::Nothing => None,
         }
     }
@@ -1043,6 +1247,190 @@ mod tests {
         assert_eq!(game.unit(2).unwrap().pos, dest);
     }
 
+    /// What a left click at `p` does to `pick`, aiming with the uses `pick` offers.
+    fn click_at(
+        pick: CardPick,
+        game: &Game,
+        hud: &HudLayout,
+        p: Vec2,
+    ) -> (CardPick, Option<Command>) {
+        let (_, view) = default_view(game);
+        let aim = Aim::resolve(p, hud, &view, game, &pick.uses(game), None);
+        pick.click(aim, game)
+    }
+
+    fn card_hit(slot: usize) -> Aim {
+        Aim::Hud(HudHit::Card(slot))
+    }
+
+    #[test]
+    fn clicking_a_usable_card_chooses_it_and_clicking_it_again_puts_it_back() {
+        let game = explorer_turn();
+        let chosen = CardPick::Card {
+            explorer: 2,
+            ability: MOVE_SLOT,
+        };
+        assert_eq!(
+            CardPick::None.click(card_hit(MOVE_SLOT), &game),
+            (chosen, None)
+        );
+        assert_eq!(
+            chosen.click(card_hit(MOVE_SLOT), &game),
+            (CardPick::None, None)
+        );
+        assert_eq!(
+            CardPick::None.click(card_hit(ATTACK_SLOT), &game),
+            (CardPick::None, None),
+            "every die is a 1, too low to attack, and the drone is out of reach"
+        );
+        assert_eq!(
+            chosen.click(card_hit(ATTACK_SLOT), &game),
+            (chosen, None),
+            "an unusable card leaves the chosen one"
+        );
+        assert_eq!(
+            ability_states(&game, &game.uses(), chosen)[MOVE_SLOT],
+            AbilityState::Chosen
+        );
+    }
+
+    #[test]
+    fn a_chosen_card_lights_its_targets_and_a_target_then_a_banner_die_uses_it() {
+        let mut game = explorer_turn();
+        let (hud, view) = default_view(&game);
+        let dest = Hex::from_offset(3, 1);
+        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &game).0;
+        assert!(game.uses().is_empty(), "no die is selected");
+        assert!(
+            pick.uses(&game)
+                .iter()
+                .any(|u| u.target == Target::Hex(dest))
+        );
+
+        let (pick, command) = click_at(pick, &game, &hud, ground_px(&game, &view, dest));
+        let step = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(dest),
+        };
+        assert_eq!(
+            pick,
+            CardPick::Target {
+                explorer: 2,
+                chosen: step
+            }
+        );
+        assert_eq!(command, None, "a target alone sends nothing");
+        assert_eq!(
+            pick.banner_line(&game).unwrap(),
+            "Move to that hex: pick a die"
+        );
+        assert_eq!(pick.paying(&game)[..4], [0, 1, 2, 3].map(DieRef::Own));
+
+        let hud = hud.with_paying(pick.paying(&game).len());
+        let banner = hud.pay_banner().unwrap();
+        let (pick, command) = click_at(pick, &game, &hud, banner.dice[2].center());
+        assert_eq!(pick, CardPick::None);
+        assert_eq!(
+            command,
+            Some(Command::UseWith {
+                die: DieRef::Own(2),
+                chosen: step
+            })
+        );
+        command.unwrap().apply(&mut game, &mut Zero);
+        assert_eq!(game.unit(2).unwrap().pos, dest);
+        let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+            panic!("still unit 2's activation")
+        };
+        assert!(dice[2].spent && !dice[0].spent);
+    }
+
+    #[test]
+    fn a_hand_die_click_drops_the_pick_and_still_selects_the_die() {
+        let game = explorer_turn();
+        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &game).0;
+        assert_eq!(
+            pick.click(Aim::Hud(HudHit::Die(DieRef::Own(1))), &game),
+            (CardPick::None, Some(Command::SelectDie(DieRef::Own(1))))
+        );
+    }
+
+    #[test]
+    fn a_pick_is_dropped_once_it_no_longer_applies() {
+        let mut game = explorer_turn();
+        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &game).0;
+        assert_eq!(pick.checked(&game, true), pick);
+        assert_eq!(pick.checked(&game, false), CardPick::None, "not your turn");
+        let elsewhere = CardPick::Target {
+            explorer: 2,
+            chosen: AbilityUse {
+                ability: MOVE_SLOT,
+                target: Target::Hex(Hex::from_offset(12, 6)),
+            },
+        };
+        assert_eq!(
+            elsewhere.checked(&game, true),
+            CardPick::None,
+            "out of reach"
+        );
+        let other = CardPick::Card {
+            explorer: 1,
+            ability: MOVE_SLOT,
+        };
+        assert_eq!(other.checked(&game, true), CardPick::None, "another unit");
+        for die in 0..4 {
+            game.select_die(DieRef::Own(die));
+            let near = Hex::from_offset(2 - (die as i32 % 2), 1);
+            game.use_ability(
+                AbilityUse {
+                    ability: MOVE_SLOT,
+                    target: Target::Hex(near),
+                },
+                &mut Zero,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            pick.checked(&game, true),
+            CardPick::None,
+            "no die left to pay"
+        );
+    }
+
+    #[test]
+    fn the_pay_banner_sits_over_the_board_above_the_raised_cards_and_takes_clicks_first() {
+        for (w, h) in SIZES {
+            let raised = HudLayout::new(vec2(w, h), false)
+                .with_lift(HandLift::settled(&[true; MAX_ABILITIES]));
+            assert!(raised.pay_banner().is_none());
+            for n in 1..=MAX_ACTION_DICE + DESTINY_DICE {
+                let l = raised.with_paying(n);
+                let b = l.pay_banner().unwrap();
+                assert_eq!(b.dice.len(), n);
+                let stage = l.canvas().stage;
+                assert!(
+                    stage.contains(b.card.point())
+                        && stage.contains(vec2(b.card.right(), b.card.bottom())),
+                    "{w}x{h} {n}: over the board"
+                );
+                for r in l.ability_cards().iter().chain(&l.dice).chain([&l.help]) {
+                    assert!(b.card.intersect(*r).is_none(), "{w}x{h} {n}: covers {r:?}");
+                }
+                for (i, d) in b.dice.iter().enumerate() {
+                    assert!(
+                        b.card.contains(d.point()),
+                        "{w}x{h} {n}: die {i} on the banner"
+                    );
+                    assert_eq!(l.hit(d.center()), Some(HudHit::PayDie(i)));
+                }
+                assert_eq!(
+                    l.hit(vec2(b.card.x + 2.0, b.card.y + 2.0)),
+                    Some(HudHit::Chrome)
+                );
+            }
+        }
+    }
+
     #[test]
     fn ability_states_follow_the_selected_die_and_what_is_in_reach() {
         use AbilityState::{NoDieSelected, NoTarget, Ready, TooLow};
@@ -1053,7 +1441,7 @@ mod tests {
                 Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
             ]
         };
-        let states = |game: &Game| ability_states(game, &game.uses());
+        let states = |game: &Game| ability_states(game, &game.uses(), CardPick::None);
 
         let mut game = explorer_2_holds(units(Hex::from_offset(2, 1)), 2);
         assert_eq!(
@@ -1515,7 +1903,7 @@ mod tests {
                 over_board.y < raised.hand.y,
                 "{w}x{h} the raised card rises over the board"
             );
-            assert_eq!(raised.hit(over_board), Some(HudHit::Chrome), "{w}x{h}");
+            assert_eq!(raised.hit(over_board), Some(HudHit::Card(0)), "{w}x{h}");
             assert_eq!(tucked.hit(over_board), None, "{w}x{h}");
         }
     }
@@ -1619,10 +2007,12 @@ mod tests {
             );
             let hud = hud.with_lift(HandLift::settled(&[false, true, false]));
             let card = hud.ability_cards()[1].center();
+            let on_card = Aim::resolve(card, &hud, &view, &game, &[], None);
+            assert_eq!(on_card, Aim::Hud(HudHit::Card(1)));
             assert_eq!(
-                Aim::resolve(card, &hud, &view, &game, &[], None),
-                Aim::Hud(HudHit::Chrome),
-                "an ability card only shows information"
+                on_card.click(),
+                None,
+                "die first, a card only shows information"
             );
             assert_eq!(
                 Aim::resolve(hud.log_tab.center(), &hud, &view, &game, &[], None),

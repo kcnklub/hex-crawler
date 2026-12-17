@@ -412,6 +412,7 @@ pub struct AbilityUse {
 pub enum ActionError {
     NotExplorerTurn,
     NoDieSelected,
+    DieNotSelectable,
     DieCannotPay,
     NotATarget,
 }
@@ -858,26 +859,49 @@ impl Game {
     /// Selects an unspent die. A Destiny die is refused once this explorer has spent
     /// `MAX_DESTINY_PER_TURN` of them this activation.
     pub fn select_die(&mut self, die: DieRef) {
-        let Phase::ExplorerActivation {
-            dice,
-            selected_die,
-            destiny_spent,
-            ..
-        } = &mut self.phase
-        else {
+        if !self.selectable_dice().iter().any(|&(d, _)| d == die) {
             return;
-        };
-        let unspent = match die {
-            DieRef::Own(i) => dice.get(i),
-            DieRef::Destiny(i) if *destiny_spent < MAX_DESTINY_PER_TURN => {
-                self.round.destiny.get(i)
-            }
-            DieRef::Destiny(_) => None,
         }
-        .is_some_and(|d| !d.spent);
-        if unspent {
+        if let Phase::ExplorerActivation { selected_die, .. } = &mut self.phase {
             *selected_die = Some(die);
         }
+    }
+
+    /// The dice `select_die` accepts now with their faces: unspent own dice by index, then
+    /// unspent Destiny dice by index while this explorer may still spend one.
+    fn selectable_dice(&self) -> Vec<(DieRef, Die)> {
+        let Phase::ExplorerActivation {
+            dice,
+            destiny_spent,
+            ..
+        } = &self.phase
+        else {
+            return Vec::new();
+        };
+        let destiny = if *destiny_spent < MAX_DESTINY_PER_TURN {
+            &self.round.destiny[..]
+        } else {
+            &[]
+        };
+        let own = dice.iter().enumerate().map(|(i, &d)| (DieRef::Own(i), d));
+        let destiny = destiny
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| (DieRef::Destiny(i), d));
+        own.chain(destiny).filter(|(_, d)| !d.spent).collect()
+    }
+
+    /// The dice the active explorer can select now whose face pays the ability in loadout slot
+    /// `ability`, own dice first, then Destiny dice.
+    pub fn dice_paying(&self, ability: usize) -> Vec<DieRef> {
+        let Some(ability) = self.active_loadout().and_then(|l| l.get(ability)) else {
+            return Vec::new();
+        };
+        self.selectable_dice()
+            .into_iter()
+            .filter(|(_, d)| ability.can_pay(d.value))
+            .map(|(r, _)| r)
+            .collect()
     }
 
     /// The explorer whose hand the HUD shows: the acting one, else the lowest id alive.
@@ -922,20 +946,27 @@ impl Game {
     /// Every way the active explorer can spend the selected die, in loadout order. Empty without
     /// a selected die.
     pub fn uses(&self) -> Vec<AbilityUse> {
-        let (Some((user, die)), Some(loadout)) = (self.selected_die(), self.active_loadout())
-        else {
+        let (Some((_, die)), Some(loadout)) = (self.selected_die(), self.active_loadout()) else {
             return Vec::new();
         };
-        loadout
-            .abilities()
-            .iter()
-            .enumerate()
-            .filter(|(_, ability)| ability.can_pay(die.value))
-            .flat_map(|(ability, a)| {
-                self.targets_of(user, a.effect)
-                    .into_iter()
-                    .map(move |target| AbilityUse { ability, target })
-            })
+        (0..loadout.abilities().len())
+            .filter(|&a| loadout.abilities()[a].can_pay(die.value))
+            .flat_map(|a| self.uses_of(a))
+            .collect()
+    }
+
+    /// Every target of the ability in the active explorer's loadout slot `ability`, whatever
+    /// the dice show.
+    pub fn uses_of(&self, ability: usize) -> Vec<AbilityUse> {
+        let (Phase::ExplorerActivation { unit, .. }, Some(a)) = (
+            &self.phase,
+            self.active_loadout().and_then(|l| l.get(ability)),
+        ) else {
+            return Vec::new();
+        };
+        self.targets_of(*unit, a.effect)
+            .into_iter()
+            .map(|target| AbilityUse { ability, target })
             .collect()
     }
 
@@ -1031,6 +1062,31 @@ impl Game {
         self.spend_selected();
         self.perform(user, ability.effect, chosen.target, die.value, rng);
         Ok(())
+    }
+
+    /// Selects `die` and spends it on `chosen`, as one action. A die `select_die` would refuse,
+    /// or a rejected use, spends nothing, rolls nothing and keeps the die selected before.
+    pub fn use_ability_with(
+        &mut self,
+        die: DieRef,
+        chosen: AbilityUse,
+        rng: &mut impl Rng,
+    ) -> Result<(), ActionError> {
+        let Phase::ExplorerActivation { selected_die, .. } = &mut self.phase else {
+            return Err(ActionError::NotExplorerTurn);
+        };
+        let before = *selected_die;
+        if !self.selectable_dice().iter().any(|&(d, _)| d == die) {
+            return Err(ActionError::DieNotSelectable);
+        }
+        self.select_die(die);
+        let result = self.use_ability(chosen, rng);
+        if result.is_err()
+            && let Phase::ExplorerActivation { selected_die, .. } = &mut self.phase
+        {
+            *selected_die = before;
+        }
+        result
     }
 
     fn spend_selected(&mut self) {
@@ -3021,6 +3077,132 @@ mod tests {
         assert_eq!(destiny_spent(&game), [true, true, true, true, false]);
         game.select_die(DieRef::Destiny(4));
         assert!(game.uses().is_empty());
+    }
+
+    #[test]
+    fn uses_of_offers_an_abilitys_targets_whatever_the_dice_show() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(1)),
+            ],
+            [1, 1, 1, 1],
+        );
+        let attack_on_2 = AbilityUse {
+            ability: ATTACK_SLOT,
+            target: Target::Unit(2),
+        };
+        assert_eq!(game.uses_of(ATTACK_SLOT), [attack_on_2]);
+        game.select_die(DieRef::Own(0));
+        assert!(target_ids(&game).is_empty(), "a 1 cannot pay an attack");
+        assert_eq!(game.uses_of(ATTACK_SLOT), [attack_on_2]);
+        assert!(game.uses_of(99).is_empty(), "no such slot");
+    }
+
+    #[test]
+    fn dice_paying_lists_unspent_own_dice_then_destiny_dice_up_to_the_destiny_limit() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(11)),
+            ],
+            [1, 3, 6, 2],
+        );
+        set_destiny(&mut game, &[4, 1, 5, 6]);
+        assert_eq!(
+            game.dice_paying(ATTACK_SLOT),
+            [
+                DieRef::Own(1),
+                DieRef::Own(2),
+                DieRef::Destiny(0),
+                DieRef::Destiny(2),
+                DieRef::Destiny(3),
+            ]
+        );
+        game.select_die(DieRef::Own(1));
+        move_to(&mut game, h(1)).unwrap();
+        for (die, dest) in [(0, h(2)), (2, h(4))] {
+            game.select_die(DieRef::Destiny(die));
+            move_to(&mut game, dest).unwrap();
+        }
+        assert_eq!(
+            game.dice_paying(ATTACK_SLOT),
+            [DieRef::Own(2)],
+            "spent dice and Destiny dice past the limit are left out"
+        );
+        assert_eq!(
+            game.dice_paying(MOVE_SLOT),
+            [DieRef::Own(0), DieRef::Own(2), DieRef::Own(3)]
+        );
+    }
+
+    #[test]
+    fn use_ability_with_spends_the_named_die_and_not_the_selected_one() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(11)),
+            ],
+            [1, 2, 2, 2],
+        );
+        game.select_die(DieRef::Own(0));
+        let step = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(h(1)),
+        };
+        game.use_ability_with(DieRef::Own(2), step, &mut Script(vec![]))
+            .unwrap();
+        assert_eq!(game.unit(1).unwrap().pos, h(1));
+        let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+            panic!("not an explorer activation")
+        };
+        assert_eq!(
+            dice.iter().map(|d| d.spent).collect::<Vec<_>>(),
+            [false, false, true, false]
+        );
+    }
+
+    #[test]
+    fn use_ability_with_a_refused_die_spends_nothing_and_keeps_the_selection() {
+        let mut game = explorer_turn(
+            vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::DRONE, h(10)),
+            ],
+            [6, 1, 1, 1],
+        );
+        set_destiny(&mut game, &[2, 3, 6]);
+        for (die, dest) in [(0, h(2)), (1, h(3))] {
+            game.select_die(DieRef::Destiny(die));
+            move_to(&mut game, dest).unwrap();
+        }
+        let step = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(h(4)),
+        };
+        game.select_die(DieRef::Own(0));
+        assert_eq!(
+            game.use_ability_with(DieRef::Destiny(2), step, &mut Script(vec![])),
+            Err(ActionError::DieNotSelectable),
+            "a third Destiny die is refused"
+        );
+        assert_eq!(
+            game.use_ability_with(DieRef::Destiny(0), step, &mut Script(vec![])),
+            Err(ActionError::DieNotSelectable),
+            "a spent die is refused"
+        );
+        let far = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(h(11)),
+        };
+        assert_eq!(
+            game.use_ability_with(DieRef::Own(1), far, &mut Script(vec![])),
+            Err(ActionError::NotATarget)
+        );
+        assert_eq!(game.unit(1).unwrap().pos, h(3));
+        assert_eq!(spent_count(&game), 0, "the selected 6 is not spent");
+        assert_eq!(destiny_spent(&game), [true, true, false]);
+        assert_eq!(game.selected_value(), Some(6), "the 6 is still selected");
     }
 
     #[test]
