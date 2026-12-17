@@ -7,8 +7,8 @@ description: "See the game running: screenshots of the current checkout. Use to 
 
 `scripts/screens.sh` builds the checkout in release mode and saves the Play screen, HUD
 included, at each camera pose. With `--all-screens` it also saves the menu, the menu with Join
-open, the character select screen, the lobby, and the Play screen with a die selected and with
-the log drawer open.
+open, the character select screen, the lobby, the Play screen with a die selected and with
+the log drawer open, both end banners, and the stats card.
 
 1. Run `scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--headless|--window] [--out DIR] [pose ...]`.
    - Each pose is `yaw,pitch,zoom` (yaw and pitch in degrees, zoom a multiplier). The defaults
@@ -20,8 +20,9 @@ the log drawer open.
      opens a normal window for about a second per shot. `--window` forces that.
    - `--all-screens` adds `screen-menu`, `screen-join`, `screen-select`, `screen-lobby`,
      `screen-play-die` (own die 1 selected, so the ready ability cards are raised),
-     `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory` and `screen-defeat`
-     after the pose shots.
+     `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory`, `screen-defeat`,
+     `screen-stats` (a victory's stats, whole game) and `screen-stats-round` (a defeat's stats,
+     round 2) after the pose shots.
    - Output goes to `target/screens` by default, cleared each run. It prints the small shots'
      paths at the end.
 2. Read every image in `small/` (at most 1024 px wide). Open a full-size `shot-<n>.png` only
@@ -35,7 +36,7 @@ Done when you have looked at each small shot and can say what it shows.
 ## Hooks in main.rs
 
 Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FOCUS`,
-`HEX_CRAWLER_SIZE`, `HEX_CRAWLER_SCREEN` and `HEX_CRAWLER_STATS_DIR`.
+`HEX_CRAWLER_SIZE`, `HEX_CRAWLER_SCREEN`, `HEX_CRAWLER_STATS` and `HEX_CRAWLER_STATS_DIR`.
 
 - `HEX_CRAWLER_SEED=<u64>` fixes the board and dice.
 - `HEX_CRAWLER_PROBE=yaw,pitch,zoom` pins the camera to a pose.
@@ -50,7 +51,11 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the ability
   cards show each one's state.
 - `HEX_CRAWLER_LOG_OPEN` starts with the log drawer open.
-- `HEX_CRAWLER_END=victory|defeat` starts the solo game already over, to see the banner.
+- `HEX_CRAWLER_END=victory|defeat` starts the solo game already over, to see the banner. It
+  first records three rounds of made-up attacks, wounds and a heal by the units on the board,
+  so the stats card has counts.
+- `HEX_CRAWLER_STATS=total|<round>` opens the stats card at the whole game or at that round,
+  from 1, on the first frame. Use it with `HEX_CRAWLER_END`.
 - `HEX_CRAWLER_LOG_SCROLL=<n>` scrolls the log drawer up n rows after the first frame.
 - `HEX_CRAWLER_PICKCHECK` prints what a click on each unit's card hits, and quits.
 - `HEX_CRAWLER_HOVER=<n>` treats the n-th initiative card in the top bar, from 0, as hovered,

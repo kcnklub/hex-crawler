@@ -160,7 +160,7 @@ impl Table {
             return Some(self.host());
         };
         match &deal.game.phase {
-            Phase::Victory | Phase::Defeat => Some(self.host()),
+            Phase::Over(_) => Some(self.host()),
             Phase::EnemyActivation { .. } => None,
             Phase::ExplorerActivation { unit, .. } => {
                 let owner = deal.seats.get(unit).map(String::as_str);
@@ -204,6 +204,7 @@ mod tests {
     use super::*;
     use crate::game::Die;
     use crate::rng::doubles::Lcg;
+    use crate::stats::Ending;
 
     fn table_of(names: &[&str]) -> Table {
         let mut table = Table::new(names[0].to_string());
@@ -288,8 +289,8 @@ mod tests {
         assert_eq!(table.controller(), None);
         assert_eq!(table.control_for("host"), Control::Enemies);
 
-        for over in [Phase::Victory, Phase::Defeat] {
-            game(&mut table).phase = over;
+        for outcome in [Ending::Victory, Ending::Defeat] {
+            game(&mut table).end(outcome);
             assert_eq!(table.controller(), Some("host"));
             assert_eq!(table.control_for("a"), Control::Waiting("host"));
         }

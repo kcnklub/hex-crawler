@@ -281,7 +281,7 @@ impl Session {
         let between_games = host
             .table
             .deal()
-            .is_none_or(|d| matches!(d.game.phase, Phase::Victory | Phase::Defeat));
+            .is_none_or(|d| matches!(d.game.phase, Phase::Over(_)));
         if between_games {
             host.save_finished_game();
             host.table.deal_new_game(host.party, &mut host.rng);
@@ -334,7 +334,7 @@ impl Host {
         let (Some(dir), Some(deal)) = (&self.stats_dir, self.table.deal()) else {
             return;
         };
-        let ended = matches!(deal.game.phase, Phase::Victory | Phase::Defeat);
+        let ended = matches!(deal.game.phase, Phase::Over(_));
         if !ended || self.saved_deal == Some(deal.number) {
             return;
         }
@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn a_picked_party_plays_exactly_those_explorers_in_pick_order_every_game() {
-        use crate::game::{Kind, Phase};
+        use crate::game::Kind;
         use crate::roster::{AMALLYN_SHADOWGUIDE, ESPERN_LOCARNO, JANUS_DRAIK, UR_025};
         let picked = [&UR_025, &JANUS_DRAIK, &AMALLYN_SHADOWGUIDE, &ESPERN_LOCARNO];
         let mut solo = Session::local("Kyle".to_string(), Party::Picked(picked), 3, None);
@@ -672,7 +672,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(names, picked.map(|c| c.name));
-            solo.solo_game_mut().unwrap().phase = Phase::Defeat;
+            solo.solo_game_mut().unwrap().end(Ending::Defeat);
             solo.deal();
         }
     }
@@ -695,20 +695,22 @@ mod tests {
     }
 
     /// Destroys every enemy, then ends an explorer's activation so the game sees its victory.
-    fn win(session: &mut Session) {
+    /// Returns how many enemies it destroyed.
+    fn win(session: &mut Session) -> usize {
         let explorer = explorers(session)[0];
-        let game = session.solo_game_mut().unwrap();
+        let game = host_table(session).game_mut().unwrap();
         let enemies: Vec<(UnitId, usize)> = (game.units.iter())
             .filter(|u| u.enemy_wounds().is_some())
             .map(|u| (u.id, crate::game::stats(u.kind).max_wounds()))
             .collect();
-        for (id, max) in enemies {
+        for &(id, max) in &enemies {
             game.wound_enemy(id, max, explorer);
         }
         activate(session, explorer);
-        let game = session.solo_game_mut().unwrap();
+        let game = host_table(session).game_mut().unwrap();
         game.end_activation(&mut crate::rng::doubles::Zero);
-        assert_eq!(game.phase, Phase::Victory);
+        assert_eq!(game.outcome(), Some(Ending::Victory));
+        enemies.len()
     }
 
     #[test]
@@ -837,6 +839,25 @@ mod tests {
     }
 
     #[test]
+    fn a_joiner_gets_the_finished_games_stats_with_the_table() {
+        let (mut host, mut alice, _) = dealt_pair();
+        let destroyed = win(&mut host);
+        pump(&mut [&mut host, &mut alice], same_table);
+        let Screen::Play(play) = alice.screen() else {
+            panic!("alice is at the table");
+        };
+        assert!(play.deal.game.events.is_empty(), "joiners never get events");
+        let Phase::Over(finished) = &play.deal.game.phase else {
+            panic!("alice sees the game over");
+        };
+        assert_eq!(finished.outcome, Ending::Victory);
+        assert_eq!(finished.party.len(), 4);
+        assert_eq!(finished.summary.rounds.len(), 1);
+        let kills: u32 = finished.summary.total.units.values().map(|k| k.kills).sum();
+        assert_eq!(kills as usize, destroyed);
+    }
+
+    #[test]
     fn the_host_leaving_ends_the_joiners_table() {
         let (host, mut alice, _) = dealt_pair();
         drop(host);
@@ -848,7 +869,10 @@ mod tests {
         let (mut host, mut alice, _) = dealt_pair();
         host.deal();
         assert_eq!(deal_number(&host), 1, "no new deal mid-game");
-        host_table(&mut host).game_mut().unwrap().phase = Phase::Victory;
+        host_table(&mut host)
+            .game_mut()
+            .unwrap()
+            .end(Ending::Victory);
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
         host.deal();

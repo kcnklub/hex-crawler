@@ -36,11 +36,11 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use attack::ActionDie;
-use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Strike, Throw, Unit, stats};
+use attack::{ActionDie, Outcome};
+use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Side, Strike, Throw, Unit, stats};
 use hud::{
-    ABILITY_KEYS, AbilityState, Aim, Command, HandLift, HudHit, HudLayout, LogFeed, LogScroll,
-    ability_states,
+    ABILITY_KEYS, AbilityState, Aim, Command, EndInput, EndView, HandLift, HudHit, HudLayout,
+    LogFeed, LogScroll, StatsPage, ability_states,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -55,6 +55,7 @@ use render::{
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Play, Screen, Session};
+use stats::{Ending, Event, Who};
 use table::{Control, Deal};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -64,6 +65,17 @@ fn window_size() -> (i32, i32) {
         .ok()
         .map(|s| parse_size(&s).expect("HEX_CRAWLER_SIZE=<w>x<h>"))
         .unwrap_or((1280, 800))
+}
+
+fn parse_stats_page(s: &str) -> Option<StatsPage> {
+    match s.trim() {
+        "total" => Some(StatsPage::Total),
+        n => n
+            .parse::<usize>()
+            .ok()?
+            .checked_sub(1)
+            .map(StatsPage::Round),
+    }
 }
 
 fn parse_size(s: &str) -> Option<(i32, i32)> {
@@ -249,7 +261,10 @@ async fn play() {
             None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
         };
         let mut session = match choice {
-            Choice::Alone(me, party) => Session::local(me, party, seed(), stats_dir()),
+            // A hook's game is made up, so it saves no stats file to mix in with real games.
+            Choice::Alone(me, party) => {
+                Session::local(me, party, seed(), stats_dir().filter(|_| !solo_hooks))
+            }
             Choice::Host(me, party) => match Session::host(me, party, seed(), port, stats_dir()) {
                 Ok(session) => session,
                 Err(error) => {
@@ -268,11 +283,12 @@ async fn play() {
         if let Ok(end) = std::env::var("HEX_CRAWLER_END")
             && let Some(game) = session.solo_game_mut()
         {
-            game.phase = match end.as_str() {
-                "victory" => Phase::Victory,
-                "defeat" => Phase::Defeat,
+            let outcome = match end.as_str() {
+                "victory" => Ending::Victory,
+                "defeat" => Ending::Defeat,
                 _ => panic!("HEX_CRAWLER_END=victory|defeat"),
             };
+            play_sample_rounds(game, outcome);
         }
         if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
@@ -327,6 +343,103 @@ fn stack_first_two(game: &mut Game) {
         .filter(|&i| view::is_explorer(game, game.units[i].id))
         .collect();
     game.units[explorers[1]].pos = game.units[explorers[0]].pos;
+}
+
+/// Screenshot hook: three rounds of made-up attacks, wounds and a heal by the units on the
+/// board, recorded as events, then the end, so the stats card has counts to show.
+fn play_sample_rounds(game: &mut Game, outcome: Ending) {
+    let side = |side| -> Vec<(Who, &'static str)> {
+        (game.units.iter())
+            .filter(|u| stats(u.kind).side() == side)
+            .map(|u| {
+                let first = stats(u.kind).loadout().map(|l| l.abilities()[0].name);
+                (game.who(u.id), first.unwrap_or(""))
+            })
+            .collect()
+    };
+    let (explorers, enemies) = (side(Side::Explorers), side(Side::Enemies));
+    let mut events = Vec::new();
+    for round in 1..=3 {
+        if round > 1 {
+            events.push(Event::RoundStarted {
+                number: round,
+                destiny: vec![2, 5, 6][..round as usize].to_vec(),
+            });
+        }
+        for (i, (explorer, ability)) in explorers.iter().enumerate() {
+            events.push(Event::Activated {
+                unit: explorer.clone(),
+                dice: vec![4; 4],
+            });
+            for k in 0..2 {
+                let n = 2 * i + k + round as usize;
+                events.push(Event::AbilityUsed {
+                    unit: explorer.clone(),
+                    ability: ability.to_string(),
+                    die: 4,
+                    destiny: n.is_multiple_of(5),
+                });
+                sample_attack(&mut events, explorer, &enemies[n % enemies.len()].0, n);
+            }
+        }
+        for (j, (enemy, _)) in enemies.iter().enumerate() {
+            events.push(Event::Activated {
+                unit: enemy.clone(),
+                dice: Vec::new(),
+            });
+            let n = j + round as usize;
+            sample_attack(&mut events, enemy, &explorers[n % explorers.len()].0, n);
+        }
+        if round == 2 {
+            let (healer, hurt) = (&explorers[0].0, &explorers[explorers.len() - 1].0);
+            events.push(Event::Healed {
+                unit: hurt.clone(),
+                by: healer.clone(),
+                wounds: 1,
+            });
+            events.push(Event::ThreatRaised { level: 1 });
+        }
+    }
+    let (fallen, winners) = match outcome {
+        Ending::Victory => (&enemies, &explorers),
+        Ending::Defeat => (&explorers, &enemies),
+    };
+    for (k, (unit, _)) in fallen.iter().enumerate() {
+        events.push(Event::Destroyed {
+            unit: unit.clone(),
+            by: winners[k % winners.len()].0.clone(),
+        });
+    }
+    game.events.extend(events);
+    game.end(outcome);
+}
+
+/// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
+/// crits, with the wound it gives.
+fn sample_attack(events: &mut Vec<Event>, by: &Who, at: &Who, n: usize) {
+    let rolls = [
+        Outcome::Hit,
+        Outcome::Miss,
+        Outcome::Crit,
+        Outcome::Hit,
+        Outcome::Miss,
+    ];
+    let outcome = rolls[n % rolls.len()];
+    events.push(Event::Attacked {
+        attacker: by.clone(),
+        victim: at.clone(),
+        outcome,
+        rerolled: false,
+        distance: 2,
+    });
+    if outcome != Outcome::Miss {
+        events.push(Event::Wounded {
+            unit: at.clone(),
+            by: by.clone(),
+            wounds: 1,
+            grievous: outcome == Outcome::Crit,
+        });
+    }
 }
 
 /// The camera a new deal starts with: the probe pose, aimed at the explorers when
@@ -499,7 +612,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
         before: Before {
             victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),
             log: 0,
-            phase: Phase::Defeat,
+            phase: Phase::Over(stats::Finished::new(Ending::Defeat, &[])),
             threat: drone::Threat::default(),
         },
     };
@@ -633,6 +746,11 @@ async fn run_table(
     let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
+    // `HEX_CRAWLER_STATS=total|<round>`: open a finished game's stats at that page on the first
+    // play frame.
+    let stats_hook: Option<StatsPage> = std::env::var("HEX_CRAWLER_STATS")
+        .ok()
+        .map(|s| parse_stats_page(&s).expect("HEX_CRAWLER_STATS=total|<round from 1>"));
     // `HEX_CRAWLER_LOG_OPEN`: start with the log drawer open.
     let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
     let mut play_frames = 0;
@@ -648,6 +766,7 @@ async fn run_table(
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
     let mut framed_deal = None;
+    let mut end = EndView::Banner;
     let mut last_cursor: Vec2 = mouse_position().into();
     loop {
         if let Err(Ended(why)) = session.tick(get_frame_time()) {
@@ -655,18 +774,25 @@ async fn run_table(
         }
         let in_play = matches!(session.screen(), Screen::Play(_));
         if is_key_pressed(KeyCode::Escape) {
-            if !(in_play && log_open) {
+            if !in_play {
                 return None;
             }
-            log_open = false;
+            if end != EndView::Banner {
+                end = EndView::Banner;
+            } else if log_open {
+                log_open = false;
+            } else {
+                return None;
+            }
         }
         let cursor: Vec2 = mouse_position().into();
         if in_play {
             let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
                 .with_lift(lift)
                 .hit(cursor);
-            let tab_clicked =
-                is_mouse_button_pressed(MouseButton::Left) && tab == Some(HudHit::LogTab);
+            let tab_clicked = is_mouse_button_pressed(MouseButton::Left)
+                && tab == Some(HudHit::LogTab)
+                && end == EndView::Banner;
             if is_key_pressed(KeyCode::L) || tab_clicked {
                 log_open = !log_open;
             }
@@ -706,6 +832,7 @@ async fn run_table(
                     feed = LogFeed::default();
                     banner = RollBanner::past(game.strikes.len());
                     lift = HandLift::default();
+                    end = EndView::Banner;
                 }
                 banner.update(&game.strikes, now);
                 // Input reads the real game; drawing shows it as the dice have revealed it.
@@ -743,7 +870,8 @@ async fn run_table(
                 let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
                 log.scroll(log_rows);
                 input.wheel = camera_wheel;
-                if probe.is_none() {
+                // The stats card covers the board, and its arrow keys step through the pages.
+                if probe.is_none() && end == EndView::Banner {
                     turns.watch(game);
                     if is_key_pressed(KeyCode::Home) {
                         *cam = framed();
@@ -769,9 +897,30 @@ async fn run_table(
                     true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
                     false => Aim::Nothing,
                 };
-                if matches!(game.phase, Phase::Victory | Phase::Defeat) {
+                let mut end_hover = None;
+                let over = matches!(game.phase, Phase::Over(_));
+                if over {
                     deal = yours && is_key_pressed(KeyCode::R);
-                } else if yours {
+                }
+                // The end banner shows only once the last strike's dice land, so it takes
+                // input only then.
+                if let (Phase::Over(finished), Phase::Over(_)) = (&game.phase, &drawn_game.phase) {
+                    let rounds = finished.summary.rounds.len();
+                    end_hover = hud.end_hit(end, finished, cursor);
+                    let clicked = is_mouse_button_pressed(MouseButton::Left);
+                    let input = [
+                        (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
+                        (is_key_pressed(KeyCode::Right), Some(EndInput::Next)),
+                        (is_key_pressed(KeyCode::Left), Some(EndInput::Previous)),
+                        (clicked, end_hover),
+                    ]
+                    .into_iter()
+                    .find_map(|(pressed, input)| input.filter(|_| pressed));
+                    if let Some(input) = input {
+                        end = end.after(input, rounds);
+                    }
+                }
+                if !over && yours {
                     command = read_keyboard_command(game).or_else(|| {
                         is_mouse_button_pressed(MouseButton::Left)
                             .then(|| aim.click())
@@ -805,6 +954,8 @@ async fn run_table(
                     feed: &feed,
                     now,
                     roll,
+                    end,
+                    end_hover,
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
@@ -814,6 +965,9 @@ async fn run_table(
                         command = Some(Command::SelectDie(DieRef::Own(n)));
                     }
                     log.scroll(log_hook.unwrap_or(0));
+                    if let Some(page) = stats_hook {
+                        end = EndView::Stats(page);
+                    }
                 }
                 if let Some(path) = &shot
                     && play_frames == SHOT_FRAME
@@ -857,6 +1011,15 @@ mod tests {
         assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
         for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
             assert_eq!(parse_probe(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn stats_page_parses_total_or_a_round_from_1() {
+        assert_eq!(parse_stats_page("total"), Some(StatsPage::Total));
+        assert_eq!(parse_stats_page(" 2 "), Some(StatsPage::Round(1)));
+        for bad in ["", "0", "-1", "all"] {
+            assert_eq!(parse_stats_page(bad), None, "{bad:?}");
         }
     }
 
