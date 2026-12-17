@@ -2,8 +2,8 @@
 //! and then only calls `tick`, `screen`, `submit` and `deal`.
 //!
 //! Playing alone is hosting with no listener, so solo play runs the host's code. A joiner never
-//! runs the game: it sends commands and shows the last table the host sent. The host also saves
-//! each finished game's stats file.
+//! runs the encounter: it sends commands and shows the last table the host sent. The host also
+//! saves each finished encounter's stats file.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::{Game, Phase};
+use crate::encounter::{Encounter, Phase};
 use crate::hud::Command;
 use crate::net::{Dial, Link, Listener, lan_address};
 use crate::rng::Rng;
@@ -63,16 +63,16 @@ enum Role {
 
 struct Host {
     table: Table,
-    /// Who every game at this table deals. Joiners never see it.
+    /// Who every encounter at this table deals. Joiners never see it.
     party: Party,
     rng: MacroRng,
     /// `None` when playing alone.
     listener: Option<Listener>,
     address: Option<String>,
     guests: Vec<Guest>,
-    /// Where finished games' stats files go. `None` saves none.
+    /// Where finished encounters' stats files go. `None` saves none.
     stats_dir: Option<PathBuf>,
-    /// The last deal whose end has been handled, so each game is saved once.
+    /// The last deal whose end has been handled, so each encounter is saved once.
     saved_deal: Option<u32>,
 }
 
@@ -265,33 +265,34 @@ impl Session {
                     return;
                 };
                 link.send_line(&encode(&ToHost::Command { stamp, command }));
-                if let (Command::SelectDie(die), Some(game)) = (command, table.game_mut()) {
-                    game.select_die(die);
+                if let (Command::SelectDie(die), Some(encounter)) = (command, table.encounter_mut())
+                {
+                    encounter.select_die(die);
                 }
             }
         }
     }
 
-    /// The host starts a game from the lobby, or a new one after a game ends. Does nothing for
-    /// a joiner or mid-game.
+    /// The host starts an encounter from the lobby, or a new one after an encounter ends. Does
+    /// nothing for a joiner or mid-encounter.
     pub fn deal(&mut self) {
         let Role::Host(host) = &mut self.role else {
             return;
         };
-        let between_games = host
+        let between_encounters = host
             .table
             .deal()
-            .is_none_or(|d| matches!(d.game.phase, Phase::Over(_)));
-        if between_games {
-            host.save_finished_game();
-            host.table.deal_new_game(host.party, &mut host.rng);
+            .is_none_or(|d| matches!(d.encounter.phase, Phase::Over(_)));
+        if between_encounters {
+            host.save_finished_encounter();
+            host.table.deal_new_encounter(host.party, &mut host.rng);
         }
     }
 
-    /// The game itself when playing alone, for the screenshot hooks. `None` at a shared table.
-    pub fn solo_game_mut(&mut self) -> Option<&mut Game> {
+    /// The encounter itself when playing alone, for the screenshot hooks. `None` at a shared table.
+    pub fn solo_encounter_mut(&mut self) -> Option<&mut Encounter> {
         match &mut self.role {
-            Role::Host(host) if host.listener.is_none() => host.table.game_mut(),
+            Role::Host(host) if host.listener.is_none() => host.table.encounter_mut(),
             _ => None,
         }
     }
@@ -321,25 +322,25 @@ impl Host {
         });
         self.guests = guests;
 
-        if let Some(game) = self.table.game_mut() {
-            game.update(dt, &mut self.rng);
+        if let Some(encounter) = self.table.encounter_mut() {
+            encounter.update(dt, &mut self.rng);
         }
-        self.save_finished_game();
+        self.save_finished_encounter();
         self.send_tables();
     }
 
     /// Saves the current deal's stats once it has ended. Runs every frame; a deal already
     /// handled, saved or not, is skipped, so a failed write is reported once and never retried.
-    fn save_finished_game(&mut self) {
+    fn save_finished_encounter(&mut self) {
         let (Some(dir), Some(deal)) = (&self.stats_dir, self.table.deal()) else {
             return;
         };
-        let ended = matches!(deal.game.phase, Phase::Over(_));
+        let ended = matches!(deal.encounter.phase, Phase::Over(_));
         if !ended || self.saved_deal == Some(deal.number) {
             return;
         }
         self.saved_deal = Some(deal.number);
-        let Some(report) = Report::new(VERSION, deal.game.events.clone()) else {
+        let Some(report) = Report::new(VERSION, deal.encounter.events.clone()) else {
             return;
         };
         let now = SystemTime::now()
@@ -419,8 +420,8 @@ impl Host {
         if !self.table.accepts(sender, stamp) {
             return;
         }
-        if let Some(game) = self.table.game_mut() {
-            command.apply(game, &mut self.rng);
+        if let Some(encounter) = self.table.encounter_mut() {
+            command.apply(encounter, &mut self.rng);
         }
     }
 
@@ -441,9 +442,9 @@ impl Host {
     }
 }
 
-/// Writes `report` as pretty JSON into `dir`, named
-/// `<unix milliseconds>-deal<deal>-<victory|defeat>.json`. It goes to a temporary name first and is renamed into place, so a crash mid-write never
-/// leaves a half-written report under the real name.
+/// Writes `report` as pretty JSON into `dir`, named `<unix
+/// milliseconds>-deal<deal>-<victory|defeat>.json`. It goes to a temporary name first and is
+/// renamed into place, so a crash mid-write never leaves a half-written report under the real name.
 fn write_report(dir: &Path, report: &Report, deal: u32, now: u128) -> io::Result<PathBuf> {
     let outcome = match report.outcome {
         Ending::Victory => "victory",
@@ -507,7 +508,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::game::{Die, DieRef, UnitId};
+    use crate::encounter::{Die, DieRef, UnitId};
 
     fn address(session: &Session) -> String {
         match &session.role {
@@ -597,7 +598,7 @@ mod tests {
 
     fn shown_phase(session: &Session) -> Phase {
         match session.screen() {
-            Screen::Play(play) => play.deal.game.phase.clone(),
+            Screen::Play(play) => play.deal.encounter.phase.clone(),
             _ => panic!("in play"),
         }
     }
@@ -608,7 +609,7 @@ mod tests {
     }
 
     fn activate(session: &mut Session, unit: UnitId) {
-        host_table(session).game_mut().unwrap().phase = Phase::ExplorerActivation {
+        host_table(session).encounter_mut().unwrap().phase = Phase::ExplorerActivation {
             unit,
             dice: vec![Die {
                 value: 1,
@@ -652,12 +653,12 @@ mod tests {
             activate(&mut solo, unit);
             assert_eq!(control(&solo), "You");
         }
-        assert!(solo.solo_game_mut().is_some());
+        assert!(solo.solo_encounter_mut().is_some());
     }
 
     #[test]
-    fn a_picked_party_plays_exactly_those_explorers_in_pick_order_every_game() {
-        use crate::game::Kind;
+    fn a_picked_party_plays_exactly_those_explorers_in_pick_order_every_encounter() {
+        use crate::encounter::Kind;
         use crate::roster::{AMALLYN_SHADOWGUIDE, ESPERN_LOCARNO, JANUS_DRAIK, UR_025};
         let picked = [&UR_025, &JANUS_DRAIK, &AMALLYN_SHADOWGUIDE, &ESPERN_LOCARNO];
         let mut solo = Session::local("Kyle".to_string(), Party::Picked(picked), 3, None);
@@ -666,13 +667,13 @@ mod tests {
             let names: Vec<&str> = deal
                 .seats
                 .keys()
-                .map(|&id| match deal.game.unit(id).unwrap().kind {
+                .map(|&id| match deal.encounter.unit(id).unwrap().kind {
                     Kind::Character(c) => c.name,
                     other => panic!("{other:?} is not a roster explorer"),
                 })
                 .collect();
             assert_eq!(names, picked.map(|c| c.name));
-            solo.solo_game_mut().unwrap().end(Ending::Defeat);
+            solo.solo_encounter_mut().unwrap().end(Ending::Defeat);
             solo.deal();
         }
     }
@@ -694,31 +695,35 @@ mod tests {
         names
     }
 
-    /// Destroys every enemy, then ends an explorer's activation so the game sees its victory.
+    /// Destroys every enemy, then ends an explorer's activation so the encounter sees its victory.
     /// Returns how many enemies it destroyed.
     fn win(session: &mut Session) -> usize {
         let explorer = explorers(session)[0];
-        let game = host_table(session).game_mut().unwrap();
-        let enemies: Vec<(UnitId, usize)> = (game.units.iter())
+        let encounter = host_table(session).encounter_mut().unwrap();
+        let enemies: Vec<(UnitId, usize)> = (encounter.units.iter())
             .filter(|u| u.enemy_wounds().is_some())
-            .map(|u| (u.id, crate::game::stats(u.kind).max_wounds()))
+            .map(|u| (u.id, crate::encounter::stats(u.kind).max_wounds()))
             .collect();
         for &(id, max) in &enemies {
-            game.wound_enemy(id, max, explorer);
+            encounter.wound_enemy(id, max, explorer);
         }
         activate(session, explorer);
-        let game = host_table(session).game_mut().unwrap();
-        game.end_activation(&mut crate::rng::doubles::Zero);
-        assert_eq!(game.outcome(), Some(Ending::Victory));
+        let encounter = host_table(session).encounter_mut().unwrap();
+        encounter.end_activation(&mut crate::rng::doubles::Zero);
+        assert_eq!(encounter.outcome(), Some(Ending::Victory));
         enemies.len()
     }
 
     #[test]
-    fn each_finished_game_writes_exactly_one_stats_file() {
+    fn each_finished_encounter_writes_exactly_one_stats_file() {
         let dir = fresh_dir("stats");
         let mut solo = Session::local("Kyle".to_string(), Party::Random, 3, Some(dir.clone()));
         solo.tick(0.0).unwrap();
-        assert_eq!(saved_files(&dir), Vec::<String>::new(), "nothing mid-game");
+        assert_eq!(
+            saved_files(&dir),
+            Vec::<String>::new(),
+            "nothing mid-encounter"
+        );
 
         win(&mut solo);
         solo.tick(0.0).unwrap();
@@ -742,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn a_joiner_waits_in_the_lobby_then_sees_the_hosts_game() {
+    fn a_joiner_waits_in_the_lobby_then_sees_the_hosts_encounter() {
         let mut host = hosted_by_kyle();
         let mut alice = Session::join("Alice".to_string(), &address(&host));
         assert!(matches!(alice.screen(), Screen::Connecting(_)));
@@ -751,7 +756,7 @@ mod tests {
         assert_eq!(names(&alice), ["Kyle", "Alice"]);
         assert_eq!(control(&host), "You");
         assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
-        assert!(host.solo_game_mut().is_none());
+        assert!(host.solo_encounter_mut().is_none());
 
         alice.deal();
         alice.tick(0.0).unwrap();
@@ -839,16 +844,19 @@ mod tests {
     }
 
     #[test]
-    fn a_joiner_gets_the_finished_games_stats_with_the_table() {
+    fn a_joiner_gets_the_finished_encounters_stats_with_the_table() {
         let (mut host, mut alice, _) = dealt_pair();
         let destroyed = win(&mut host);
         pump(&mut [&mut host, &mut alice], same_table);
         let Screen::Play(play) = alice.screen() else {
             panic!("alice is at the table");
         };
-        assert!(play.deal.game.events.is_empty(), "joiners never get events");
-        let Phase::Over(finished) = &play.deal.game.phase else {
-            panic!("alice sees the game over");
+        assert!(
+            play.deal.encounter.events.is_empty(),
+            "joiners never get events"
+        );
+        let Phase::Over(finished) = &play.deal.encounter.phase else {
+            panic!("alice sees the encounter over");
         };
         assert_eq!(finished.outcome, Ending::Victory);
         assert_eq!(finished.party.len(), 4);
@@ -865,12 +873,12 @@ mod tests {
     }
 
     #[test]
-    fn dealing_again_after_a_game_counts_up() {
+    fn dealing_again_after_a_encounter_counts_up() {
         let (mut host, mut alice, _) = dealt_pair();
         host.deal();
-        assert_eq!(deal_number(&host), 1, "no new deal mid-game");
+        assert_eq!(deal_number(&host), 1, "no new deal mid-encounter");
         host_table(&mut host)
-            .game_mut()
+            .encounter_mut()
             .unwrap()
             .end(Ending::Victory);
         pump(&mut [&mut host, &mut alice], same_table);

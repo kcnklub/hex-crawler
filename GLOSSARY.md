@@ -2,6 +2,12 @@
 
 A hex dungeon crawler in which a party of explorers fights groups of enemies that act from their cards.
 
+## Play
+
+**Encounter**:
+One fight on one board: the party against the enemy groups dealt onto it, played in rounds until every enemy is destroyed (victory) or every explorer is removed (defeat). `Encounter` in encounter.rs.
+_Avoid_: game, session (a `Session` is the host or joiner connection, which plays many encounters)
+
 ## Enemies
 
 **Enemy card**:

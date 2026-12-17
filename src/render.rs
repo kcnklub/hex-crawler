@@ -1,5 +1,5 @@
 //! Immediate-mode drawing. No decisions live here: positions come from `view`, rects from `hud`,
-//! rules from `game`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
+//! rules from `encounter`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -13,13 +13,13 @@ use crate::ability::{
 };
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::attack::{Dice, Outcome};
+use crate::encounter::{
+    AbilityUse, DESTINY_DICE, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
+    Throw, Turn, Unit, UnitId, stats,
+};
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
-use crate::game::{
-    AbilityUse, DESTINY_DICE, DieRef, Game, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
-    Throw, Turn, Unit, UnitId, stats,
-};
 use crate::hud::{
     AbilityState, Aim, Banner, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
@@ -283,7 +283,7 @@ impl Scenery {
 /// writes the depth buffer and a see-through mark drawn early would hide what is behind it.
 /// The solid things use the lit material, the rest do not.
 pub fn draw_world(
-    game: &Game,
+    encounter: &Encounter,
     scenery: &Scenery,
     focus: Vec3,
     uses: &[AbilityUse],
@@ -303,17 +303,19 @@ pub fn draw_world(
         sky,
     } = scenery;
     sky.draw(view);
-    lighting.begin(game, focus);
-    floor.draw(game, lighting);
-    for e in game.board.cover_edges() {
+    lighting.begin(encounter, focus);
+    floor.draw(encounter, lighting);
+    for e in encounter.board.cover_edges() {
         let (from, to) = wall_span(e);
         draw_wall(from, to);
     }
-    walls.draw(game, lighting);
+    walls.draw(encounter, lighting);
     lighting.end();
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
-    let abilities = game.active_loadout().map_or(&[][..], |l| l.abilities());
+    let abilities = encounter
+        .active_loadout()
+        .map_or(&[][..], |l| l.abilities());
     let mut marked = HashSet::new();
     let marks: Vec<(Target, Color)> = uses
         .iter()
@@ -333,8 +335,8 @@ pub fn draw_world(
             );
         }
     }
-    let placed = placements(game);
-    let active = game.active_unit();
+    let placed = placements(encounter);
+    let active = encounter.active_unit();
     for p in &placed {
         let (g, r) = (p.base, p.radius);
         flat_disc(g, 0.9 * r, HINT_Y, SHADOW);
@@ -375,7 +377,7 @@ pub fn draw_world(
     let mut cards: Vec<&Placement> = placed.iter().collect();
     cards.sort_by(|a, b| b.base.distance(eye).total_cmp(&a.base.distance(eye)));
     for p in cards {
-        let kind = game.unit(p.id).unwrap().kind;
+        let kind = encounter.unit(p.id).unwrap().kind;
         let label = stats(kind).label;
         let color = kind_color(kind);
         draw_card(p, art.figures.get(label), color, eye);
@@ -686,14 +688,19 @@ fn draw_portrait(rect: Rect, kind: Kind, art: &Art, alpha: f32) {
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each card by projection,
 /// far to near so closer units paint over farther ones.
 pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout, fonts: &Fonts) {
-    let game = &play.deal.game;
+    let encounter = &play.deal.encounter;
     let shared = play.table.players().len() > 1;
     let s = hud.scale;
-    let mut plates: Vec<_> = placements(game)
+    let mut plates: Vec<_> = placements(encounter)
         .into_iter()
         .filter_map(|p| {
             let top = view.project(p.plate_anchor())?;
-            Some((view.eye.distance(p.base), top, p.slot, game.unit(p.id)?))
+            Some((
+                view.eye.distance(p.base),
+                top,
+                p.slot,
+                encounter.unit(p.id)?,
+            ))
         })
         .collect();
     plates.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -752,8 +759,8 @@ fn short_label(kind: Kind, id: UnitId) -> String {
     format!("{}{id}", stats(kind).label)
 }
 
-/// What the HUD needs besides the game: the log's scroll and feed, the clock in seconds, and
-/// the roll banner's frame when a strike is playing, and over a finished game, what this
+/// What the HUD needs besides the encounter: the log's scroll and feed, the clock in seconds, and
+/// the roll banner's frame when a strike is playing, and over a finished encounter, what this
 /// window shows and what the mouse is over.
 pub struct HudState<'a> {
     pub log: &'a mut LogScroll,
@@ -775,18 +782,18 @@ pub fn draw_hud(
     hovered: Option<(&'static Card, Rect)>,
     state: HudState,
 ) {
-    let game = &play.deal.game;
+    let encounter = &play.deal.encounter;
     draw_top_strip(play, hud, art, fonts);
     match hud.log {
-        Some(drawer) => draw_log_drawer(game, drawer, hud, fonts, state.log),
-        None => draw_feed(game, hud, fonts, state.feed, state.now),
+        Some(drawer) => draw_log_drawer(encounter, drawer, hud, fonts, state.log),
+        None => draw_feed(encounter, hud, fonts, state.feed, state.now),
     }
     draw_help(hud, fonts);
     draw_hand(play, hud, aim, art, fonts);
     if let Some(frame) = &state.roll {
         draw_roll_banner(frame, hud, fonts);
     }
-    if let Phase::Over(finished) = &game.phase {
+    if let Phase::Over(finished) = &encounter.phase {
         match state.end {
             EndView::Banner => draw_banner(play, hud, fonts, state.end_hover),
             EndView::Stats(page) => draw_stats(finished, page, hud, fonts, state.end_hover),
@@ -794,7 +801,7 @@ pub fn draw_hud(
     }
     if let Some((card, anchor)) = hovered {
         draw_enemy_card(
-            &card.sheet(game.threat),
+            &card.sheet(encounter.threat),
             hud.enemy_card_popup(anchor),
             hud.scale,
             fonts,
@@ -1033,32 +1040,32 @@ fn outcome_word(outcome: Ending) -> &'static str {
     }
 }
 
-/// After a game: what starts the next one, as this window sees it.
-fn next_game_line(play: &Play) -> String {
+/// After an encounter: what starts the next one, as this window sees it.
+fn next_encounter_line(play: &Play) -> String {
     match play.control {
         Control::You => "Press R to play again".to_string(),
-        _ => format!("Waiting for {} to start a new game", play.table.host()),
+        _ => format!("Waiting for {} to start a new encounter", play.table.host()),
     }
 }
 
 /// Whose turn it is, for the right end of the top strip.
 fn turn_line(play: &Play) -> String {
-    let game = &play.deal.game;
-    match &game.phase {
+    let encounter = &play.deal.encounter;
+    match &encounter.phase {
         Phase::ExplorerActivation { unit, .. } => {
-            let name = game.unit(*unit).map_or("", |u| stats(u.kind).name);
+            let name = encounter.unit(*unit).map_or("", |u| stats(u.kind).name);
             match play.control {
                 Control::Waiting(player) => format!("{player} is playing {name}"),
                 _ => format!("{name}'s turn"),
             }
         }
         Phase::EnemyActivation { unit, .. } => {
-            let Some(u) = game.unit(*unit) else {
+            let Some(u) = encounter.unit(*unit) else {
                 return String::new();
             };
             match u.group {
                 Some(_) => {
-                    let members = game.members(u.turn());
+                    let members = encounter.members(u.turn());
                     let k = members.iter().position(|m| m.id == u.id).unwrap_or(0) + 1;
                     format!("{} acts ({k}/{})", u.label(), members.len())
                 }
@@ -1070,7 +1077,7 @@ fn turn_line(play: &Play) -> String {
 }
 
 fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
-    let game = &play.deal.game;
+    let encounter = &play.deal.encounter;
     let s = hud.scale;
     let bar = hud.top_bar;
     // Opaque because the board renders full-window and the strip swallows clicks.
@@ -1083,19 +1090,19 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
         1.0 * s,
         faded(GOLD, 0.35),
     );
-    let round = format!("Round {}", game.round.number);
+    let round = format!("Round {}", encounter.round.number);
     let size = 24.0 * s;
     draw_text_in(&fonts.display, &round, 22.0 * s, 42.0 * s, size, PARCHMENT);
     let w = text_width_in(&fonts.display, &round, size);
     draw_line(22.0 * s, 52.0 * s, 22.0 * s + w, 52.0 * s, 1.5 * s, GOLD);
-    let threat = format!("Threat {}", game.threat.level());
+    let threat = format!("Threat {}", encounter.threat.level());
     draw_text_in(&fonts.numbers, &threat, 22.0 * s, 68.0 * s, 14.0 * s, MUTED);
 
-    let active = game.active_unit();
-    for (i, turn, rect) in hud.initiative_cards(game) {
-        let members = game.members(turn);
+    let active = encounter.active_unit();
+    for (i, turn, rect) in hud.initiative_cards(encounter) {
+        let members = encounter.members(turn);
         let first = members[0];
-        let done = i < game.round.index;
+        let done = i < encounter.round.index;
         let is_active = members.iter().any(|u| Some(u.id) == active);
         let rect = if is_active {
             moved(rect, 0.0, -4.0 * s)
@@ -1132,7 +1139,8 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
                     .iter()
                     .zip(initiative_card_pips(rect, members.len(), s))
                 {
-                    let acted = done || (i == game.round.index && active.is_some_and(|a| u.id < a));
+                    let acted =
+                        done || (i == encounter.round.index && active.is_some_and(|a| u.id < a));
                     let c = if Some(u.id) == active {
                         WHITE
                     } else if acted {
@@ -1192,13 +1200,13 @@ fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Re
 
 /// The newest log lines over the board's bottom left, each fading out a few seconds after it
 /// arrives.
-fn draw_feed(game: &Game, hud: &HudLayout, fonts: &Fonts, feed: &LogFeed, now: f64) {
+fn draw_feed(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts, feed: &LogFeed, now: f64) {
     let s = hud.scale;
     let f = hud.feed;
     let shown = feed.shown(now);
     let step = f.h / FEED_LINES as f32;
     for (k, &(index, alpha)) in shown.iter().enumerate() {
-        let Some(line) = game.log.get(index) else {
+        let Some(line) = encounter.log.get(index) else {
             continue;
         };
         let baseline = f.bottom() - (shown.len() - 1 - k) as f32 * step - 5.0 * s;
@@ -1232,7 +1240,7 @@ fn log_style(kind: LineKind, fonts: &Fonts, s: f32) -> (&Font, f32, Color) {
 
 /// The open log: round headers, the activation lines picked out, and the wheel's scroll.
 fn draw_log_drawer(
-    game: &Game,
+    encounter: &Encounter,
     drawer: Rect,
     hud: &HudLayout,
     fonts: &Fonts,
@@ -1271,7 +1279,7 @@ fn draw_log_drawer(
     );
 
     let width = drawer.w - 2.0 * pad - 10.0 * s;
-    let rows: Vec<(LineKind, String)> = game
+    let rows: Vec<(LineKind, String)> = encounter
         .log
         .iter()
         .flat_map(|line| {
@@ -1381,7 +1389,7 @@ fn draw_help(hud: &HudLayout, fonts: &Fonts) {
 /// The player's hand: the explorer's medallion, the action dice, a card per ability, the
 /// Destiny tray and the End button.
 fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
-    let game = &play.deal.game;
+    let encounter = &play.deal.encounter;
     let s = hud.scale;
     let h = hud.hand;
     for k in 0..8 {
@@ -1396,18 +1404,18 @@ fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
     }
     draw_rectangle(h.x, h.y, h.w, h.h, FELT);
     draw_line(h.x, h.y, h.right(), h.y, 1.5 * s, faded(GOLD, 0.45));
-    let Some(explorer) = game.shown_explorer() else {
+    let Some(explorer) = encounter.shown_explorer() else {
         return;
     };
     let yours = play.control == Control::You;
-    let acting = game.active_unit() == Some(explorer.id);
+    let acting = encounter.active_unit() == Some(explorer.id);
     draw_medallion(explorer, hud, art, fonts, acting);
-    draw_dice(game, hud, fonts);
+    draw_dice(encounter, hud, fonts);
     let Some(loadout) = stats(explorer.kind).loadout() else {
         return;
     };
     let facts = loadout.facts();
-    let states = ability_states(game, &game.uses());
+    let states = ability_states(encounter, &encounter.uses());
     let cards = hud.ability_cards();
     for (i, (f, rect)) in facts.iter().zip(cards).enumerate() {
         let state = states
@@ -1416,9 +1424,9 @@ fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
             .unwrap_or(AbilityState::NoDieSelected);
         draw_ability_card(rect, f, state, fonts, s);
     }
-    draw_destiny(game, hud, fonts);
+    draw_destiny(encounter, hud, fonts);
     let b = hud.end_button;
-    match (&game.phase, play.control) {
+    match (&encounter.phase, play.control) {
         (Phase::ExplorerActivation { .. }, Control::Waiting(player)) => {
             draw_plaque(b, "Waiting for", player, PARCHMENT, fonts, s)
         }
@@ -1483,7 +1491,7 @@ fn draw_medallion(unit: &Unit, hud: &HudLayout, art: &Art, fonts: &Fonts, acting
 }
 
 /// The active explorer's dice, lost ones as wound tiles; empty sockets on any other turn.
-fn draw_dice(game: &Game, hud: &HudLayout, fonts: &Fonts) {
+fn draw_dice(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
     let s = hud.scale;
     let first = hud.dice[0];
     let last = hud.dice[MAX_ACTION_DICE - 1];
@@ -1509,7 +1517,7 @@ fn draw_dice(game: &Game, hud: &HudLayout, fonts: &Fonts) {
         dice,
         selected_die,
         ..
-    } = &game.phase
+    } = &encounter.phase
     else {
         for r in hud.dice {
             draw_socket(r, s);
@@ -1525,7 +1533,7 @@ fn draw_dice(game: &Game, hud: &HudLayout, fonts: &Fonts) {
         };
         draw_die(hud.dice[i], d.value, look, s);
     }
-    let pips = game.unit(*unit).map(|u| u.pips()).unwrap_or_default();
+    let pips = encounter.unit(*unit).map(|u| u.pips()).unwrap_or_default();
     for (&pip, &rect) in pips.iter().zip(&hud.dice).skip(dice.len()) {
         draw_lost_die(rect, pip, s);
     }
@@ -1910,12 +1918,12 @@ fn draw_roll_die(
 
 /// The round's Destiny pool in gold, and how many the active explorer has used. Once they have
 /// used their limit the unspent ones dim, since they cannot pick more.
-fn draw_destiny(game: &Game, hud: &HudLayout, fonts: &Fonts) {
+fn draw_destiny(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
     let s = hud.scale;
     let at = hud.destiny_label;
     draw_text_in(&fonts.body_semibold, "DESTINY", at.x, at.y, 12.0 * s, GOLD);
     let right = hud.destiny[DESTINY_DICE - 1].right();
-    let (selected, at_limit) = match &game.phase {
+    let (selected, at_limit) = match &encounter.phase {
         Phase::ExplorerActivation {
             selected_die,
             destiny_spent,
@@ -1928,7 +1936,7 @@ fn draw_destiny(game: &Game, hud: &HudLayout, fonts: &Fonts) {
         _ => (None, false),
     };
     for (i, &rect) in hud.destiny.iter().enumerate() {
-        let Some(d) = game.round.destiny.get(i) else {
+        let Some(d) = encounter.round.destiny.get(i) else {
             draw_socket(rect, s);
             continue;
         };
@@ -2426,12 +2434,12 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
     }
 }
 
-/// The outcome on a card over the board's centre, with what starts the next game and the
+/// The outcome on a card over the board's centre, with what starts the next encounter and the
 /// button that opens the stats.
 fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
-    let game = &play.deal.game;
+    let encounter = &play.deal.encounter;
     let s = hud.scale;
-    let Some(outcome) = game.outcome() else {
+    let Some(outcome) = encounter.outcome() else {
         return;
     };
     let title = outcome_word(outcome);
@@ -2454,7 +2462,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         color,
     );
     draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s);
-    let next = next_game_line(play);
+    let next = next_encounter_line(play);
     text_centered(
         &fonts.body_semibold,
         &next,
@@ -2464,7 +2472,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         PARCHMENT,
     );
     let lit = hover == Some(EndInput::Toggle);
-    draw_key_button(stats_button, "Tab", "Game stats", lit, fonts, s);
+    draw_key_button(stats_button, "Tab", "Encounter stats", lit, fonts, s);
 }
 
 /// A plain button whose label follows the cap of the key that does the same.
@@ -2525,7 +2533,7 @@ const STATS_COLUMNS: [StatsColumn; 10] = [
     },
 ];
 
-/// The finished game's stats on a parchment card: a tab per page, the page's Destiny dice
+/// The finished encounter's stats on a parchment card: a tab per page, the page's Destiny dice
 /// and threat, then a row per explorer and a row per enemy card.
 fn draw_stats(
     finished: &Finished,
@@ -2547,7 +2555,7 @@ fn draw_stats(
     let after = x + text_width_in(&fonts.display, title, 30.0 * u) + 14.0 * u;
     draw_text_in(
         &fonts.body_semibold,
-        "Game stats",
+        "Encounter stats",
         after,
         baseline,
         19.0 * u,
@@ -2633,7 +2641,7 @@ fn draw_stats_tab(page: StatsPage, r: Rect, on: bool, lit: bool, fonts: &Fonts, 
     stroke_round(r, 4.0 * u, 1.0 * u, if on { INK } else { RULE_INK });
     let (font, size) = (&fonts.body_semibold, 15.0 * u);
     let label = match page {
-        StatsPage::Total => "Whole game".to_string(),
+        StatsPage::Total => "Whole encounter".to_string(),
         StatsPage::Round(i) => {
             let long = format!("Round {}", i + 1);
             match text_width_in(font, &long, size) + 10.0 * u <= r.w {

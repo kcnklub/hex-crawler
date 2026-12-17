@@ -2,9 +2,9 @@
 //! Electro-Goad and its wound save, the Voltagheist Field.
 
 use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
+use crate::encounter::Size;
 use crate::enemy::{Card, Column::*, Weapon, WoundSave};
 use crate::enemy_turn::{ADVANCE, Action, CHARGE, Condition, HOLD, ONSLAUGHT, RUSH, Step};
-use crate::game::Size;
 
 const ELECTRO_GOAD: Attack = Attack {
     table: AttackTable::new(&[AttackBand {
@@ -74,10 +74,10 @@ mod tests {
     use super::*;
     use crate::attack::Outcome;
     use crate::drone::Threat;
+    use crate::encounter::{Kind, Throw, Unit};
     use crate::enemy::Column;
     use crate::enemy_turn::Action;
     use crate::enemy_turn::testing::*;
-    use crate::game::{Kind, Throw, Unit};
 
     #[test]
     fn the_table_matches_the_card() {
@@ -145,14 +145,17 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             wounded(2, Kind::NEGAVOLT, h(1)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(2)]);
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 2, vec![d20(2)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 rolls 2 (Engaged): Recharge"
         ));
-        assert!(logged(&game, "Negavolt Cultist 2 recharges"));
-        assert_eq!((wounds(&game, 1), enemy_wounds(&game, 2)), ((0, 0), 0));
+        assert!(logged(&encounter, "Negavolt Cultist 2 recharges"));
+        assert_eq!(
+            (wounds(&encounter, 1), enemy_wounds(&encounter, 2)),
+            ((0, 0), 0)
+        );
     }
 
     #[test]
@@ -161,20 +164,23 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::NEGAVOLT, h(3)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(5), defence(1)]);
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 2, vec![d20(1), d6(5), defence(1)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 rolls 1 (Other): Recharge"
         ));
-        assert!(!logged(&game, "Negavolt Cultist 2 recharges"));
-        assert!(logged(&game, "Negavolt Cultist 2 advances"));
-        assert_eq!(game.unit(2).unwrap().pos, h(1));
+        assert!(!logged(&encounter, "Negavolt Cultist 2 recharges"));
+        assert!(logged(&encounter, "Negavolt Cultist 2 advances"));
+        assert_eq!(encounter.unit(2).unwrap().pos, h(1));
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 hits Explorer 1 (rolled 5)"
         ));
-        assert_eq!((wounds(&game, 1), enemy_wounds(&game, 2)), ((1, 0), 0));
+        assert_eq!(
+            (wounds(&encounter, 1), enemy_wounds(&encounter, 2)),
+            ((1, 0), 0)
+        );
     }
 
     #[test]
@@ -183,27 +189,30 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::NEGAVOLT, h(1)),
         ];
-        let mut game = table(line_board(12), units);
+        let mut encounter = table(line_board(12), units);
         acts(
-            &mut game,
+            &mut encounter,
             2,
             vec![d20(20), d6(1), d6(5), defence(1), d6(4), d6(7), defence(1)],
         );
-        assert!(logged(&game, "Negavolt Cultist 2 rolls 20 (Engaged): Fury"));
         assert!(logged(
-            &game,
+            &encounter,
+            "Negavolt Cultist 2 rolls 20 (Engaged): Fury"
+        ));
+        assert!(logged(
+            &encounter,
             "Negavolt Cultist 2 hits Explorer 1 (re-rolled 5)"
         ));
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 crits Explorer 1 (re-rolled 7)"
         ));
         assert_eq!(
-            wounds(&game, 1),
+            wounds(&encounter, 1),
             (1, 1),
             "its crit for 2 is still one grievous wound"
         );
-        let faces: Vec<Vec<(u8, Outcome, bool)>> = (game.strikes.iter())
+        let faces: Vec<Vec<(u8, Outcome, bool)>> = (encounter.strikes.iter())
             .map(|s| {
                 (s.throws.iter())
                     .filter_map(|&t| match t {

@@ -1,14 +1,14 @@
 //! What an explorer can spend an action die on: move, attack or heal, and the loadout of
 //! abilities each explorer kind has. Pure data plus `Facts`, the rules as typed values for the
 //! ability cards to draw, and in tests the rules as text to check against each printed card;
-//! game.rs decides targets and carries the abilities out.
+//! encounter.rs decides targets and carries the abilities out.
 
 use serde::{Deserialize, Serialize};
 
 use crate::attack::{Attack, Chance, Dice};
 #[cfg(test)]
 use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Reach};
-use crate::game::UnitId;
+use crate::encounter::UnitId;
 use crate::hex::Hex;
 use crate::hud::ABILITY_KEYS;
 

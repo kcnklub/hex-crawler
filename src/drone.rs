@@ -4,11 +4,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
+use crate::encounter::Size;
 use crate::enemy::{Card, Column::*, Weapon};
 use crate::enemy_turn::{
     ADVANCE, Action, Condition, FALL_BACK, HOLD, ONSLAUGHT, Pick, SNEAK, Step,
 };
-use crate::game::Size;
 
 pub const CARD: Card = Card {
     name: "Spindle Drone",
@@ -102,7 +102,7 @@ const PULSE: [Attack; Threat::LEVELS] = [
     }])),
 ];
 
-/// One alert level shared by every Spindle Drone in the game, 0 to 3.
+/// One alert level shared by every Spindle Drone in the encounter, 0 to 3.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct Threat(u8);
@@ -145,9 +145,9 @@ impl From<Threat> for u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encounter::{Kind, Unit};
     use crate::enemy_turn::Action;
     use crate::enemy_turn::testing::*;
-    use crate::game::{Kind, Unit};
 
     #[test]
     fn the_table_matches_the_card() {
@@ -215,10 +215,13 @@ mod tests {
             Unit::new(2, Kind::Explorer, h(8)),
             Unit::new(3, Kind::DRONE, h(3)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(4), d6(5), defence(1)]);
-        assert!(logged(&game, "Spindle Drone 3 rolls 4 (Close): Aim"));
-        assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((0, 0), (1, 0)));
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 3, vec![d20(4), d6(5), defence(1)]);
+        assert!(logged(&encounter, "Spindle Drone 3 rolls 4 (Close): Aim"));
+        assert_eq!(
+            (wounds(&encounter, 1), wounds(&encounter, 2)),
+            ((0, 0), (1, 0))
+        );
     }
 
     #[test]
@@ -227,16 +230,23 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(20), d6(1), d6(7), defence(1)]);
-        assert!(logged(&game, "Spindle Drone 2 rolls 20 (Engaged): Alert"));
-        assert!(logged(&game, "Threat level rises to 1"));
-        assert_eq!(game.threat.level(), 1);
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 2, vec![d20(20), d6(1), d6(7), defence(1)]);
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 2 rolls 20 (Engaged): Alert"
+        ));
+        assert!(logged(&encounter, "Threat level rises to 1"));
+        assert_eq!(encounter.threat.level(), 1);
         assert!(
-            logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"),
+            logged(&encounter, "Spindle Drone 2 crits Explorer 1 (rolled 7)"),
             "a d8 crits on 7"
         );
-        assert_eq!(wounds(&game, 1), (0, 1), "a crit is one grievous wound");
+        assert_eq!(
+            wounds(&encounter, 1),
+            (0, 1),
+            "a crit is one grievous wound"
+        );
     }
 
     #[test]
@@ -245,25 +255,33 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
-        game.threat = Threat::try_from(3).unwrap();
+        let mut encounter = table(line_board(12), units);
+        encounter.threat = Threat::try_from(3).unwrap();
         acts(
-            &mut game,
+            &mut encounter,
             2,
             vec![d20(20), d6(1), d6(9), defence(1), d6(5), defence(1)],
         );
         assert!(logged(
-            &game,
+            &encounter,
             "Spindle Drone 2 misses Explorer 1 (rolled 1)"
         ));
         assert!(logged(
-            &game,
+            &encounter,
             "Spindle Drone 2 crits Explorer 1 (re-rolled 9)"
         ));
-        assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
-        assert_eq!(wounds(&game, 1), (1, 1));
-        assert_eq!(game.threat.level(), 3);
-        assert!(!game.log.iter().any(|l| l.text.starts_with("Threat level")));
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 2 hits Explorer 1 (rolled 5)"
+        ));
+        assert_eq!(wounds(&encounter, 1), (1, 1));
+        assert_eq!(encounter.threat.level(), 3);
+        assert!(
+            !encounter
+                .log
+                .iter()
+                .any(|l| l.text.starts_with("Threat level"))
+        );
     }
 
     #[test]
@@ -272,15 +290,18 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
-        game.threat = Threat::try_from(1).unwrap();
-        acts(&mut game, 2, vec![d20(10), d6(7), defence(1), d6(4)]);
-        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 7)"));
+        let mut encounter = table(line_board(12), units);
+        encounter.threat = Threat::try_from(1).unwrap();
+        acts(&mut encounter, 2, vec![d20(10), d6(7), defence(1), d6(4)]);
         assert!(logged(
-            &game,
+            &encounter,
+            "Spindle Drone 2 crits Explorer 1 (rolled 7)"
+        ));
+        assert!(logged(
+            &encounter,
             "Spindle Drone 2 misses Explorer 1 (rolled 4)"
         ));
-        assert_eq!(wounds(&game, 1), (0, 1));
+        assert_eq!(wounds(&encounter, 1), (0, 1));
     }
 
     #[test]
@@ -289,17 +310,17 @@ mod tests {
             hurt(1, Kind::Explorer, h(0), (2, 1)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(5), defence(1)]);
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 2, vec![d20(1), d6(5), defence(1)]);
         assert_eq!(
-            wounds(&game, 1),
+            wounds(&encounter, 1),
             (3, 1),
             "the last wound leaves them standing"
         );
-        acts(&mut game, 2, vec![d20(1), d6(5), defence(1)]);
-        assert!(game.unit(1).is_none());
+        acts(&mut encounter, 2, vec![d20(1), d6(5), defence(1)]);
+        assert!(encounter.unit(1).is_none());
         assert!(logged(
-            &game,
+            &encounter,
             "Explorer 1 has no wounds left and is removed from the board"
         ));
     }
