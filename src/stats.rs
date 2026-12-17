@@ -649,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn a_encounter_still_going_has_no_report() {
+    fn an_encounter_still_going_has_no_report() {
         let mut events = scripted_encounter();
         events.pop();
         assert_eq!(Report::new("0.1.0", events), None);
