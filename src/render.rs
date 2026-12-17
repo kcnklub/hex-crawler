@@ -1040,12 +1040,28 @@ fn outcome_word(outcome: Ending) -> &'static str {
     }
 }
 
-/// After an encounter: what starts the next one, as this window sees it.
-fn next_encounter_line(play: &Play) -> String {
-    match play.control {
-        Control::You => "Press R to play again".to_string(),
-        _ => format!("Waiting for {} to start a new encounter", play.table.host()),
-    }
+/// After an encounter: how far the expedition got, and what starts the next encounter, as
+/// this window sees it.
+fn expedition_lines(play: &Play, outcome: Ending) -> (String, String) {
+    let expedition = &play.deal.expedition;
+    let (summary, next) = match outcome {
+        Ending::Victory => (
+            format!("Encounter {} cleared", expedition.encounter_number()),
+            "the next encounter",
+        ),
+        Ending::Defeat => (
+            match expedition.cleared {
+                1 => "Expedition over: 1 encounter cleared".to_string(),
+                n => format!("Expedition over: {n} encounters cleared"),
+            },
+            "a new expedition",
+        ),
+    };
+    let next = match play.control {
+        Control::You => format!("Press R for {next}"),
+        _ => format!("Waiting for {} to start {next}", play.table.host()),
+    };
+    (summary, next)
 }
 
 /// Whose turn it is, for the right end of the top strip.
@@ -1095,7 +1111,11 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
     draw_text_in(&fonts.display, &round, 22.0 * s, 42.0 * s, size, PARCHMENT);
     let w = text_width_in(&fonts.display, &round, size);
     draw_line(22.0 * s, 52.0 * s, 22.0 * s + w, 52.0 * s, 1.5 * s, GOLD);
-    let threat = format!("Threat {}", encounter.threat.level());
+    let threat = format!(
+        "Encounter {} · Threat {}",
+        play.deal.expedition.encounter_number(),
+        encounter.threat.level()
+    );
     draw_text_in(&fonts.numbers, &threat, 22.0 * s, 68.0 * s, 14.0 * s, MUTED);
 
     let active = encounter.active_unit();
@@ -1436,7 +1456,7 @@ fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, art: &Art, fonts: &Fonts) {
         (Phase::EnemyActivation { .. }, _) => {
             draw_plaque(b, "Now acting", "Enemies", CRIMSON_TEXT, fonts, s)
         }
-        _ => draw_plaque(b, "Game over", &turn_line(play), GOLD, fonts, s),
+        _ => draw_plaque(b, "Encounter over", &turn_line(play), GOLD, fonts, s),
     }
 }
 
@@ -2462,14 +2482,22 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         color,
     );
     draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s);
-    let next = next_encounter_line(play);
+    let (summary, next) = expedition_lines(play, outcome);
     text_centered(
         &fonts.body_semibold,
-        &next,
+        &summary,
         centre.x,
         card.y + 138.0 * s,
         20.0 * s,
         PARCHMENT,
+    );
+    text_centered(
+        &fonts.body,
+        &next,
+        centre.x,
+        card.y + 166.0 * s,
+        16.0 * s,
+        MUTED,
     );
     let lit = hover == Some(EndInput::Toggle);
     draw_key_button(stats_button, "Tab", "Encounter stats", lit, fonts, s);

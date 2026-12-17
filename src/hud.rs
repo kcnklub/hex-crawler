@@ -277,13 +277,13 @@ impl HudLayout {
         let centre = self.canvas().stage.center();
         let card = Rect::new(
             centre.x - 230.0 * s,
-            centre.y - 113.0 * s,
+            centre.y - 127.0 * s,
             460.0 * s,
-            226.0 * s,
+            254.0 * s,
         );
         let stats_button = Rect::new(
             centre.x - 100.0 * s,
-            card.y + 162.0 * s,
+            card.y + 190.0 * s,
             200.0 * s,
             44.0 * s,
         );

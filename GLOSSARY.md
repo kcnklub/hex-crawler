@@ -8,6 +8,17 @@ A hex dungeon crawler in which a party of explorers fights groups of enemies tha
 One fight on one board: the party against the enemy groups dealt onto it, played in rounds until every enemy is destroyed (victory) or every explorer is removed (defeat). `Encounter` in encounter.rs.
 _Avoid_: game, session (a `Session` is the host or joiner connection, which plays many encounters)
 
+**Expedition**:
+Encounters played one after another by one party, until one ends in defeat. Between two encounters each explorer still standing makes a vitality roll, then goes into the next encounter with the wounds left. An explorer removed during an encounter is gone for the rest of the expedition. How many encounters the party clears is the expedition's score. `Expedition` in expedition.rs.
+_Avoid_: run, series
+
+**Vitality roll**:
+The roll each explorer still standing makes after a won encounter: their vitality dice, all d6 for now and one per explorer. Each die showing 4 or more heals one normal wound. It never heals a grievous wound.
+_Avoid_: recovery roll, rest
+
+**Campaign**:
+A planned game mode, not built yet, that chains expeditions together.
+
 ## Enemies
 
 **Enemy card**:
@@ -31,19 +42,19 @@ One enemy acting: it rolls the d20, finds its column, and does the action it rol
 _Avoid_: enemy activation, enemy AI
 
 **Threat**:
-How dangerous the enemies are right now, a level from 0 to 3 shared by the whole game. Some enemy weapons get stronger as it rises.
+How dangerous the enemies are right now, a level from 0 to 3 shared by the whole encounter; each new encounter starts it at 0. Some enemy weapons get stronger as it rises.
 _Avoid_: alert level, danger
 
 ## Wounds
 
 **Wound**:
 One hurt a unit has taken. Every unit can take a set number of wounds: an explorer as many as their action dice, an enemy as many as its card's max wounds. An enemy is destroyed when it has taken them all.
-For an explorer, each wound costs one die when they next activate, and an enemy hit that gets past their defence roll gives exactly one wound. An explorer who has taken every wound stays on the board with no dice; the next hit removes them. The Heal abilities remove an explorer's normal wounds.
+For an explorer, each wound costs one die when they next activate, and an enemy hit that gets past their defence roll gives exactly one wound. An explorer who has taken every wound stays on the board with no dice; the next hit removes them. The Heal abilities and the vitality roll remove an explorer's normal wounds.
 An explorer's attack gives an enemy as many wounds as its damage.
 _Avoid_: hp, health
 
 **Grievous wound**:
-The wound an enemy crit gives when the explorer's defence roll fails: one wound, never more. It costs a die like any wound, but the Heal abilities cannot remove it.
+The wound an enemy crit gives when the explorer's defence roll fails: one wound, never more. It costs a die like any wound, but neither the Heal abilities nor the vitality roll can remove it.
 _Avoid_: crit damage, critical wound
 
 **Defence roll**:

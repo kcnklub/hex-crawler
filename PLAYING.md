@@ -37,6 +37,17 @@ one:
 - Everyone installs [Tailscale](https://tailscale.com) (free) and signs in to the same
   network. Friends join with the host's Tailscale IP, shown in the Tailscale app as `100.x.y.z`.
 
+## Expeditions
+
+Each fight is an encounter, and you play them one after another as an expedition. How many
+encounters can your party clear before it falls?
+
+When you win an encounter, every explorer still standing makes a vitality roll: one d6, and a
+4 or more heals one normal wound. Grievous wounds never heal. Then press R and the party goes
+into a new encounter on a new board, keeping the wounds it has left. An explorer removed
+during an encounter is gone for the rest of the expedition. Losing an encounter ends the
+expedition, and the banner says how many encounters you cleared. Press R to start a new one.
+
 ## Destiny dice
 
 At the start of each round the explorers roll five dice. Every die showing a number that came
@@ -143,10 +154,11 @@ Negavolt Cultist does not raise the threat level.
 
 ## Your stats
 
-When a game ends, the host's copy saves its stats in the `hex-crawler-stats` folder next to the
-game file, one file per game, named by the time it ended, the game's number at that table and
-whether it was a victory or a defeat. `summary.total` near the top counts what each explorer
-and enemy kind did over the whole game; `summary.rounds` counts the same round by round.
+When an encounter ends, the host's copy saves its stats in the `hex-crawler-stats` folder next
+to the game file, one file per encounter, named by the time it ended, the encounter's number at
+that table and whether it was a victory or a defeat. `summary.total` near the top counts what
+each explorer and enemy kind did over the whole encounter; `summary.rounds` counts the same
+round by round.
 
 ## If the game closes by itself
 
