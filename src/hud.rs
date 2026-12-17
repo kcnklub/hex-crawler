@@ -888,6 +888,8 @@ pub struct TargetOdds {
     /// The loadout slot of the chosen attack.
     pub ability: usize,
     pub distance: u32,
+    pub in_cover: bool,
+    /// The chance of landing a hit or a crit, after cover.
     pub hit: Chance,
     pub crit: Chance,
 }
@@ -1002,7 +1004,8 @@ impl Aim {
     }
 
     /// The roll a click here would make: the attack chosen against the unit under the cursor,
-    /// its distance from the active explorer, and the chances for that distance.
+    /// its distance from the active explorer, whether it is in cover, and the chances of what
+    /// lands.
     pub fn odds(self, game: &Game) -> Option<TargetOdds> {
         let Aim::Board {
             chosen: Some(chosen),
@@ -1019,18 +1022,26 @@ impl Aim {
             return None;
         };
         let from = game.unit(game.active_unit()?)?.pos;
-        let distance = from.distance(game.unit(id)?.pos);
+        let to = game.unit(id)?.pos;
+        let distance = from.distance(to);
         let dice = attack.table.dice_at(distance)?;
+        let in_cover = game.board.in_cover(from, to);
+        let (hit, crit) = match in_cover {
+            true => (dice.crit_chance(), Chance { ways: 0, out_of: 1 }),
+            false => (dice.hit_chance(), dice.crit_chance()),
+        };
         Some(TargetOdds {
             ability: chosen.ability,
             distance,
-            hit: dice.hit_chance(),
-            crit: dice.crit_chance(),
+            in_cover,
+            hit,
+            crit,
         })
     }
 
     /// The cursor label's rows: the ability a click will use, with the odds when it attacks a
-    /// unit, as in "Flamer, 2 hexes: 67% hit, 33% crit"; then each other ability that fits the
+    /// unit, as in "Flamer, 2 hexes: 67% hit, 33% crit" or "Flamer, 2 hexes, in cover: 33% hit,
+    /// 0% crit"; then each other ability that fits the
     /// same target with the key to hold for it, as in "hold C: Heavy attack". Empty when a
     /// click does nothing.
     pub fn label(self, uses: &[AbilityUse], game: &Game) -> Vec<String> {
@@ -1047,8 +1058,9 @@ impl Aim {
         let name = abilities[chosen.ability].name;
         let first = match self.odds(game) {
             Some(o) => format!(
-                "{name}, {}: {}% hit, {}% crit",
+                "{name}, {}{}: {}% hit, {}% crit",
                 hexes(o.distance),
+                if o.in_cover { ", in cover" } else { "" },
                 o.hit.percent(),
                 o.crit.percent()
             ),
@@ -1092,7 +1104,7 @@ mod tests {
     use crate::board::Board;
     use crate::enemy_turn::testing::wounded;
     use crate::game::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
-    use crate::hex::Hex;
+    use crate::hex::{Edge, Hex};
     use crate::rng::doubles::{Script, Zero};
     use crate::view::{
         CameraInput, Framing, OrbitCamera, card_height, hex_corner, placements, world_of,
@@ -1653,6 +1665,30 @@ mod tests {
         assert_eq!(aim_at(&game, open_hex, None).label(&uses, &game), ["Move"]);
         let far_hex = ground_px(&game, &view, Hex::from_offset(12, 1));
         assert!(aim_at(&game, far_hex, None).label(&uses, &game).is_empty());
+    }
+
+    #[test]
+    fn the_cursor_label_gives_the_odds_after_cover_for_a_target_in_cover() {
+        let (explorer, drone) = (Hex::from_offset(1, 1), Hex::from_offset(3, 1));
+        let units = vec![
+            Unit::new(1, Kind::DRONE, drone),
+            Unit::new(2, Kind::TestExplorer, explorer),
+        ];
+        let mut game = explorer_2_holds(units, 3);
+        let (_, view) = default_view(&game);
+        let at = card_px(&game, &view, 1);
+        let uses = game.uses();
+        assert_eq!(
+            aim_at(&game, at, None).label(&uses, &game)[0],
+            "Attack, 2 hexes: 50% hit, 25% crit"
+        );
+        let cover = Edge::between(Hex::from_offset(2, 1), drone);
+        game.board = Board::new(game.board.cells(), [cover]);
+        assert_eq!(
+            aim_at(&game, at, None).label(&uses, &game)[0],
+            "Attack, 2 hexes, in cover: 25% hit, 0% crit",
+            "only a rolled crit lands, as a hit"
+        );
     }
 
     #[test]
