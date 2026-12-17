@@ -764,6 +764,8 @@ pub struct HudState<'a> {
     pub end_hover: Option<EndInput>,
     /// The card-first pick, for the chosen card and the pay banner.
     pub pick: CardPick,
+    /// The ability card under the cursor on your turn, which shows whether it can be played.
+    pub hovered_card: Option<usize>,
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
@@ -784,7 +786,7 @@ pub fn draw_hud(
         None => draw_feed(game, hud, fonts, state.feed, state.now),
     }
     draw_help(hud, fonts);
-    draw_hand(play, hud, aim, state.pick, art, fonts);
+    draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
     draw_pay_banner(game, hud, aim, state.pick, fonts);
     if let Some(frame) = &state.roll {
         draw_roll_banner(frame, hud, fonts);
@@ -1383,7 +1385,15 @@ fn draw_help(hud: &HudLayout, fonts: &Fonts) {
 
 /// The player's hand: the explorer's medallion, the action dice, a card per ability, the
 /// Destiny tray and the End button.
-fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, pick: CardPick, art: &Art, fonts: &Fonts) {
+fn draw_hand(
+    play: &Play,
+    hud: &HudLayout,
+    aim: Aim,
+    pick: CardPick,
+    hovered_card: Option<usize>,
+    art: &Art,
+    fonts: &Fonts,
+) {
     let game = &play.deal.game;
     let s = hud.scale;
     let h = hud.hand;
@@ -1410,7 +1420,7 @@ fn draw_hand(play: &Play, hud: &HudLayout, aim: Aim, pick: CardPick, art: &Art, 
         return;
     };
     let facts = loadout.facts();
-    let states = ability_states(game, &game.uses(), pick);
+    let states = ability_states(game, &game.uses(), pick, hovered_card);
     let cards = hud.ability_cards();
     for (i, (f, rect)) in facts.iter().zip(cards).enumerate() {
         let state = states

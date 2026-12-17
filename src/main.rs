@@ -887,9 +887,10 @@ async fn run_table(
                 let yours = play.control == Control::You;
                 pick = pick.checked(game, yours);
                 let uses = pick.uses(game);
-                let hovered_card =
-                    card_hover_hook.or_else(|| hud.with_lift(lift).hovered_card(cursor));
-                let states = ability_states(game, &game.uses(), pick);
+                let hovered_card = (card_hover_hook)
+                    .or_else(|| hud.with_lift(lift).hovered_card(cursor))
+                    .filter(|_| yours);
+                let states = ability_states(game, &game.uses(), pick, hovered_card);
                 let cards = (drawn_game.shown_explorer())
                     .and_then(|e| stats(e.kind).loadout())
                     .map_or(0, |l| l.abilities().len());
@@ -1007,6 +1008,7 @@ async fn run_table(
                     end,
                     end_hover,
                     pick,
+                    hovered_card,
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);

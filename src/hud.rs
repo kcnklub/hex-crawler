@@ -671,11 +671,13 @@ impl LogFeed {
     }
 }
 
-/// Whether one of the active explorer's abilities can be used with the selected die right now.
+/// Whether one of the active explorer's abilities can be used right now: with the selected die,
+/// or, for the hovered card while no die is selected, with any die left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbilityState {
     NoDieSelected,
-    /// The selected die is below the ability's cost.
+    /// The selected die is below the ability's cost, or, hovered with no die selected, every
+    /// die left is.
     TooLow,
     /// The die pays, but nothing is in reach.
     NoTarget,
@@ -685,8 +687,13 @@ pub enum AbilityState {
 }
 
 /// One state per loadout slot of the active explorer, in loadout order. Empty outside an
-/// explorer's activation. `uses` is `game.uses()`.
-pub fn ability_states(game: &Game, uses: &[AbilityUse], pick: CardPick) -> Vec<AbilityState> {
+/// explorer's activation. `uses` is `game.uses()`, and `hovered` is the card under the cursor.
+pub fn ability_states(
+    game: &Game,
+    uses: &[AbilityUse],
+    pick: CardPick,
+    hovered: Option<usize>,
+) -> Vec<AbilityState> {
     let Some(loadout) = game.active_loadout() else {
         return Vec::new();
     };
@@ -694,7 +701,10 @@ pub fn ability_states(game: &Game, uses: &[AbilityUse], pick: CardPick) -> Vec<A
     (loadout.abilities().iter().enumerate())
         .map(|(slot, ability)| match die {
             _ if pick.ability() == Some(slot) => AbilityState::Chosen,
-            None => AbilityState::NoDieSelected,
+            None if hovered != Some(slot) => AbilityState::NoDieSelected,
+            None if game.dice_paying(slot).is_empty() => AbilityState::TooLow,
+            None if game.uses_of(slot).is_empty() => AbilityState::NoTarget,
+            None => AbilityState::Ready,
             Some(value) if !ability.can_pay(value) => AbilityState::TooLow,
             Some(_) if uses.iter().any(|u| u.ability == slot) => AbilityState::Ready,
             Some(_) => AbilityState::NoTarget,
@@ -1289,7 +1299,7 @@ mod tests {
             "an unusable card leaves the chosen one"
         );
         assert_eq!(
-            ability_states(&game, &game.uses(), chosen)[MOVE_SLOT],
+            ability_states(&game, &game.uses(), chosen, None)[MOVE_SLOT],
             AbilityState::Chosen
         );
     }
@@ -1441,7 +1451,7 @@ mod tests {
                 Unit::new(2, Kind::TestExplorer, Hex::from_offset(1, 1)),
             ]
         };
-        let states = |game: &Game| ability_states(game, &game.uses(), CardPick::None);
+        let states = |game: &Game| ability_states(game, &game.uses(), CardPick::None, None);
 
         let mut game = explorer_2_holds(units(Hex::from_offset(2, 1)), 2);
         assert_eq!(
@@ -1453,6 +1463,12 @@ mod tests {
             *selected_die = None;
         }
         assert_eq!(states(&game), [NoDieSelected; 5]);
+        let hovered = |slot| ability_states(&game, &[], CardPick::None, Some(slot))[slot];
+        assert_eq!(
+            (0..5).map(hovered).collect::<Vec<_>>(),
+            [Ready, TooLow, TooLow, NoTarget, TooLow],
+            "with no die selected, only the hovered card shows whether any die left plays it"
+        );
 
         let far = explorer_2_holds(units(Hex::from_offset(4, 1)), 6);
         assert_eq!(

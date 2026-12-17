@@ -23,6 +23,8 @@ and the stats card.
      `screen-play-die` (own die 1 selected, so the ready ability cards are raised),
      `screen-play-card` (card 1 chosen card first, so the board lights its targets),
      `screen-play-pay` (card 1 and its first target chosen, so the pay banner lists the dice),
+     `screen-play-hover` and `screen-play-hover-blocked` (cards 1 and 3 hovered with no die
+     selected, so one glows playable and the other shows why it is not),
      `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory`, `screen-defeat`,
      `screen-stats` (a victory's stats, whole game) and `screen-stats-round` (a defeat's stats,
      round 2) after the pose shots.
