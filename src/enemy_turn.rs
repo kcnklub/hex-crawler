@@ -439,9 +439,10 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::testing::*;
+    use crate::attack::Outcome;
     use crate::board::{Board, Traffic};
     use crate::drone;
-    use crate::game::{Kind, Unit};
+    use crate::game::{Kind, Throw, Unit};
     use crate::hex::{Edge, Hex};
 
     #[test]
@@ -587,6 +588,36 @@ mod tests {
         let mut game = table(board, units);
         acts(&mut game, 2, vec![d20(1)]);
         assert!(logged(&game, "Spindle Drone 2 rolls 1 (Other): Fall back"));
+    }
+
+    #[test]
+    fn cover_lowers_a_drones_shots_before_the_explorer_defends() {
+        let board = Board::new(line_board(12).cells(), [Edge::between(h(0), h(1))]);
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(3)),
+        ];
+        let mut game = table(board, units);
+        acts(&mut game, 2, vec![d20(10), d6(5), d6(6), defence(1)]);
+        assert!(logged(&game, "Spindle Drone 2 rolls 10 (Close): Onslaught"));
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 hits Explorer 1 (rolled 5), but cover turns it into a miss"
+        ));
+        assert!(logged(
+            &game,
+            "Spindle Drone 2 crits Explorer 1 (rolled 6), but cover turns it into a hit"
+        ));
+        assert_eq!(wounds(&game, 1), (1, 0), "one normal wound, not grievous");
+        let defended: Vec<(Outcome, Outcome)> = (game.strikes.iter())
+            .flat_map(|s| &s.throws)
+            .filter_map(|t| match *t {
+                Throw::Defence { attack, left, .. } => Some((attack, left)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(defended, [(Outcome::Hit, Outcome::Hit)]);
+        assert!(game.strikes.iter().all(|s| s.in_cover));
     }
 
     #[test]

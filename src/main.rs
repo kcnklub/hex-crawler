@@ -432,6 +432,7 @@ fn sample_attack(events: &mut Vec<Event>, by: &Who, at: &Who, n: usize) {
         outcome,
         rerolled: false,
         distance: 2,
+        in_cover: false,
     });
     if outcome != Outcome::Miss {
         events.push(Event::Wounded {
@@ -622,6 +623,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
         attacker: attacker.to_string(),
         victim: victim.to_string(),
         die,
+        in_cover: false,
         throws,
         before: Before {
             victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),

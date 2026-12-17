@@ -219,6 +219,7 @@ mod tests {
             attacker: "Explorer 1".to_string(),
             victim: "Negavolt Cultist 2".to_string(),
             die: ActionDie::D8,
+            in_cover: false,
             throws,
             before: Before {
                 victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),
