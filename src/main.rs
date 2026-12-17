@@ -1,7 +1,7 @@
 //! Opens the window and runs the frame loops: the menu, then one table at a time. Reads
-//! keyboard and mouse, passes them to `Menu`, `Session` and `hud::Aim`, and calls render.rs to
-//! draw. Makes no rules decisions. Also sets up the crash log and the `HEX_CRAWLER_*` hooks for
-//! screenshots and smoke tests.
+//! keyboard and mouse, passes them to `Menu`, `Session`, `hud::Aim` and `hud::CardPick`, and
+//! calls render.rs to draw. Makes no rules decisions. Also sets up the crash log and the
+//! `HEX_CRAWLER_*` hooks for screenshots and smoke tests.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -39,8 +39,8 @@ mod walls;
 use attack::{ActionDie, Outcome};
 use game::{Before, DESTINY_DICE, DieRef, Game, Kind, Phase, Side, Strike, Throw, Unit, stats};
 use hud::{
-    ABILITY_KEYS, AbilityState, Aim, Command, EndInput, EndView, HandLift, HudHit, HudLayout,
-    LogFeed, LogScroll, StatsPage, ability_states,
+    ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
+    HudLayout, LogFeed, LogScroll, StatsPage, ability_states,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -216,6 +216,7 @@ async fn play() {
     // The screenshot and smoke-test hooks look at a solo game, so they skip the menu.
     let solo_hooks = [
         "HEX_CRAWLER_ATTACK",
+        "HEX_CRAWLER_CARD",
         "HEX_CRAWLER_DIE",
         "HEX_CRAWLER_END",
         "HEX_CRAWLER_HOVER",
@@ -472,6 +473,9 @@ fn pick_check(game: &Game, view: &view::View) -> ! {
 /// frame.
 const SHOT_FRAME: u32 = 10;
 
+/// How far the cursor may move between a right press and release for it to count as a click.
+const RIGHT_CLICK_SLOP_PX: f32 = 4.0;
+
 /// `HEX_CRAWLER_SHOT=<path.png>`: save the screen as drawn so far, HUD included, then quit.
 fn save_shot(path: &str) -> ! {
     get_screen_data().export_png(path);
@@ -589,6 +593,16 @@ fn select_frame(
         draw_select(pick, menu.notice(), &layout, hover, art, fonts);
     }
     choice
+}
+
+/// `<n>` or `<n>,target`, as `HEX_CRAWLER_CARD` takes.
+fn parse_card_hook(s: &str) -> Option<(usize, bool)> {
+    let (n, target) = match s.trim().split_once(',') {
+        Some((n, "target")) => (n, true),
+        Some(_) => return None,
+        None => (s.trim(), false),
+    };
+    Some((n.parse().ok()?, target))
 }
 
 /// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]`: a made-up strike shown in the roll
@@ -742,6 +756,11 @@ async fn run_table(
     let die_hook: Option<usize> = std::env::var("HEX_CRAWLER_DIE")
         .ok()
         .map(|s| s.trim().parse().expect("HEX_CRAWLER_DIE=<n>"));
+    // `HEX_CRAWLER_CARD=<n>[,target]`: choose ability card n, from 0, card first on the first
+    // play frame, and with `target` its first target too, so the pay banner opens.
+    let card_hook: Option<(usize, bool)> = std::env::var("HEX_CRAWLER_CARD")
+        .ok()
+        .map(|s| parse_card_hook(&s).expect("HEX_CRAWLER_CARD=<n>[,target]"));
     // `HEX_CRAWLER_LOG_SCROLL=<n>`: scroll the log up n rows once it has been drawn.
     let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
         .ok()
@@ -765,6 +784,8 @@ async fn run_table(
     // The clock the attack hook holds still.
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
+    let mut pick = CardPick::None;
+    let mut right_pressed_at: Option<Vec2> = None;
     let mut framed_deal = None;
     let mut end = EndView::Banner;
     let mut last_cursor: Vec2 = mouse_position().into();
@@ -773,11 +794,25 @@ async fn run_table(
             return Some(why);
         }
         let in_play = matches!(session.screen(), Screen::Play(_));
+        let cursor: Vec2 = mouse_position().into();
+        if is_mouse_button_pressed(MouseButton::Right) {
+            right_pressed_at = Some(cursor);
+        }
+        // A right drag orbits the camera; only a right click in place drops the pick.
+        let right_click = is_mouse_button_released(MouseButton::Right)
+            && right_pressed_at
+                .take()
+                .is_some_and(|at| at.distance(cursor) < RIGHT_CLICK_SLOP_PX);
+        if right_click {
+            pick = CardPick::None;
+        }
         if is_key_pressed(KeyCode::Escape) {
             if !in_play {
                 return None;
             }
-            if end != EndView::Banner {
+            if pick != CardPick::None {
+                pick = CardPick::None;
+            } else if end != EndView::Banner {
                 end = EndView::Banner;
             } else if log_open {
                 log_open = false;
@@ -785,7 +820,6 @@ async fn run_table(
                 return None;
             }
         }
-        let cursor: Vec2 = mouse_position().into();
         if in_play {
             let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
                 .with_lift(lift)
@@ -832,6 +866,7 @@ async fn run_table(
                     feed = LogFeed::default();
                     banner = RollBanner::past(game.strikes.len());
                     lift = HandLift::default();
+                    pick = CardPick::None;
                     end = EndView::Banner;
                 }
                 banner.update(&game.strikes, now);
@@ -847,22 +882,32 @@ async fn run_table(
                 };
                 let drawn_game = &drawn.deal.game;
                 feed.update(drawn_game.log.len(), now);
-                let uses = game.uses();
-                let hovered_card =
-                    card_hover_hook.or_else(|| hud.with_lift(lift).hovered_card(cursor));
-                let states = ability_states(game, &uses);
+                // The ownership gate: off your turn the cursor aims at nothing and no key
+                // acts. The host checks the same rule again.
+                let yours = play.control == Control::You;
+                pick = pick.checked(game, yours);
+                let uses = pick.uses(game);
+                let hovered_card = (card_hover_hook)
+                    .or_else(|| hud.with_lift(lift).hovered_card(cursor))
+                    .filter(|_| yours);
+                let states = ability_states(game, &game.uses(), pick, hovered_card);
                 let cards = (drawn_game.shown_explorer())
                     .and_then(|e| stats(e.kind).loadout())
                     .map_or(0, |l| l.abilities().len());
                 let raise: Vec<bool> = (0..cards)
-                    .map(|i| hovered_card == Some(i) || states.get(i) == Some(&AbilityState::Ready))
+                    .map(|i| {
+                        let state = states.get(i);
+                        hovered_card == Some(i)
+                            || state == Some(&AbilityState::Ready)
+                            || state == Some(&AbilityState::Chosen)
+                    })
                     .collect();
                 // A screenshot is taken a few frames in, too soon for a card to finish rising.
                 match shot {
                     Some(_) => lift = HandLift::settled(&raise),
                     None => lift.step(&raise, get_frame_time()),
                 }
-                let hud = hud.with_lift(lift);
+                let hud = hud.with_lift(lift).with_paying(pick.paying(game).len());
                 let framing = Framing::of(&game.board);
                 let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
@@ -889,9 +934,6 @@ async fn run_table(
                     pick_check(game, &view);
                 }
 
-                // The ownership gate: off your turn the cursor aims at nothing and no key
-                // acts. The host checks the same rule again.
-                let yours = play.control == Control::You;
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
                 let aim = match yours {
                     true => Aim::resolve(cursor, &hud, &view, game, &uses, held),
@@ -921,15 +963,24 @@ async fn run_table(
                     }
                 }
                 if !over && yours {
-                    command = read_keyboard_command(game).or_else(|| {
-                        is_mouse_button_pressed(MouseButton::Left)
-                            .then(|| aim.click())
-                            .flatten()
-                    });
+                    command = read_keyboard_command(game);
+                    if let Some(Command::SelectDie(_)) = command {
+                        pick = CardPick::None;
+                    } else if is_mouse_button_pressed(MouseButton::Left) {
+                        (pick, command) = pick.click(aim, game);
+                    }
                 }
 
                 set_camera(&view);
-                draw_world(drawn_game, scenery, focus, &uses, aim.hover(), art, &view);
+                draw_world(
+                    drawn_game,
+                    scenery,
+                    focus,
+                    &uses,
+                    pick.ring(aim),
+                    art,
+                    &view,
+                );
                 set_default_camera();
                 draw_nameplates(&drawn, &view, &hud, fonts);
                 let hover_at = match hover_hook {
@@ -956,6 +1007,8 @@ async fn run_table(
                     roll,
                     end,
                     end_hover,
+                    pick,
+                    hovered_card,
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
                 draw_cursor_label(&aim.label(&uses, game), cursor, &hud, fonts);
@@ -963,6 +1016,15 @@ async fn run_table(
                 if play_frames == 1 {
                     if let (Some(n), true) = (die_hook, yours) {
                         command = Some(Command::SelectDie(DieRef::Own(n)));
+                    }
+                    if let (Some((n, target)), true) = (card_hook, yours) {
+                        pick = pick.click(Aim::Hud(HudHit::Card(n)), game).0;
+                        let first = game.uses_of(n).into_iter().min_by_key(|u| u.target);
+                        if let (CardPick::Card { explorer, .. }, Some(chosen), true) =
+                            (pick, first, target)
+                        {
+                            pick = CardPick::Target { explorer, chosen };
+                        }
                     }
                     log.scroll(log_hook.unwrap_or(0));
                     if let Some(page) = stats_hook {
@@ -1020,6 +1082,15 @@ mod tests {
         assert_eq!(parse_stats_page(" 2 "), Some(StatsPage::Round(1)));
         for bad in ["", "0", "-1", "all"] {
             assert_eq!(parse_stats_page(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn card_hook_parses_a_slot_and_an_optional_target() {
+        assert_eq!(parse_card_hook("0"), Some((0, false)));
+        assert_eq!(parse_card_hook(" 2,target"), Some((2, true)));
+        for bad in ["", "x", "1,hex", "1,"] {
+            assert_eq!(parse_card_hook(bad), None, "{bad:?}");
         }
     }
 
