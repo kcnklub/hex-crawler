@@ -1900,7 +1900,11 @@ mod tests {
     fn ability_cards_share_the_room_and_overlap_only_when_it_is_short() {
         let area = Rect::new(0.0, 0.0, 600.0, 160.0);
         let xs = |n| -> Vec<f32> { deal_cards(area, n, 1.0).iter().map(|r| r.x).collect() };
-        assert_eq!(xs(3), [52.0, 220.0, 388.0], "capped at the widest card, centred");
+        assert_eq!(
+            xs(3),
+            [52.0, 220.0, 388.0],
+            "capped at the widest card, centred"
+        );
         let five = deal_cards(Rect::new(0.0, 0.0, 500.0, 160.0), 5, 1.0);
         assert_eq!(five[0].w, MIN_CARD_W, "below the narrowest they overlap");
         assert_eq!(five[4].right(), 500.0, "and still end at the edge");
