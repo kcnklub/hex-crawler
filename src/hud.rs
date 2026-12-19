@@ -201,9 +201,9 @@ impl HudLayout {
         }
     }
 
-    /// One rect per card in `lift`, left to right across `cards`, each raised by its lift. They
-    /// share the room up to `MAX_CARD_W` each, and overlap once they would be narrower than
-    /// `MIN_CARD_W`.
+    /// One rect per card in `lift`, left to right and centred in `cards`, each raised by its
+    /// lift. They share the room up to `MAX_CARD_W` each, and overlap once they would be
+    /// narrower than `MIN_CARD_W`.
     pub fn ability_cards(&self) -> Vec<Rect> {
         let raised_y = self.screen.y - CARD_RAISED_GAP * self.scale - self.cards.h;
         let rise = self.cards.y - raised_y;
@@ -588,8 +588,9 @@ pub fn deal_cards(area: Rect, n: usize, s: f32) -> Vec<Rect> {
     } else {
         (area.w - w) / (n - 1) as f32
     };
+    let left = area.x + (area.w - w - (n - 1) as f32 * step).max(0.0) / 2.0;
     (0..n)
-        .map(|i| Rect::new(area.x + i as f32 * step, area.y, w, area.h))
+        .map(|i| Rect::new(left + i as f32 * step, area.y, w, area.h))
         .collect()
 }
 
@@ -1899,7 +1900,7 @@ mod tests {
     fn ability_cards_share_the_room_and_overlap_only_when_it_is_short() {
         let area = Rect::new(0.0, 0.0, 600.0, 160.0);
         let xs = |n| -> Vec<f32> { deal_cards(area, n, 1.0).iter().map(|r| r.x).collect() };
-        assert_eq!(xs(3), [0.0, 168.0, 336.0], "capped at the widest card");
+        assert_eq!(xs(3), [52.0, 220.0, 388.0], "capped at the widest card, centred");
         let five = deal_cards(Rect::new(0.0, 0.0, 500.0, 160.0), 5, 1.0);
         assert_eq!(five[0].w, MIN_CARD_W, "below the narrowest they overlap");
         assert_eq!(five[4].right(), 500.0, "and still end at the edge");
