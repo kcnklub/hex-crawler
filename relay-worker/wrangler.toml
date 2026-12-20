@@ -3,6 +3,9 @@
 name = "hex-crawler"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-11-01"
+# Cloudflare makes the DNS record and the certificate for this address. kylemiller.io must be a
+# zone in the same Cloudflare account.
+routes = [{ pattern = "hex.kylemiller.io", custom_domain = true }]
 
 [build]
 command = "worker-build --release"
