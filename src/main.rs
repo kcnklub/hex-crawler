@@ -20,8 +20,6 @@ mod game;
 mod hex;
 mod hud;
 mod lighting;
-#[cfg(test)]
-mod local_relay;
 mod map;
 mod menu;
 mod negavolt;

@@ -29,6 +29,16 @@ player and a browser player can share a table.
 - The free plan covers this: incoming socket messages bill at 20 to 1 against 100,000 requests a
   day, and the relay answers heartbeats without waking the table.
 
+## The relay is Rust
+
+Added December 2026. The first Worker was TypeScript, following Cloudflare's examples. Hex
+Crawler is a Rust project, so the Worker is now Rust too, built with the `worker` crate and
+worker-build. The table's rules live once, in the `hex-crawler-relay` crate: the Worker, the
+stand-in relay the tests use and the game all take their messages, limits and close codes from
+it, so the three can no longer drift apart. Wrangler is still how the Worker runs and deploys,
+fetched by `npx` as a tool, with no Node project in the repo. `web/net.js` stays JavaScript,
+because the browser needs it to give the game a WebSocket.
+
 ## Rejected
 
 - **WebGPU.** Macroquad has no WebGPU backend, and WebGL already runs everywhere WebGPU does.

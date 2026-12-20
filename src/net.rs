@@ -8,18 +8,13 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use serde::{Deserialize, Serialize};
+use relay::{FromHost, MAX_LINE, PING, PONG, ToHost};
 
-/// Letters in a room code.
-pub const CODE_LEN: usize = 4;
-
-const MAX_LINE: usize = 256 * 1024;
-/// The largest message on any socket: the host's wrapped lines, whose JSON escaping can double a
-/// game line.
-const MAX_MESSAGE: usize = 1024 * 1024;
+/// The largest message on any socket: the host's wrapped lines.
+const MAX_MESSAGE: usize = relay::MAX_HOST_MESSAGE;
 const MAX_BACKLOG: usize = 4 * 1024 * 1024;
-const PING_EVERY: f64 = 2.0;
-const SILENCE_LIMIT: f64 = 10.0;
+const PING_EVERY: f64 = relay::PING_EVERY.as_secs_f64();
+const MAX_SILENCE: f64 = relay::MAX_SILENCE.as_secs_f64();
 
 fn now() -> f64 {
     macroquad::miniquad::date::now()
@@ -77,7 +72,7 @@ impl Wire {
             return lines;
         }
         if now - self.last_ping >= PING_EVERY {
-            self.socket.send("ping");
+            self.socket.send(PING);
             self.last_ping = now;
         }
         while let Some(incoming) = self.socket.recv() {
@@ -88,7 +83,7 @@ impl Wire {
                 }
                 Incoming::Text(text) => {
                     self.last_heard = now;
-                    if text != "pong" {
+                    if text != PONG {
                         lines.push(text);
                     }
                 }
@@ -98,7 +93,7 @@ impl Wire {
                 }
             }
         }
-        if !self.is_closed() && now - self.last_heard >= SILENCE_LIMIT {
+        if !self.is_closed() && now - self.last_heard >= MAX_SILENCE {
             self.close();
         }
         lines
@@ -243,11 +238,9 @@ impl Link {
                 while room.ready()
                     && let Some(line) = self.outbox.pop()
                 {
-                    let message = encode(&ToRelay::To {
-                        to: *number,
-                        line: &line,
-                    });
-                    if line.len() > MAX_LINE || message.len() > MAX_MESSAGE {
+                    let too_long = line.len() > MAX_LINE;
+                    let message = FromHost::To { to: *number, line }.to_json();
+                    if too_long || message.len() > MAX_MESSAGE {
                         self.hung_up = true;
                         break;
                     }
@@ -305,26 +298,6 @@ struct Friend {
     left: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum FromRelay {
-    Room { room: String },
-    Joined { joined: u32 },
-    From { from: u32, line: String },
-    Left { left: u32 },
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum ToRelay<'a> {
-    To { to: u32, line: &'a str },
-    Close { close: u32 },
-}
-
-fn encode(message: &ToRelay) -> String {
-    serde_json::to_string(message).expect("relay messages always encode")
-}
-
 impl Room {
     /// Reads the host's socket and sorts what arrived by friend. Never blocks.
     fn pump(&mut self, now: f64) {
@@ -344,17 +317,17 @@ impl Room {
         };
         for line in wire.poll_at(now) {
             match serde_json::from_str(&line) {
-                Ok(FromRelay::Room { room }) => self.code = Some(room),
-                Ok(FromRelay::Joined { joined }) => {
+                Ok(ToHost::Room { room }) => self.code = Some(room),
+                Ok(ToHost::Joined { joined }) => {
                     self.friends.insert(joined, Friend::default());
                     self.arrived.push(joined);
                 }
-                Ok(FromRelay::From { from, line }) => {
+                Ok(ToHost::From { from, line }) => {
                     if let Some(friend) = self.friends.get_mut(&from) {
                         friend.lines.push(line);
                     }
                 }
-                Ok(FromRelay::Left { left }) => {
+                Ok(ToHost::Left { left }) => {
                     if let Some(friend) = self.friends.get_mut(&left) {
                         friend.left = true;
                     }
@@ -410,7 +383,7 @@ impl Room {
         if let Some(friend) = self.friends.remove(&number)
             && !friend.left
         {
-            self.send(&encode(&ToRelay::Close { close: number }));
+            self.send(&FromHost::Close { close: number }.to_json());
         }
     }
 }
@@ -780,7 +753,6 @@ mod tests {
     use tungstenite::{Message, WebSocket};
 
     use super::*;
-    use crate::local_relay;
 
     fn wait_for<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -809,7 +781,7 @@ mod tests {
     }
 
     fn pair() -> Pair {
-        let relay = local_relay::start(0).unwrap();
+        let relay = relay::local::start(0).unwrap();
         let mut listener = Listener::open(&relay);
         wait_for("the room opened", || {
             listener.accept();
@@ -975,7 +947,7 @@ mod tests {
 
     #[test]
     fn a_code_with_no_table_closes_with_the_relays_reason() {
-        let relay = local_relay::start(0).unwrap();
+        let relay = relay::local::start(0).unwrap();
         let mut link = dial(&relay, "ZZZZ").unwrap();
         poll_until_closed(&mut link);
         assert_eq!(link.close_reason(), Some("No table has the code ZZZZ."));

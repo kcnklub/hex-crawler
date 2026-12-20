@@ -34,7 +34,9 @@ jobs:
       - name: Module docs
         # head -3 src/*.rs is how agents map the code, so every file opens with what it does.
         run: |
-          missing=$(for f in src/*.rs; do head -1 "$f" | grep -q '^//!' || echo "$f"; done)
+          missing=$(for f in src/*.rs relay/src/*.rs relay/src/bin/*.rs relay-worker/src/*.rs; do
+            head -1 "$f" | grep -q '^//!' || echo "$f"
+          done)
           if [ -n "$missing" ]; then
             echo "These files must start with a //! line saying what the module does:"
             echo "$missing"
@@ -81,23 +83,36 @@ jobs:
 
   relay:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: relay
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
+
+      - name: Install Rust stable with Clippy and the WebAssembly target
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test the relay's rules and the stand-in relay
+        run: cargo test --locked -p hex-crawler-relay
+
+      - name: Clippy for the relay
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p hex-crawler-relay --all-targets -- -D warnings
+
+      - name: Clippy for the Worker
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p hex-crawler-relay-worker --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Install worker-build
+        run: cargo install worker-build --version 0.9.0 --locked
 
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: relay/package-lock.json
 
-      - run: npm ci
-
-      - name: Typecheck
-        run: npm run check
-
-      - name: Test the relay under wrangler dev
-        run: npm test
+      - name: Test the Worker under wrangler dev
+        run: scripts/relay-test.sh

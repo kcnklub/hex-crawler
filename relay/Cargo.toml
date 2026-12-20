@@ -1,0 +1,31 @@
+[package]
+name = "hex-crawler-relay"
+version = "0.1.0"
+edition = "2024"
+description = "The relay's rules from PROTOCOL.md, and a stand-in relay that runs them on this machine."
+publish = false
+
+[lib]
+name = "relay"
+
+[[bin]]
+name = "local-relay"
+path = "src/bin/local-relay.rs"
+required-features = ["local"]
+
+[[test]]
+name = "protocol"
+required-features = ["local"]
+
+[features]
+default = ["local"]
+# The stand-in relay over plain ws://, for tests and for playing between windows on one machine.
+local = ["dep:tungstenite"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = { version = "0.30.0", optional = true, default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

@@ -1,0 +1,19 @@
+# The Worker that serves the browser game from target/web and relays each table. Build the game
+# with scripts/web.sh first; wrangler builds the Worker itself with worker-build.
+name = "hex-crawler"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "worker-build --release"
+
+[assets]
+directory = "../target/web"
+
+[[durable_objects.bindings]]
+name = "TABLES"
+class_name = "Table"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Table"]

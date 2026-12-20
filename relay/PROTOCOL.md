@@ -1,8 +1,13 @@
 # Relay protocol
 
 The relay passes text between the players at one table. It never reads the game's messages.
-The host's game still decides everything. Two programs speak this protocol and must agree with
-it: the Worker in `relay/src/index.ts` and the game's `src/net.rs`.
+The host's game still decides everything.
+
+The rules on this page live once, in Rust, in the `hex-crawler-relay` crate in this folder:
+`src/lib.rs` holds the paths, limits, messages and close codes, and `src/table.rs` decides what
+each socket event means for the table. Three programs use them: the Cloudflare Worker in
+`relay-worker/`, the stand-in relay in `src/local.rs` that the tests and `local-relay` run, and
+the game's `src/net.rs`. `tests/protocol.rs` checks a running relay against this page.
 
 ## Endpoints
 

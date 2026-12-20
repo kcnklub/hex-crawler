@@ -34,7 +34,8 @@ if [[ $display == headless ]] && ! command -v xvfb-run >/dev/null; then
 fi
 
 cd "$(git rev-parse --show-toplevel)"
-cargo build --release --locked --bins --example local_relay
+cargo build --release --locked --bins
+cargo build --release --locked -p hex-crawler-relay --bin local-relay
 mkdir -p "$out/small"
 out=$(realpath "$out")
 rm -f "$out"/shot-*.png "$out"/shot-*.log "$out"/small/shot-*.png "$out"/screen-*.png "$out"/screen-*.log \
@@ -77,7 +78,7 @@ done
 
 if [[ -n $all_screens ]]; then
   # The lobby shows the room code the relay hands out, so it hosts on a local stand-in.
-  target/release/examples/local_relay >"$out/relay.txt" &
+  target/release/local-relay >"$out/relay.txt" &
   relay_pid=$!
   trap 'kill $relay_pid 2>/dev/null' EXIT
   until [[ -s $out/relay.txt ]]; do sleep 0.1; done

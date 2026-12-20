@@ -4,9 +4,9 @@
 
 use macroquad::math::{Rect, Vec2, vec2};
 
-use crate::net::CODE_LEN;
 use crate::rng::Rng;
 use crate::roster::{Character, PARTY_SIZE, Party, ROSTER};
+use relay::CODE_LEN;
 
 pub const MAX_NAME_LEN: usize = 16;
 

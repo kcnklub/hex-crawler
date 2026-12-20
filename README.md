@@ -8,8 +8,9 @@ download.
 
 ## Play with friends
 
-The host's game connects to a relay, a small Cloudflare Worker in `relay/`, which passes
-messages between the players at a table. Nobody opens a port or installs anything else.
+The host's game connects to a relay, a small Cloudflare Worker written in Rust, which passes
+messages between the players at a table. Its rules are in `relay/` and the Worker in
+`relay-worker/`. Nobody opens a port or installs anything else.
 
 1. The host clicks **Host**. The lobby shows a 4-letter room code.
 2. Friends click **Join a Table**, type the code and click **Connect**.
@@ -22,7 +23,7 @@ To try hosting and joining on one computer without the Worker, run the stand-in 
 point two windows at it:
 
 ```
-cargo run --example local_relay 8790
+cargo run -p hex-crawler-relay 8790
 HEX_CRAWLER_RELAY=ws://127.0.0.1:8790 cargo run
 ```
 
@@ -34,22 +35,30 @@ one address, so the page finds the relay on its own.
 
 ## Set up the relay (once, for the maintainer)
 
-The relay and the browser game run as one Cloudflare Worker on the free plan.
+The relay and the browser game run as one Cloudflare Worker on the free plan. The Worker is
+Rust built to WebAssembly. Wrangler, Cloudflare's command-line tool, runs it locally and
+deploys it; `npx` fetches Wrangler on first use, so it needs Node but nothing installed in
+this repo.
 
-1. Make a Cloudflare account, then sign in from this repo: `cd relay && npm ci && npx wrangler login`.
-2. Build the browser game and deploy it: `scripts/web.sh && cd relay && npx wrangler deploy`.
-   Wrangler prints the address, such as `https://hex-crawler.<your-subdomain>.workers.dev`.
-   Friends open that address to play in the browser.
-3. So that release tags deploy on their own, add these in the GitHub repository settings:
+1. Install the tools: `rustup target add wasm32-unknown-unknown` and
+   `cargo install worker-build --version 0.9.0 --locked`.
+2. Make a Cloudflare account, then sign in: `cd relay-worker && npx wrangler@4 login`.
+3. Build the browser game and deploy it: `scripts/web.sh && cd relay-worker && npx wrangler@4 deploy`.
+   Wrangler builds the Worker with worker-build and prints the address, such as
+   `https://hex-crawler.<your-subdomain>.workers.dev`. Friends open that address to play in
+   the browser.
+4. So that release tags deploy on their own, add these in the GitHub repository settings:
    - Secret `CLOUDFLARE_API_TOKEN`: an API token from the "Edit Cloudflare Workers" template.
    - Secret `CLOUDFLARE_ACCOUNT_ID`: shown on the Workers overview page.
-   - Variable `RELAY_URL`: the address from step 2 with `wss://` in place of `https://`. The
+   - Variable `RELAY_URL`: the address from step 3 with `wss://` in place of `https://`. The
      downloads are built to connect to it.
 
 `relay/PROTOCOL.md` describes what the relay and the game send each other, and
 `docs/adr/0001-play-through-a-cloudflare-relay.md` why it works this way. To run the Worker on
-this computer, run `scripts/web.sh`, then `npm run dev` in `relay/`. The game is then at
-http://127.0.0.1:8787, and `HEX_CRAWLER_RELAY=ws://127.0.0.1:8787` points a desktop build at it.
+this computer, run `scripts/web.sh`, then `npx wrangler@4 dev` in `relay-worker/`. The game is
+then at http://127.0.0.1:8787, and `HEX_CRAWLER_RELAY=ws://127.0.0.1:8787` points a desktop
+build at it. `scripts/relay-test.sh` checks the Worker against the protocol the same way CI
+does.
 
 ## Command-line start
 

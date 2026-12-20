@@ -503,7 +503,6 @@ mod tests {
 
     use super::*;
     use crate::game::{Die, DieRef, UnitId};
-    use crate::local_relay;
 
     /// The host's room code, once its table is open on the relay.
     fn code(session: &Session) -> Option<String> {
@@ -640,7 +639,7 @@ mod tests {
 
     /// Kyle's table on a fresh local relay, open with its room code.
     fn hosted_by_kyle() -> (Session, Invite) {
-        let relay = local_relay::start(0).unwrap();
+        let relay = relay::local::start(0).unwrap();
         let mut host = Session::host("Kyle".to_string(), Party::Random, 1, &relay, None);
         pump(&mut [&mut host], |s| code(s[0]).is_some());
         let code = code(&host).unwrap();
@@ -952,14 +951,14 @@ mod tests {
 
     #[test]
     fn a_code_with_no_table_ends_with_the_relays_reason() {
-        let relay = local_relay::start(0).unwrap();
+        let relay = relay::local::start(0).unwrap();
         let mut alice = Session::join("Alice".to_string(), &relay, "ZZZZ");
         assert_eq!(ended(&mut alice, &mut []), "No table has the code ZZZZ.");
     }
 
     #[test]
     fn the_lobby_shows_the_room_code_once_the_relay_gives_it() {
-        let relay = local_relay::start(0).unwrap();
+        let relay = relay::local::start(0).unwrap();
         let mut host = Session::host("Kyle".to_string(), Party::Random, 1, &relay, None);
         assert!(matches!(
             host.screen(),
@@ -967,7 +966,7 @@ mod tests {
         ));
         pump(&mut [&mut host], |s| code(s[0]).is_some());
         let shown = code(&host).unwrap();
-        assert_eq!(shown.len(), crate::net::CODE_LEN);
+        assert_eq!(shown.len(), relay::CODE_LEN);
 
         let mut alice = Session::join("Alice".to_string(), &relay, &shown);
         pump(&mut [&mut host, &mut alice], |s| names(s[1]).len() == 2);
