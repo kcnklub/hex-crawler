@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The relay the downloads connect to, such as wss://hex-crawler.example.workers.dev. Set it as
+  # The relay the downloads connect to: wss://hex.kylemiller.io. Set it as
   # a repository variable. Without it the downloads play solo only.
   HEX_CRAWLER_RELAY: ${{ vars.RELAY_URL }}
 

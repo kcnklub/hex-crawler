@@ -43,15 +43,18 @@ this repo.
 1. Install the tools: `rustup target add wasm32-unknown-unknown` and
    `cargo install worker-build --version 0.9.0 --locked`.
 2. Make a Cloudflare account, then sign in: `cd relay-worker && npx wrangler@4 login`.
-3. Build the browser game and deploy it: `scripts/web.sh && cd relay-worker && npx wrangler@4 deploy`.
-   Wrangler builds the Worker with worker-build and prints the address, such as
-   `https://hex-crawler.<your-subdomain>.workers.dev`. Friends open that address to play in
-   the browser.
-4. So that release tags deploy on their own, add these in the GitHub repository settings:
-   - Secret `CLOUDFLARE_API_TOKEN`: an API token from the "Edit Cloudflare Workers" template.
+3. Add `kylemiller.io` to the same Cloudflare account and point its nameservers at
+   Cloudflare. The Worker answers at `hex.kylemiller.io`, set by `routes` in
+   `relay-worker/wrangler.toml`, and Cloudflare makes that DNS record and its certificate on
+   the first deploy. Add no record for `hex` by hand, because one already there blocks it.
+4. Build the browser game and deploy it: `scripts/web.sh && cd relay-worker && npx wrangler@4 deploy`.
+   Wrangler builds the Worker with worker-build. Friends open https://hex.kylemiller.io to
+   play in the browser.
+5. So that release tags deploy on their own, add these in the GitHub repository settings:
+   - Secret `CLOUDFLARE_API_TOKEN`: an API token from the "Edit Cloudflare Workers" template,
+     for the account and the `kylemiller.io` zone.
    - Secret `CLOUDFLARE_ACCOUNT_ID`: shown on the Workers overview page.
-   - Variable `RELAY_URL`: the address from step 3 with `wss://` in place of `https://`. The
-     downloads are built to connect to it.
+   - Variable `RELAY_URL`: `wss://hex.kylemiller.io`. The downloads are built to connect to it.
 
 `relay/PROTOCOL.md` describes what the relay and the game send each other, and
 `docs/adr/0001-play-through-a-cloudflare-relay.md` why it works this way. To run the Worker on
