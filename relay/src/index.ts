@@ -107,6 +107,7 @@ export class Table extends DurableObject<Env> {
     } catch {
       return;
     }
+    if (typeof command !== "object" || command === null) return;
     if ("close" in command) {
       const guest = this.guest(command.close);
       if (guest) this.drop(guest, 4001, "The host closed the connection.", false);

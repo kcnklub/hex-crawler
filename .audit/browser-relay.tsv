@@ -16,3 +16,4 @@ ts	phase	decision	why	evidence	result
 2026-12-20T01:45:00Z	protocol	fixed the example code KX4P, which broke the no-digits rule	the rule says letters only	relay/PROTOCOL.md	done
 2026-12-20T01:45:00Z	open	no per-friend buffer cap in the relay toward a slow friend	Durable Object sockets expose no send backlog; snapshots are small and send_latest already limits the host side	relay/src/index.ts	open, follow-up
 2026-12-20T01:45:00Z	open	a host in a background browser tab stops running the game	browsers stop drawing frames in hidden tabs; net.js keeps pinging so nobody is dropped, but play pauses	web/net.js	open, tell the user
+2026-12-20T01:48:25Z	review	fixed the relay throwing on host messages that are not JSON objects; left the other review flags for the user	cheap real bug; the rest (abuse limits, release ordering, keeping TCP) are product calls	relay test now sends null, 7, a string and bad JSON	10 of 10 relay tests

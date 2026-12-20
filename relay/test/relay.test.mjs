@@ -105,6 +105,7 @@ test("lines pass between a friend and the host, wrapped only on the host's side"
   assert.equal(await friend.next("the table line"), '{"Table":{}}');
 
   host.send(JSON.stringify({ to: 99, line: "nobody" }));
+  for (const junk of ["null", "7", '"text"', "{not json"]) host.send(junk);
   friend.send("ping");
   assert.equal(await friend.next("pong"), "pong");
   host.send("ping");
