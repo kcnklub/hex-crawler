@@ -34,11 +34,11 @@ if [[ $display == headless ]] && ! command -v xvfb-run >/dev/null; then
 fi
 
 cd "$(git rev-parse --show-toplevel)"
-cargo build --release --locked
+cargo build --release --locked --bins --example local_relay
 mkdir -p "$out/small"
 out=$(realpath "$out")
 rm -f "$out"/shot-*.png "$out"/shot-*.log "$out"/small/shot-*.png "$out"/screen-*.png "$out"/screen-*.log \
-  "$out"/small/screen-*.png "$out"/poses.txt "$out"/pickcheck.txt
+  "$out"/small/screen-*.png "$out"/poses.txt "$out"/pickcheck.txt "$out"/relay.txt
 
 run() {
   if [[ $display == headless ]]; then
@@ -76,8 +76,14 @@ for pose in "${poses[@]}"; do
 done
 
 if [[ -n $all_screens ]]; then
+  # The lobby shows the room code the relay hands out, so it hosts on a local stand-in.
+  target/release/examples/local_relay >"$out/relay.txt" &
+  relay_pid=$!
+  trap 'kill $relay_pid 2>/dev/null' EXIT
+  until [[ -s $out/relay.txt ]]; do sleep 0.1; done
   for screen in menu join select lobby; do
-    shoot "screen-$screen" "$screen screen" "${common[@]}" HEX_CRAWLER_SCREEN="$screen"
+    shoot "screen-$screen" "$screen screen" "${common[@]}" HEX_CRAWLER_SCREEN="$screen" \
+      HEX_CRAWLER_RELAY="$(cat "$out/relay.txt")"
   done
   shoot screen-play-die "play, die 1 selected" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_DIE=0
