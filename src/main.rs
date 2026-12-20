@@ -20,6 +20,8 @@ mod game;
 mod hex;
 mod hud;
 mod lighting;
+#[cfg(test)]
+mod local_relay;
 mod map;
 mod menu;
 mod negavolt;
@@ -47,7 +49,6 @@ use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
     SelectLayout, Start, default_name, parse_args,
 };
-use net::DEFAULT_PORT;
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
     draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
@@ -233,7 +234,7 @@ async fn play() {
     let screen_hook = std::env::var("HEX_CRAWLER_SCREEN").ok();
     let mut start = match (args.start, screen_hook.as_deref()) {
         (Some(Start::Host), _) => Some(Choice::Host(me, Party::Random)),
-        (Some(Start::Join(address)), _) => Some(Choice::Join(me, address)),
+        (Some(Start::Join(code)), _) => Some(Choice::Join(me, code)),
         (None, Some("menu")) => None,
         (None, Some("join")) => {
             menu.click(MenuHit::Join);
@@ -247,11 +248,8 @@ async fn play() {
         (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|join|select|lobby"),
         (None, None) => solo_hooks.then_some(Choice::Alone(me, Party::Random)),
     };
-    // The lobby shot hosts on a free port, so it never fails on a port in use.
-    let port = match screen_hook.as_deref() {
-        Some("lobby") => 0,
-        _ => DEFAULT_PORT,
-    };
+    let relay = net::relay_address();
+    let no_relay = "This copy of the game has no relay address, so it can only play alone.";
     let menu_shot = screen_hook
         .is_some()
         .then(|| std::env::var("HEX_CRAWLER_SHOT").ok())
@@ -266,14 +264,20 @@ async fn play() {
             Choice::Alone(me, party) => {
                 Session::local(me, party, seed(), stats_dir().filter(|_| !solo_hooks))
             }
-            Choice::Host(me, party) => match Session::host(me, party, seed(), port, stats_dir()) {
-                Ok(session) => session,
-                Err(error) => {
-                    menu.set_notice(format!("Could not host on port {port}: {error}"));
+            Choice::Host(me, party) => match &relay {
+                Some(relay) => Session::host(me, party, seed(), relay, stats_dir()),
+                None => {
+                    menu.set_notice(no_relay.to_string());
                     continue;
                 }
             },
-            Choice::Join(me, address) => Session::join(me, &address),
+            Choice::Join(me, code) => match &relay {
+                Some(relay) => Session::join(me, relay, &code),
+                None => {
+                    menu.set_notice(no_relay.to_string());
+                    continue;
+                }
+            },
         };
         if std::env::var("HEX_CRAWLER_STACK").is_ok()
             && let Some(game) = session.solo_game_mut()
@@ -544,8 +548,8 @@ fn title_frame(
     }
     if is_key_pressed(KeyCode::Tab) {
         let other = match menu.focus() {
-            Field::Name => Field::Address,
-            Field::Address => Field::Name,
+            Field::Name => Field::Code,
+            Field::Code => Field::Name,
         };
         menu.click(MenuHit::Field(other));
     }
@@ -730,8 +734,8 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
     game.strike(id, victim, attack, dice, false, &mut Always(face));
 }
 
-/// One table, from its first frame until Esc (`None`) or the host's table ending for this
-/// joiner (`Some(why)`). Dropping the session closes its connections.
+/// One table, from its first frame until Esc (`None`) or the table ending (`Some(why)`).
+/// Dropping the session closes its connections.
 async fn run_table(
     mut session: Session,
     scenery: &Scenery,
@@ -833,9 +837,9 @@ async fn run_table(
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
-            Screen::Connecting(address) => {
+            Screen::Connecting(code) => {
                 draw_backdrop(scenery, hud.screen, get_time());
-                draw_connecting(address, hud.screen, fonts);
+                draw_connecting(code, hud.screen, fonts);
             }
             Screen::Lobby(lobby) => {
                 draw_backdrop(scenery, hud.screen, get_time());
