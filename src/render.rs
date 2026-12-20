@@ -3026,13 +3026,10 @@ pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>, fonts
             fonts,
             s,
         ),
-        JoinRow::Address {
-            address_box,
-            connect,
-        } => {
-            let hint = "host's address";
-            let focused = focus == Field::Address;
-            draw_text_box(address_box, menu.address(), hint, focused, fonts, s);
+        JoinRow::Code { code_box, connect } => {
+            let hint = "room code";
+            let focused = focus == Field::Code;
+            draw_text_box(code_box, menu.code(), hint, focused, fonts, s);
             draw_button(
                 connect,
                 "Connect",
@@ -3126,7 +3123,7 @@ pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>, fonts
         fonts,
         s,
     );
-    let help = "The game uses TCP port 47474. Tab switches boxes, Ctrl+V pastes, Esc closes Join.";
+    let help = "Tab switches boxes, Ctrl+V pastes, Esc closes Join.";
     text_centered(
         &fonts.body,
         help,
@@ -3416,46 +3413,29 @@ pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &
     draw_text_in(&fonts.display, &title, t.x, t.y, 38.0 * s, PARCHMENT);
     let w = text_width_in(&fonts.display, &title, 38.0 * s);
     draw_line(t.x, t.y + 12.0 * s, t.x + w, t.y + 12.0 * s, 1.5 * s, GOLD);
-    let a = layout.address_label;
-    let b = layout.address_box;
-    match lobby.address {
-        Some(address) => {
-            let label = "Friends join at this address, or your Tailscale IP";
-            draw_text_in(&fonts.body, label, a.x, a.y, 14.0 * s, MUTED);
-            fill_round(b, 5.0 * s, faded(FELT_DARK, 0.92));
-            stroke_round(b, 5.0 * s, 1.5 * s, faded(GOLD, 0.8));
-            let text = address.to_string();
-            let baseline = b.center().y + 8.0 * s;
-            draw_text_in(
-                &fonts.numbers_bold,
-                &text,
-                b.x + 14.0 * s,
-                baseline,
-                24.0 * s,
-                PARCHMENT,
-            );
-            let tag = Rect::new(
-                b.right() - 74.0 * s,
-                b.y + 9.0 * s,
-                64.0 * s,
-                b.h - 18.0 * s,
-            );
-            fill_round(tag, 4.0 * s, FELT_LIGHT);
-            let tag_y = tag.center().y + 4.5 * s;
-            text_centered(
-                &fonts.body_bold,
-                "ADDRESS",
-                tag.center().x,
-                tag_y,
-                11.0 * s,
-                MUTED,
-            );
-        }
-        None => {
-            let label = format!("You joined {}'s table", host.name);
-            draw_text_in(&fonts.body, &label, a.x, a.y, 14.0 * s, MUTED);
-        }
-    }
+    let a = layout.code_label;
+    let b = layout.code_box;
+    let label = if host.name == lobby.me {
+        "Friends join with this room code".to_string()
+    } else {
+        format!("You joined {}'s table", host.name)
+    };
+    draw_text_in(&fonts.body, &label, a.x, a.y, 14.0 * s, MUTED);
+    fill_round(b, 5.0 * s, faded(FELT_DARK, 0.92));
+    stroke_round(b, 5.0 * s, 1.5 * s, faded(GOLD, 0.8));
+    let (text, color) = match lobby.code {
+        Some(code) => (format!("Room {code}"), PARCHMENT),
+        None => ("Opening the room...".to_string(), MUTED),
+    };
+    let baseline = b.center().y + 8.0 * s;
+    draw_text_in(
+        &fonts.numbers_bold,
+        &text,
+        b.x + 14.0 * s,
+        baseline,
+        24.0 * s,
+        color,
+    );
     for (i, plate) in layout.plates.iter().enumerate() {
         let Some(player) = lobby.players.get(i) else {
             fill_round(*plate, 6.0 * s, faded(FELT_DARK, 0.7));
@@ -3556,10 +3536,10 @@ pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &
 }
 
 /// One line while a joiner dials or waits for the host's first table.
-pub fn draw_connecting(address: &str, screen: Vec2, fonts: &Fonts) {
+pub fn draw_connecting(code: &str, screen: Vec2, fonts: &Fonts) {
     let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
     let at = screen / 2.0;
-    let line = format!("Connecting to {address}");
+    let line = format!("Joining table {code}");
     text_centered(&fonts.display, &line, at.x, at.y, 30.0 * s, PARCHMENT);
     draw_rule(vec2(at.x, at.y + 20.0 * s), 120.0 * s, s);
     text_centered(

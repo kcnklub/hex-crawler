@@ -6,16 +6,16 @@ use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::rng::Rng;
 use crate::roster::{Character, PARTY_SIZE, Party, ROSTER};
+use relay::CODE_LEN;
 
 pub const MAX_NAME_LEN: usize = 16;
-pub const MAX_ADDRESS_LEN: usize = 64;
 
 /// What the menu hands main.rs, which turns it into a `Session`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     Alone(String, Party),
     Host(String, Party),
-    /// The name, then the address as typed.
+    /// The name, then the room code in capitals.
     Join(String, String),
 }
 
@@ -102,7 +102,7 @@ impl PartyPick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
-    Address,
+    Code,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,9 +111,9 @@ pub enum MenuHit {
     Party(PartyMode),
     Alone,
     Host,
-    /// Opens the address box in the Join button's place.
+    /// Opens the room code box in the Join button's place.
     Join,
-    /// Joins the table at the typed address.
+    /// Joins the table with the typed room code.
     Connect,
 }
 
@@ -127,16 +127,16 @@ pub enum SelectHit {
     Begin,
 }
 
-/// Kept for the whole run, so the name and the last address survive a return to the menu.
+/// Kept for the whole run, so the name and the last room code survive a return to the menu.
 pub struct Menu {
     name: String,
-    address: String,
+    code: String,
     focus: Field,
     /// Why we came back to the menu, or what is missing.
     notice: Option<String>,
     party_mode: PartyMode,
     screen: MenuScreen,
-    /// Whether the address box shows in the Join button's place.
+    /// Whether the room code box shows in the Join button's place.
     joining: bool,
 }
 
@@ -149,11 +149,11 @@ pub fn default_name(login: Option<String>) -> String {
 }
 
 impl Menu {
-    /// Focus starts on the name; Join moves it to the address box it opens.
+    /// Focus starts on the name; Join moves it to the room code box it opens.
     pub fn new(name: &str) -> Menu {
         let mut menu = Menu {
             name: String::new(),
-            address: String::new(),
+            code: String::new(),
             focus: Field::Name,
             notice: None,
             party_mode: PartyMode::default(),
@@ -168,7 +168,7 @@ impl Menu {
         self.joining
     }
 
-    /// Esc on the title screen: puts the Join button back in place of the address box.
+    /// Esc on the title screen: puts the Join button back in place of the room code box.
     pub fn close_join(&mut self) {
         self.joining = false;
         self.focus = Field::Name;
@@ -178,8 +178,8 @@ impl Menu {
         &self.name
     }
 
-    pub fn address(&self) -> &str {
-        &self.address
+    pub fn code(&self) -> &str {
+        &self.code
     }
 
     pub fn focus(&self) -> Field {
@@ -243,25 +243,25 @@ impl Menu {
         None
     }
 
-    fn focused(&mut self) -> (&mut String, usize) {
-        match self.focus {
-            Field::Name => (&mut self.name, MAX_NAME_LEN),
-            Field::Address => (&mut self.address, MAX_ADDRESS_LEN),
-        }
-    }
-
+    /// A room code takes only letters, in capitals.
     pub fn type_char(&mut self, c: char) {
-        if c.is_control() {
-            return;
-        }
-        let (text, max_len) = self.focused();
+        let (text, max_len, c) = match self.focus {
+            Field::Name if !c.is_control() => (&mut self.name, MAX_NAME_LEN, c),
+            Field::Code if c.is_ascii_alphabetic() => {
+                (&mut self.code, CODE_LEN, c.to_ascii_uppercase())
+            }
+            _ => return,
+        };
         if text.chars().count() < max_len {
             text.push(c);
         }
     }
 
     pub fn backspace(&mut self) {
-        self.focused().0.pop();
+        match self.focus {
+            Field::Name => self.name.pop(),
+            Field::Code => self.code.pop(),
+        };
     }
 
     /// The first line of `text`, trimmed, typed into the focused box.
@@ -271,17 +271,17 @@ impl Menu {
         }
     }
 
-    /// In the name box Enter moves on to the address box when it shows; in the address box it
-    /// joins.
+    /// In the name box Enter moves on to the room code box when it shows; in the room code box
+    /// it joins.
     pub fn enter(&mut self) -> Option<Choice> {
         match self.focus {
             Field::Name => {
                 if self.joining {
-                    self.focus = Field::Address;
+                    self.focus = Field::Code;
                 }
                 None
             }
-            Field::Address => self.click(MenuHit::Connect),
+            Field::Code => self.click(MenuHit::Connect),
         }
     }
 
@@ -299,7 +299,7 @@ impl Menu {
             }
             MenuHit::Join => {
                 self.joining = true;
-                self.focus = Field::Address;
+                self.focus = Field::Code;
                 return None;
             }
             _ => {}
@@ -310,7 +310,7 @@ impl Menu {
             self.focus = Field::Name;
             return None;
         }
-        let address = self.address.trim().to_string();
+        let code = self.code.clone();
         let pick_for = match hit {
             MenuHit::Alone => Some(PickFor::Alone),
             MenuHit::Host => Some(PickFor::Host),
@@ -324,12 +324,13 @@ impl Menu {
         let choice = match hit {
             MenuHit::Alone => Choice::Alone(name, Party::Random),
             MenuHit::Host => Choice::Host(name, Party::Random),
-            MenuHit::Connect if address.is_empty() => {
-                self.notice = Some("Type the host's address, such as 192.168.1.20.".to_string());
-                self.focus = Field::Address;
+            MenuHit::Connect if code.is_empty() => {
+                let notice = "Type the room code the host sees, such as KXPM.";
+                self.notice = Some(notice.to_string());
+                self.focus = Field::Code;
                 return None;
             }
-            MenuHit::Connect => Choice::Join(name, address),
+            MenuHit::Connect => Choice::Join(name, code),
             MenuHit::Field(_) | MenuHit::Party(_) | MenuHit::Join => return None,
         };
         self.notice = None;
@@ -342,12 +343,12 @@ fn scale(screen: Vec2) -> f32 {
     (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6)
 }
 
-/// The title screen's third row: the Join button, or once it is clicked the address box and
+/// The title screen's third row: the Join button, or once it is clicked the room code box and
 /// the Connect button in its place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JoinRow {
     Button(Rect),
-    Address { address_box: Rect, connect: Rect },
+    Code { code_box: Rect, connect: Rect },
 }
 
 /// The title screen, centred on a 1280x800 design.
@@ -380,8 +381,8 @@ impl MenuLayout {
         let rect =
             |x: f32, y: f32, w: f32, h: f32| Rect::new(cx + x * s, top + y * s, w * s, h * s);
         let join = if joining {
-            JoinRow::Address {
-                address_box: rect(-190.0, 422.0, 268.0, 54.0),
+            JoinRow::Code {
+                code_box: rect(-190.0, 422.0, 268.0, 54.0),
                 connect: rect(90.0, 422.0, 100.0, 54.0),
             }
         } else {
@@ -406,11 +407,8 @@ impl MenuLayout {
     pub fn hit(&self, mouse: Vec2) -> Option<MenuHit> {
         let join: &[(Rect, MenuHit)] = &match self.join {
             JoinRow::Button(r) => vec![(r, MenuHit::Join)],
-            JoinRow::Address {
-                address_box,
-                connect,
-            } => vec![
-                (address_box, MenuHit::Field(Field::Address)),
+            JoinRow::Code { code_box, connect } => vec![
+                (code_box, MenuHit::Field(Field::Code)),
                 (connect, MenuHit::Connect),
             ],
         };
@@ -502,9 +500,9 @@ pub struct LobbyLayout {
     pub scale: f32,
     /// Text baselines.
     pub title: Vec2,
-    pub address_label: Vec2,
-    /// The box showing the address friends join at.
-    pub address_box: Rect,
+    pub code_label: Vec2,
+    /// The box showing the room code friends join with.
+    pub code_box: Rect,
     /// One name plate per seat, in deal order.
     pub plates: [Rect; LOBBY_PLATES],
     pub hint: Vec2,
@@ -522,8 +520,8 @@ impl LobbyLayout {
         LobbyLayout {
             scale: s,
             title: vec2(left, top + 40.0 * s),
-            address_label: vec2(left, top + 84.0 * s),
-            address_box: rect(0.0, 96.0, 600.0, 46.0),
+            code_label: vec2(left, top + 84.0 * s),
+            code_box: rect(0.0, 96.0, 600.0, 46.0),
             plates: std::array::from_fn(|i| {
                 let (col, row) = (i % 2, i / 2);
                 rect(col as f32 * 306.0, 170.0 + row as f32 * 60.0, 294.0, 50.0)
@@ -547,7 +545,7 @@ pub enum Start {
     Join(String),
 }
 
-pub const USAGE: &str = "usage: hex-crawler [host | join <address>] [--name <name>]";
+pub const USAGE: &str = "usage: hex-crawler [host | join <room code>] [--name <name>]";
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args::default();
@@ -556,7 +554,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "host" => parsed.start = Some(Start::Host),
             "join" => match args.next() {
-                Some(address) => parsed.start = Some(Start::Join(address.clone())),
+                Some(code) => parsed.start = Some(Start::Join(code.to_uppercase())),
                 None => return Err(USAGE.to_string()),
             },
             "--name" => match args.next() {
@@ -593,12 +591,12 @@ mod tests {
         assert_eq!(menu.focus(), Field::Name);
         assert_eq!(menu.click(MenuHit::Join), None);
         assert!(menu.joining());
-        assert_eq!(menu.focus(), Field::Address, "Join opens the address box");
-        typed(&mut menu, "10.0.0.5");
-        assert_eq!(menu.address(), "10.0.0.5");
+        assert_eq!(menu.focus(), Field::Code, "Join opens the room code box");
+        typed(&mut menu, "kx4p");
+        assert_eq!(menu.code(), "KXP", "letters only, in capitals");
         menu.click(MenuHit::Field(Field::Name));
         typed(&mut menu, "!");
-        assert_eq!((menu.name(), menu.address()), ("Kyle!", "10.0.0.5"));
+        assert_eq!((menu.name(), menu.code()), ("Kyle!", "KXP"));
     }
 
     #[test]
@@ -606,8 +604,8 @@ mod tests {
         let mut menu = Menu::new(&"n".repeat(40));
         assert_eq!(menu.name().len(), MAX_NAME_LEN);
         menu.click(MenuHit::Join);
-        typed(&mut menu, &"9".repeat(100));
-        assert_eq!(menu.address().len(), MAX_ADDRESS_LEN);
+        typed(&mut menu, &"q".repeat(100));
+        assert_eq!(menu.code(), "QQQQ");
         menu.click(MenuHit::Field(Field::Name));
         typed(&mut menu, "\u{8}\r\t");
         assert_eq!(menu.name().len(), MAX_NAME_LEN);
@@ -617,12 +615,12 @@ mod tests {
     fn backspace_removes_one_char_and_does_nothing_when_empty() {
         let mut menu = Menu::new("Kyle");
         menu.click(MenuHit::Join);
-        typed(&mut menu, "1é");
+        typed(&mut menu, "ab");
         menu.backspace();
-        assert_eq!(menu.address(), "1");
+        assert_eq!(menu.code(), "A");
         menu.backspace();
         menu.backspace();
-        assert_eq!(menu.address(), "");
+        assert_eq!(menu.code(), "");
         assert_eq!(menu.name(), "Kyle");
     }
 
@@ -630,12 +628,12 @@ mod tests {
     fn paste_takes_the_first_line_trimmed() {
         let mut menu = Menu::new("Kyle");
         menu.click(MenuHit::Join);
-        menu.paste("  100.101.4.7:47474 \nsecond line");
-        assert_eq!(menu.address(), "100.101.4.7:47474");
+        menu.paste("  kx4p \nsecond line");
+        assert_eq!(menu.code(), "KXP");
     }
 
     #[test]
-    fn buttons_need_a_name_and_join_needs_an_address() {
+    fn buttons_need_a_name_and_join_needs_a_room_code() {
         let mut menu = Menu::new("  ");
         assert_eq!(menu.click(MenuHit::Host), None);
         assert_eq!(menu.notice(), Some("Type a name first."));
@@ -644,16 +642,19 @@ mod tests {
         assert_eq!(
             menu.click(MenuHit::Join),
             None,
-            "Join only opens the address box"
+            "Join only opens the room code box"
         );
         assert_eq!(menu.click(MenuHit::Connect), None);
-        assert!(menu.notice().unwrap().contains("address"));
-        assert_eq!(menu.focus(), Field::Address);
+        assert_eq!(
+            menu.notice(),
+            Some("Type the room code the host sees, such as KXPM.")
+        );
+        assert_eq!(menu.focus(), Field::Code);
         assert_eq!(menu.enter(), None);
-        typed(&mut menu, " 10.0.0.5 ");
+        typed(&mut menu, " kxpz ");
         assert_eq!(
             menu.enter(),
-            Some(Choice::Join("Alice".into(), "10.0.0.5".into()))
+            Some(Choice::Join("Alice".into(), "KXPZ".into()))
         );
         assert_eq!(menu.notice(), None);
         assert_eq!(
@@ -705,10 +706,10 @@ mod tests {
         let mut menu = Menu::new("Kyle");
         menu.click(MenuHit::Party(PartyMode::Choose));
         menu.click(MenuHit::Join);
-        typed(&mut menu, "10.0.0.5");
+        typed(&mut menu, "kxpm");
         assert_eq!(
             menu.click(MenuHit::Connect),
-            Some(Choice::Join("Kyle".into(), "10.0.0.5".into()))
+            Some(Choice::Join("Kyle".into(), "KXPM".into()))
         );
     }
 
@@ -767,14 +768,14 @@ mod tests {
     }
 
     #[test]
-    fn enter_in_the_name_box_moves_to_the_address_once_it_shows() {
+    fn enter_in_the_name_box_moves_to_the_room_code_once_it_shows() {
         let mut menu = Menu::new("Kyle");
         assert_eq!(menu.enter(), None);
-        assert_eq!(menu.focus(), Field::Name, "no address box yet");
+        assert_eq!(menu.focus(), Field::Name, "no room code box yet");
         menu.click(MenuHit::Join);
         menu.click(MenuHit::Field(Field::Name));
         assert_eq!(menu.enter(), None);
-        assert_eq!(menu.focus(), Field::Address);
+        assert_eq!(menu.focus(), Field::Code);
         menu.close_join();
         assert!(!menu.joining());
         assert_eq!(menu.focus(), Field::Name);
@@ -811,16 +812,10 @@ mod tests {
                         assert_eq!(l.hit(r.center()), Some(MenuHit::Join));
                         rects.push(r);
                     }
-                    JoinRow::Address {
-                        address_box,
-                        connect,
-                    } => {
-                        assert_eq!(
-                            l.hit(address_box.center()),
-                            Some(MenuHit::Field(Field::Address))
-                        );
+                    JoinRow::Code { code_box, connect } => {
+                        assert_eq!(l.hit(code_box.center()), Some(MenuHit::Field(Field::Code)));
                         assert_eq!(l.hit(connect.center()), Some(MenuHit::Connect));
-                        rects.extend([address_box, connect]);
+                        rects.extend([code_box, connect]);
                     }
                 }
                 for r in &rects {
@@ -866,7 +861,7 @@ mod tests {
     fn the_lobby_fits_eight_plates_above_the_hint_and_start_on_screen() {
         for (w, h) in SIZES {
             let l = LobbyLayout::new(vec2(w, h));
-            let mut rects = vec![l.address_box, l.start];
+            let mut rects = vec![l.code_box, l.start];
             rects.extend(l.plates);
             for r in &rects {
                 assert!(on_screen(*r, w, h), "{w}x{h} {r:?}");
@@ -892,10 +887,10 @@ mod tests {
             })
         );
         assert_eq!(
-            args("join 10.0.0.5:47474"),
+            args("join kxpm"),
             Ok(Args {
                 name: None,
-                start: Some(Start::Join("10.0.0.5:47474".into())),
+                start: Some(Start::Join("KXPM".into())),
             })
         );
         for bad in ["join", "--name", "play", "host extra"] {

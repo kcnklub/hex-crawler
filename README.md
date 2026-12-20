@@ -6,88 +6,64 @@ Fortress. One player hosts the table and everyone else joins over the network.
 For the basics of starting the game, see [PLAYING.md](PLAYING.md). It also ships inside every
 download.
 
-## Host a game for friends on other networks
+## Play with friends
 
-This guide uses [Tailscale](https://tailscale.com). It puts your computer and your friends'
-computers on a small private network, so they can reach your game without you opening any
-port on your router. It is free for personal use.
+The host's game connects to a relay, a small Cloudflare Worker written in Rust, which passes
+messages between the players at a table. Its rules are in `relay/` and the Worker in
+`relay-worker/`. Nobody opens a port or installs anything else.
 
-### 1. Everyone gets the game
+1. The host clicks **Host**. The lobby shows a 4-letter room code.
+2. Friends click **Join a Table**, type the code and click **Connect**.
+3. When everyone is listed in the lobby, the host clicks **Start**.
 
-1. Open the [Releases page](https://github.com/kcnklub/hex-crawler/releases) and download the
-   newest `hex-crawler-windows-x86_64.zip` (Windows) or `hex-crawler-linux-x86_64.tar.gz`
-   (Linux).
-2. Unzip it anywhere.
-3. Make sure everyone has the **same version**. A different version will not join.
+Everyone needs the same version. The downloads connect to the relay they were built with (the
+`HEX_CRAWLER_RELAY` address); set `HEX_CRAWLER_RELAY` when starting the game to use another.
 
-### 2. The host sets up Tailscale
+To try hosting and joining on one computer without the Worker, run the stand-in relay and
+point two windows at it:
 
-1. Install Tailscale from [tailscale.com/download](https://tailscale.com/download).
-   - Linux: `curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up`.
-   - Windows: run the installer and sign in from the Tailscale icon in the taskbar.
-2. Sign in with any account (Google, GitHub, Microsoft, and so on).
-3. Find your Tailscale address. It starts with `100.`:
-   - Linux: `tailscale ip -4`
-   - Windows: click the Tailscale icon; your address is shown at the top.
+```
+cargo run -p hex-crawler-relay 8790
+HEX_CRAWLER_RELAY=ws://127.0.0.1:8790 cargo run
+```
 
-### 3. The host shares their computer with each friend
+### The browser version
 
-Share only the one computer, rather than inviting friends into your whole Tailscale network.
-A shared computer is the only one of your devices they can see.
+`scripts/web.sh` builds it into `target/web`; `scripts/web.sh --serve` also serves it at
+http://127.0.0.1:8000 for solo play. Deployed, the Worker serves the page and the relay from
+one address, so the page finds the relay on its own.
 
-1. Open the [Tailscale machines page](https://login.tailscale.com/admin/machines).
-2. Next to the computer you will host on, click **⋯** → **Share…**.
-3. Copy the invite link and send it to your friend. Each link works for one person, so make
-   one per friend.
+## Set up the relay (once, for the maintainer)
 
-### 4. Each friend joins the share
+The relay and the browser game run as one Cloudflare Worker on the free plan. The Worker is
+Rust built to WebAssembly. Wrangler, Cloudflare's command-line tool, runs it locally and
+deploys it; `npx` fetches Wrangler on first use, so it needs Node but nothing installed in
+this repo.
 
-1. Install Tailscale and sign in with their own account (step 2 above, parts 1 and 2).
-2. Open the invite link from the host and click **Accept**.
-3. The host's computer now appears in their Tailscale app.
+1. Install the tools: `rustup target add wasm32-unknown-unknown` and
+   `cargo install worker-build --version 0.9.0 --locked`.
+2. Make a Cloudflare account, then sign in: `cd relay-worker && npx wrangler@4 login`.
+3. Build the browser game and deploy it: `scripts/web.sh && cd relay-worker && npx wrangler@4 deploy`.
+   Wrangler builds the Worker with worker-build and prints the address, such as
+   `https://hex-crawler.<your-subdomain>.workers.dev`. Friends open that address to play in
+   the browser.
+4. So that release tags deploy on their own, add these in the GitHub repository settings:
+   - Secret `CLOUDFLARE_API_TOKEN`: an API token from the "Edit Cloudflare Workers" template.
+   - Secret `CLOUDFLARE_ACCOUNT_ID`: shown on the Workers overview page.
+   - Variable `RELAY_URL`: the address from step 3 with `wss://` in place of `https://`. The
+     downloads are built to connect to it.
 
-### 5. The host starts the table
-
-1. Run the game and click **Host**.
-2. The first time, Windows Firewall asks whether Hex Crawler may use the network. Click
-   **Allow access**.
-3. The lobby shows a "friends join at" address. **Ignore it for Tailscale friends** — that is
-   your home network address. Give them your `100.x.y.z` Tailscale address from step 2
-   instead.
-
-### 6. Friends join
-
-1. Run the game.
-2. Type the host's Tailscale address in the Join box, for example `100.101.102.103`. The port
-   (47474) is added for you.
-3. Click **Join**.
-
-When everyone is listed in the lobby, the host clicks **Start**.
-
-### If a friend cannot connect
-
-- **Tailscale is on for both of you.** In the friend's Tailscale app, the host's computer
-  should show as connected. On Linux, `tailscale ping <host address>` checks the link.
-- **The host is in the lobby.** The friend can only join while the host's game is on the
-  lobby screen.
-- **The firewall lets the game through.** On Windows, open *Allow an app through Windows
-  Firewall* and tick both **Private** and **Public** for Hex Crawler. On Linux, if you run a
-  firewall such as `ufw`, allow TCP port 47474 on the `tailscale0` interface:
-  `sudo ufw allow in on tailscale0 to any port 47474 proto tcp`.
-- **Same version.** Check that everyone downloaded the same release.
-
-### Without Tailscale
-
-Friends on your own home network can join with the address the lobby shows. For friends
-elsewhere you can instead forward TCP port 47474 on your router to your computer and give them
-your public IP address, but that opens the port to the whole internet, so Tailscale is the
-safer choice.
+`relay/PROTOCOL.md` describes what the relay and the game send each other, and
+`docs/adr/0001-play-through-a-cloudflare-relay.md` why it works this way. To run the Worker on
+this computer, run `scripts/web.sh`, then `npx wrangler@4 dev` in `relay-worker/`. The game is
+then at http://127.0.0.1:8787, and `HEX_CRAWLER_RELAY=ws://127.0.0.1:8787` points a desktop
+build at it. `scripts/relay-test.sh` checks the Worker against the protocol the same way CI
+does.
 
 ## Command-line start
 
 ```
-hex-crawler [host | join <address>] [--name <name>]
+hex-crawler [host | join <room code>] [--name <name>]
 ```
 
-`hex-crawler host` opens a lobby straight away. `hex-crawler join 100.101.102.103 --name Sam`
-joins one.
+`hex-crawler host` opens a lobby straight away. `hex-crawler join KXPM --name Sam` joins one.

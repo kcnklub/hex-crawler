@@ -1,0 +1,15 @@
+[package]
+name = "hex-crawler-relay-worker"
+version = "0.1.0"
+edition = "2024"
+description = "The Cloudflare Worker that serves the browser game and relays each table."
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hex-crawler-relay = { path = "../relay", default-features = false }
+serde = { version = "1", features = ["derive"] }
+wasm-bindgen = "0.2.130"
+worker = "0.9.0"

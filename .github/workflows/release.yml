@@ -1,5 +1,6 @@
-# Builds the Windows and Linux downloads. A `v*` tag also publishes them as a GitHub release.
-# Manual runs leave the archives as run artifacts.
+# Builds the Windows and Linux downloads. A `v*` tag also publishes them as a GitHub release
+# and deploys the browser game and relay to Cloudflare. Manual runs leave the archives as run
+# artifacts and deploy nothing.
 name: Release
 
 on:
@@ -15,6 +16,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The relay the downloads connect to, such as wss://hex-crawler.example.workers.dev. Set it as
+  # a repository variable. Without it the downloads play solo only.
+  HEX_CRAWLER_RELAY: ${{ vars.RELAY_URL }}
 
 jobs:
   build:
@@ -127,3 +131,44 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" --generate-notes
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the Cloudflare settings
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$TOKEN" ] || [ -z "$ACCOUNT" ]; then
+            echo "Set the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets to deploy."
+            exit 1
+          fi
+
+      - name: Install Rust stable with the WebAssembly target
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the browser game
+        run: scripts/web.sh
+
+      - name: Install worker-build
+        run: cargo install worker-build --version 0.9.0 --locked
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Deploy the Worker
+        working-directory: relay-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy
