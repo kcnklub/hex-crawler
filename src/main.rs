@@ -1,6 +1,6 @@
 //! Opens the window and runs the frame loops: the menu, then one table at a time. Reads
-//! keyboard and mouse, passes them to `Menu`, `Session`, `hud::Aim` and `hud::CardPick`, and
-//! calls render.rs to draw. Makes no rules decisions. Also sets up the crash log and the
+//! keyboard, mouse and touch, passes them to `Menu`, `Session`, `hud::Aim` and `hud::CardPick`,
+//! and calls render.rs to draw. Makes no rules decisions. Also sets up the crash log and the
 //! `HEX_CRAWLER_*` hooks for screenshots and smoke tests.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -32,6 +32,7 @@ mod session;
 mod sky;
 mod stats;
 mod table;
+mod touch;
 mod ur_ghul;
 mod view;
 mod walls;
@@ -56,6 +57,7 @@ use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Play, Screen, Session};
 use stats::{Ending, Event, Who};
 use table::{Control, Deal};
+use touch::{Finger, FingerState, Pointer, PointerFrame, TouchFrame};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
 /// `HEX_CRAWLER_SIZE=<w>x<h>` opens the window at that size instead of 1280x800.
@@ -93,30 +95,60 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Right-drag orbits, middle-drag pans, wheel zooms, arrows orbit, WASD pans, `-`/`=` zoom.
-/// Pure device reads, no policy.
-fn read_camera_input(cursor: Vec2, last_cursor: Vec2) -> CameraInput {
+/// Right-drag or one finger orbits, middle-drag or two fingers pan, wheel or pinch zooms,
+/// arrows orbit, WASD pans, `-`/`=` zoom. Pure device reads, no policy.
+fn read_camera_input(
+    cursor: Vec2,
+    mouse: Vec2,
+    last_mouse: Vec2,
+    touch: &TouchFrame,
+) -> CameraInput {
     let axis =
         |neg: KeyCode, pos: KeyCode| is_key_down(pos) as i8 as f32 - is_key_down(neg) as i8 as f32;
     let drag = |button| {
         if is_mouse_button_down(button) {
-            cursor - last_cursor
+            mouse - last_mouse
         } else {
             Vec2::ZERO
         }
     };
     CameraInput {
         cursor,
-        orbit_drag_px: drag(MouseButton::Right),
-        pan_drag_px: drag(MouseButton::Middle),
+        orbit_drag_px: drag(MouseButton::Right) + touch.orbit_px,
+        pan_drag_px: drag(MouseButton::Middle) + touch.pan_px,
         key_orbit: vec2(
             axis(KeyCode::Left, KeyCode::Right),
             axis(KeyCode::Up, KeyCode::Down),
         ),
         wheel: mouse_wheel().1,
         key_zoom: axis(KeyCode::Minus, KeyCode::Equal),
+        pinch_zoom: touch.zoom,
         key_pan: vec2(axis(KeyCode::A, KeyCode::D), axis(KeyCode::W, KeyCode::S)),
     }
+}
+
+/// This frame's cursor and click, from the mouse or the fingers. Every click the game reads
+/// comes from here.
+fn read_pointer(pointer: &mut Pointer) -> PointerFrame {
+    let fingers: Vec<Finger> = touches()
+        .into_iter()
+        .map(|t| Finger {
+            id: t.id,
+            at: t.position,
+            state: match t.phase {
+                TouchPhase::Started | TouchPhase::Moved | TouchPhase::Stationary => {
+                    FingerState::Down
+                }
+                TouchPhase::Ended => FingerState::Lifted,
+                TouchPhase::Cancelled => FingerState::Cancelled,
+            },
+        })
+        .collect();
+    pointer.step(
+        &fingers,
+        mouse_position().into(),
+        is_mouse_button_pressed(MouseButton::Left),
+    )
 }
 
 /// `HEX_CRAWLER_PROBE="yaw,pitch,zoom"` (degrees, degrees, magnification) pins the camera so a
@@ -199,6 +231,9 @@ async fn play() {
     let fonts = Fonts::load();
     // Seeds the select screen's random fill; a table reseeds when it opens.
     macroquad::rand::srand(clock());
+    // A finger is read as a touch only, so landing one does not click before it can drag.
+    simulate_mouse_with_touch(false);
+    let mut pointer = Pointer::new(mouse_position().into());
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -255,7 +290,10 @@ async fn play() {
     loop {
         let choice = match start.take() {
             Some(choice) => choice,
-            None => run_menu(&mut menu, &scenery, &art, &fonts, menu_shot.as_deref()).await,
+            None => {
+                let shot = menu_shot.as_deref();
+                run_menu(&mut menu, &mut pointer, &scenery, &art, &fonts, shot).await
+            }
         };
         let mut session = match choice {
             // A hook's game is made up, so it saves no stats file to mix in with real games.
@@ -293,7 +331,7 @@ async fn play() {
             };
             play_sample_rounds(game, outcome);
         }
-        if let Some(why) = run_table(session, &scenery, &art, &fonts, probe).await {
+        if let Some(why) = run_table(session, &mut pointer, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
         }
     }
@@ -485,6 +523,7 @@ fn save_shot(path: &str) -> ! {
 /// the screen after `SHOT_FRAME` frames and quits.
 async fn run_menu(
     menu: &mut Menu,
+    pointer: &mut Pointer,
     scenery: &Scenery,
     art: &Art,
     fonts: &Fonts,
@@ -493,9 +532,10 @@ async fn run_menu(
     let mut frames = 0;
     loop {
         let screen = vec2(screen_width(), screen_height());
-        let cursor: Vec2 = mouse_position().into();
+        let PointerFrame {
+            cursor, clicked, ..
+        } = read_pointer(pointer);
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
         clear_background(SKY);
         draw_backdrop(scenery, screen, get_time());
         let choice = match menu.screen() {
@@ -736,6 +776,7 @@ fn strike_closest_enemy(game: &mut Game, face: u8) {
 /// Dropping the session closes its connections.
 async fn run_table(
     mut session: Session,
+    pointer: &mut Pointer,
     scenery: &Scenery,
     art: &Art,
     fonts: &Fonts,
@@ -787,21 +828,26 @@ async fn run_table(
     let mut right_pressed_at: Option<Vec2> = None;
     let mut framed_deal = None;
     let mut end = EndView::Banner;
-    let mut last_cursor: Vec2 = mouse_position().into();
+    let mut last_mouse: Vec2 = mouse_position().into();
     loop {
         if let Err(Ended(why)) = session.tick(get_frame_time()) {
             return Some(why);
         }
         let in_play = matches!(session.screen(), Screen::Play(_));
-        let cursor: Vec2 = mouse_position().into();
+        let mouse: Vec2 = mouse_position().into();
+        let PointerFrame {
+            cursor,
+            clicked,
+            touch,
+        } = read_pointer(pointer);
         if is_mouse_button_pressed(MouseButton::Right) {
-            right_pressed_at = Some(cursor);
+            right_pressed_at = Some(mouse);
         }
         // A right drag orbits the camera; only a right click in place drops the pick.
         let right_click = is_mouse_button_released(MouseButton::Right)
             && right_pressed_at
                 .take()
-                .is_some_and(|at| at.distance(cursor) < RIGHT_CLICK_SLOP_PX);
+                .is_some_and(|at| at.distance(mouse) < RIGHT_CLICK_SLOP_PX);
         if right_click {
             pick = CardPick::None;
         }
@@ -823,9 +869,7 @@ async fn run_table(
             let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
                 .with_lift(lift)
                 .hit(cursor);
-            let tab_clicked = is_mouse_button_pressed(MouseButton::Left)
-                && tab == Some(HudHit::LogTab)
-                && end == EndView::Banner;
+            let tab_clicked = clicked && tab == Some(HudHit::LogTab) && end == EndView::Banner;
             if is_key_pressed(KeyCode::L) || tab_clicked {
                 log_open = !log_open;
             }
@@ -843,7 +887,7 @@ async fn run_table(
                 draw_backdrop(scenery, hud.screen, get_time());
                 let layout = LobbyLayout::new(hud.screen);
                 let on_start = layout.start.contains(cursor);
-                let start = is_mouse_button_pressed(MouseButton::Left) && on_start;
+                let start = clicked && on_start;
                 let start = start || is_key_pressed(KeyCode::Enter);
                 deal = lobby.control == Control::You && start;
                 draw_lobby(&lobby, &layout, on_start, fonts);
@@ -910,7 +954,7 @@ async fn run_table(
                 let framing = Framing::of(&game.board);
                 let framed = || OrbitCamera::framed(&framing, &game.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
-                let mut input = read_camera_input(cursor, last_cursor);
+                let mut input = read_camera_input(cursor, mouse, last_mouse, &touch);
                 let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
                 log.scroll(log_rows);
                 input.wheel = camera_wheel;
@@ -948,7 +992,6 @@ async fn run_table(
                 if let (Phase::Over(finished), Phase::Over(_)) = (&game.phase, &drawn_game.phase) {
                     let rounds = finished.summary.rounds.len();
                     end_hover = hud.end_hit(end, finished, cursor);
-                    let clicked = is_mouse_button_pressed(MouseButton::Left);
                     let input = [
                         (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
                         (is_key_pressed(KeyCode::Right), Some(EndInput::Next)),
@@ -965,7 +1008,7 @@ async fn run_table(
                     command = read_keyboard_command(game);
                     if let Some(Command::SelectDie(_)) = command {
                         pick = CardPick::None;
-                    } else if is_mouse_button_pressed(MouseButton::Left) {
+                    } else if clicked {
                         (pick, command) = pick.click(aim, game);
                     }
                 }
@@ -1037,7 +1080,7 @@ async fn run_table(
                 }
             }
         }
-        last_cursor = cursor;
+        last_mouse = mouse;
         if let Some((seconds, face)) = attack_hook
             && play_frames == 1
             && held.is_none()

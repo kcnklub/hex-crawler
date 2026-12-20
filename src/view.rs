@@ -199,9 +199,9 @@ pub struct Canvas {
 }
 
 /// Raw per-frame camera input, already gathered from devices by the shell.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct CameraInput {
-    /// Cursor this frame. Zoom keeps the floor point under it fixed.
+    /// Cursor this frame, or the midpoint of a pinch. Zoom keeps the floor point under it fixed.
     pub cursor: Vec2,
     /// Cursor movement in pixels while the orbit button is held, else zero.
     pub orbit_drag_px: Vec2,
@@ -213,9 +213,27 @@ pub struct CameraInput {
     pub wheel: f32,
     /// Held zoom keys: +1 in, -1 out.
     pub key_zoom: f32,
+    /// How much two fingers spread this frame, as a magnification: 2.0 doubles the zoom, 1.0
+    /// leaves it.
+    pub pinch_zoom: f32,
     /// Held pan keys, the way the view travels: x = right(+)/left(-), y = down(+)/up(-),
     /// each in -1..=1. Same axes as `key_orbit`.
     pub key_pan: Vec2,
+}
+
+impl Default for CameraInput {
+    fn default() -> Self {
+        CameraInput {
+            cursor: Vec2::ZERO,
+            orbit_drag_px: Vec2::ZERO,
+            pan_drag_px: Vec2::ZERO,
+            key_orbit: Vec2::ZERO,
+            wheel: 0.0,
+            key_zoom: 0.0,
+            pinch_zoom: 1.0,
+            key_pan: Vec2::ZERO,
+        }
+    }
 }
 
 /// Orbit state. Fields are private: `apply` is the only mutator, so the invariants
@@ -279,7 +297,8 @@ impl OrbitCamera {
             }
         }
         let zoom_factor = WHEEL_ZOOM_PER_NOTCH.powf(input.wheel.clamp(-3.0, 3.0))
-            * (input.key_zoom * KEY_ZOOM_PER_S * dt).exp();
+            * (input.key_zoom * KEY_ZOOM_PER_S * dt).exp()
+            * input.pinch_zoom;
         if zoom_factor != 1.0 {
             let before = self.view(f, c).floor_point(input.cursor);
             self.zoom = (self.zoom * zoom_factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
@@ -1211,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_zoom_keeps_the_floor_point_under_the_cursor() {
+    fn wheel_and_pinch_zoom_keep_the_floor_point_under_the_cursor() {
         let f = Framing::of(&Board::dungeon());
         for (w, h) in SCREENS {
             let c = canvas(w, h);
@@ -1230,19 +1249,20 @@ mod tests {
                     s.center() + vec2(-0.2 * s.w, 0.1 * s.h),
                     s.center() + vec2(0.15 * s.w, -0.15 * s.h),
                 ] {
-                    for wheel in [1.0, -1.0, 3.0] {
+                    let wheel = |wheel| CameraInput {
+                        cursor,
+                        wheel,
+                        ..Default::default()
+                    };
+                    let pinch = |pinch_zoom| CameraInput {
+                        cursor,
+                        pinch_zoom,
+                        ..Default::default()
+                    };
+                    for input in [wheel(1.0), wheel(-1.0), wheel(3.0), pinch(1.3), pinch(0.8)] {
                         let mut cam = start;
                         let before = cam.view(&f, c).floor_point(cursor).unwrap();
-                        cam.apply(
-                            &CameraInput {
-                                cursor,
-                                wheel,
-                                ..Default::default()
-                            },
-                            0.016,
-                            &f,
-                            c,
-                        );
+                        cam.apply(&input, 0.016, &f, c);
                         assert_ne!(cam.zoom, start.zoom);
                         let after = cam.view(&f, c).floor_point(cursor).unwrap();
                         assert!(
