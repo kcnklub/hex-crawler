@@ -20,11 +20,26 @@ needs the same version of the game.
 3. Once everyone is listed, the host clicks **Start**. Explorers are dealt to the players in
    the order they joined. On someone else's turn you watch; on yours you play.
 
-After a game the host presses **R** for a new one. If a friend's connection drops, the host
-plays their explorers until they join again under the same name. Esc leaves the table. If the
-host leaves, the table ends for everyone.
+After a game the host clicks **Play again** or presses **R** for a new one. If a friend's
+connection drops, the host plays their explorers until they join again under the same name. Esc
+leaves the table. If the host leaves, the table ends for everyone.
 
 A copy of the game built without a relay address can only play alone; Host and Join say so.
+
+## On a tablet
+
+Open https://hex.kylemiller.io in the tablet's browser. Adding it to the home screen opens it
+full screen.
+
+- Tap to do anything you would click: a die, a card, a hex, a button.
+- Drag one finger to turn the camera.
+- Pinch two fingers to zoom, and move two fingers together to slide the board.
+- To put back an ability card you chose, tap it again.
+- When a game ends, tap **Play again**.
+
+The browser version shows no on-screen keyboard, so a tablet can't type a name or a room code.
+It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't join
+one.
 
 ## Destiny dice
 
