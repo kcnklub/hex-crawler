@@ -56,3 +56,48 @@ jobs:
       - name: Format
         if: ${{ !cancelled() }}
         run: cargo fmt --check
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust stable with the WebAssembly target
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the browser game
+        run: scripts/web.sh
+
+      - name: Clippy for the browser
+        # The browser socket code only compiles for wasm, so the native lint never sees it.
+        run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run check
+
+      - name: Test the relay under wrangler dev
+        run: npm test
