@@ -17,7 +17,8 @@ use tungstenite::protocol::{WebSocketConfig, frame::coding::CloseCode};
 use tungstenite::{Error, Message, WebSocket};
 
 const LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
-const MAX_MESSAGE: usize = 256 * 1024;
+const MAX_FRIEND_MESSAGE: usize = 256 * 1024;
+const MAX_HOST_MESSAGE: usize = 1024 * 1024;
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 
 /// Starts the relay on 127.0.0.1 at `port`, or a free port for 0, and returns its address,
@@ -158,7 +159,7 @@ impl Tables {
 
 fn serve(stream: TcpStream, tables: &Mutex<Tables>) {
     let mut path = String::new();
-    let config = WebSocketConfig::default().max_message_size(Some(4 * MAX_MESSAGE));
+    let config = WebSocketConfig::default().max_message_size(Some(2 * MAX_HOST_MESSAGE));
     let handshake = tungstenite::accept_hdr_with_config(
         stream,
         |request: &Request, response: Response| {
@@ -203,7 +204,13 @@ fn run(
             return close(ws, 4008, "Timed out.");
         }
         match ws.read() {
-            Ok(Message::Text(text)) if text.len() > MAX_MESSAGE => {
+            Ok(Message::Text(text))
+                if text.len()
+                    > match seat {
+                        Some(Seat::Host(_)) => MAX_HOST_MESSAGE,
+                        _ => MAX_FRIEND_MESSAGE,
+                    } =>
+            {
                 return close(ws, 1009, "Message too big.");
             }
             Ok(Message::Text(text)) if text.as_str() == "ping" => {

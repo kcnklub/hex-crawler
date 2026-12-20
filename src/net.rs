@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 pub const CODE_LEN: usize = 4;
 
 const MAX_LINE: usize = 256 * 1024;
+/// The largest message on any socket: the host's wrapped lines, whose JSON escaping can double a
+/// game line.
+const MAX_MESSAGE: usize = 1024 * 1024;
 const MAX_BACKLOG: usize = 4 * 1024 * 1024;
 const PING_EVERY: f64 = 2.0;
 const SILENCE_LIMIT: f64 = 10.0;
@@ -79,7 +82,7 @@ impl Wire {
         }
         while let Some(incoming) = self.socket.recv() {
             match incoming {
-                Incoming::Text(text) if text.len() > MAX_LINE => {
+                Incoming::Text(text) if text.len() > MAX_MESSAGE => {
                     self.close();
                     break;
                 }
@@ -244,7 +247,7 @@ impl Link {
                         to: *number,
                         line: &line,
                     });
-                    if message.len() > MAX_LINE {
+                    if line.len() > MAX_LINE || message.len() > MAX_MESSAGE {
                         self.hung_up = true;
                         break;
                     }
@@ -520,7 +523,7 @@ mod platform {
     use tungstenite::stream::MaybeTlsStream;
     use tungstenite::{Error, HandshakeError, Message, WebSocket};
 
-    use super::{Incoming, MAX_LINE};
+    use super::{Incoming, MAX_MESSAGE};
 
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -644,8 +647,8 @@ mod platform {
             .set_write_timeout(Some(CONNECT_TIMEOUT))
             .map_err(io)?;
         let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_LINE))
-            .max_frame_size(Some(MAX_LINE));
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
         let (ws, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None)
             .map_err(|error| match error {
                 HandshakeError::Failure(error) => error.to_string(),
@@ -1006,7 +1009,7 @@ mod tests {
     #[test]
     fn a_message_over_the_cap_closes_the_link() {
         let relay = raw_server(|ws| {
-            let _ = ws.send(Message::text("x".repeat(MAX_LINE + 1024)));
+            let _ = ws.send(Message::text("x".repeat(MAX_MESSAGE + 1024)));
         });
         let mut link = dial(&relay, "ZZZZ").unwrap();
         assert!(poll_until_closed(&mut link).is_empty());

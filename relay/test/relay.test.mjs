@@ -165,6 +165,19 @@ test("a message over 256 KiB closes the sender with 1009", async () => {
   host.hangUp();
 });
 
+test("the host may send wrapped lines up to 1 MiB", async () => {
+  const { host, room } = await hostRoom();
+  const friend = connect(`/join/${room}`);
+  await host.json();
+  await friend.open();
+  const line = '"'.repeat(200 * 1024);
+  host.send(JSON.stringify({ to: 1, line }));
+  assert.equal(await friend.next("the escaped line"), line);
+  host.send("x".repeat(1024 * 1024 + 1));
+  assert.equal((await host.close()).code, 1009);
+  assert.equal((await friend.close()).code, 4000);
+});
+
 test("a binary message closes the sender with 1003", async () => {
   const { host, room } = await hostRoom();
   const friend = connect(`/join/${room}`);

@@ -28,15 +28,16 @@ treats the connection as lost. Every 10 seconds the relay closes each socket tha
 `ping` in the last 10 seconds, so a silent socket closes within 20 seconds.
 
 **A friend's socket.** Every message other than `ping` and `pong` is one game line. The relay
-passes each one, unchanged, both ways.
+passes each one, unchanged, both ways. A game line is at most 256 KiB.
 
 **The host's socket.** The host talks to every friend over its one socket, so each message is a
-JSON object that names the friend by number. The relay picks the numbers. They start at 1 and
+JSON object that names the friend by number. Wrapping a game line in JSON can double its size,
+so the host may send messages up to 1 MiB. The relay picks the numbers. They start at 1 and
 never repeat within a table.
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
-| relay to host | `{"room":"KX4P"}` | The table is open. Always the first message. |
+| relay to host | `{"room":"KXPM"}` | The table is open. Always the first message. |
 | relay to host | `{"joined":1}` | Friend 1 connected. |
 | relay to host | `{"from":1,"line":"…"}` | Friend 1 sent this game line. |
 | relay to host | `{"left":1}` | Friend 1's socket closed. |
@@ -53,7 +54,7 @@ The relay closes sockets with these codes. The reason is text for the player to 
 | --- | --- | --- |
 | 4000 | The host left. Sent to every friend. | `The host left the table.` |
 | 4001 | The host sent `close`. | `The host closed the connection.` |
-| 4004 | `/join/<code>` for a table with no host. | `No table has the code KX4P.` |
+| 4004 | `/join/<code>` for a table with no host. | `No table has the code KXPM.` |
 | 4008 | No `ping` for 10 seconds. | `Timed out.` |
-| 1009 | A message over 256 KiB. | `Message too big.` |
+| 1009 | A friend's message over 256 KiB, or the host's over 1 MiB. | `Message too big.` |
 | 1003 | A binary message. | `Text messages only.` |

@@ -8,7 +8,8 @@ interface Env {
 
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LENGTH = 4;
-const MAX_MESSAGE_BYTES = 256 * 1024;
+const MAX_FRIEND_MESSAGE_BYTES = 256 * 1024;
+const MAX_HOST_MESSAGE_BYTES = 1024 * 1024;
 const TIMEOUT_MS = 10_000;
 
 /// Who a socket belongs to. Kept on the socket itself, so it survives hibernation.
@@ -94,7 +95,8 @@ export class Table extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
     const seat = seatOf(ws);
     if (typeof message !== "string") return this.drop(ws, 1003, "Text messages only.");
-    if (message.length > MAX_MESSAGE_BYTES / 4 && new TextEncoder().encode(message).length > MAX_MESSAGE_BYTES) {
+    const limit = seat.id === 0 ? MAX_HOST_MESSAGE_BYTES : MAX_FRIEND_MESSAGE_BYTES;
+    if (message.length > limit / 4 && new TextEncoder().encode(message).length > limit) {
       return this.drop(ws, 1009, "Message too big.");
     }
     if (seat.id !== 0) return this.toHost({ from: seat.id, line: message });
