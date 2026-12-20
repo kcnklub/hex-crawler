@@ -1041,7 +1041,7 @@ fn outcome_word(outcome: Ending) -> &'static str {
 /// After a game: what starts the next one, as this window sees it.
 fn next_game_line(play: &Play) -> String {
     match play.control {
-        Control::You => "Press R to play again".to_string(),
+        Control::You => "You start the next game".to_string(),
         _ => format!("Waiting for {} to start a new game", play.table.host()),
     }
 }
@@ -2478,8 +2478,8 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
     }
 }
 
-/// The outcome on a card over the board's centre, with what starts the next game and the
-/// button that opens the stats.
+/// The outcome on a card over the board's centre, with what starts the next game, the button
+/// that opens the stats and, for the window that deals, the play again button.
 fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
     let game = &play.deal.game;
     let s = hud.scale;
@@ -2491,7 +2491,11 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         Ending::Victory => GOLD,
         Ending::Defeat => CRIMSON_TEXT,
     };
-    let Banner { card, stats_button } = hud.banner();
+    let Banner {
+        card,
+        stats_button,
+        play_again,
+    } = hud.banner(play.control == Control::You);
     let centre = card.center();
     shadow(card, 10.0 * s, 2.0 * s);
     fill_round(card, 10.0 * s, faded(FELT_DARK, 0.95));
@@ -2517,6 +2521,10 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
     );
     let lit = hover == Some(EndInput::Toggle);
     draw_key_button(stats_button, "Tab", "Game stats", lit, fonts, s);
+    if let Some(rect) = play_again {
+        let lit = hover == Some(EndInput::PlayAgain);
+        draw_key_button(rect, "R", "Play again", lit, fonts, s);
+    }
 }
 
 /// A plain button whose label follows the cap of the key that does the same.

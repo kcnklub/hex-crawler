@@ -991,7 +991,7 @@ async fn run_table(
                 // input only then.
                 if let (Phase::Over(finished), Phase::Over(_)) = (&game.phase, &drawn_game.phase) {
                     let rounds = finished.summary.rounds.len();
-                    end_hover = hud.end_hit(end, finished, cursor);
+                    end_hover = hud.end_hit(end, finished, yours, cursor);
                     let input = [
                         (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
                         (is_key_pressed(KeyCode::Right), Some(EndInput::Next)),
@@ -1000,8 +1000,10 @@ async fn run_table(
                     ]
                     .into_iter()
                     .find_map(|(pressed, input)| input.filter(|_| pressed));
-                    if let Some(input) = input {
-                        end = end.after(input, rounds);
+                    match input {
+                        Some(EndInput::PlayAgain) => deal = yours,
+                        Some(input) => end = end.after(input, rounds),
+                        None => {}
                     }
                 }
                 if !over && yours {
