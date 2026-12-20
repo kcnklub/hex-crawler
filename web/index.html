@@ -21,6 +21,11 @@
     <canvas id="glcanvas" tabindex="1"></canvas>
     <script src="gl.js"></script>
     <script src="net.js"></script>
-    <script>load("hex-crawler.wasm");</script>
+    <script>
+        // Right-drag orbits the camera, and gl.js leaves the browser's context menu on.
+        document.getElementById("glcanvas")
+            .addEventListener("contextmenu", (event) => event.preventDefault());
+        load("hex-crawler.wasm");
+    </script>
 </body>
 </html>
