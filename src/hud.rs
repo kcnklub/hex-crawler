@@ -314,7 +314,9 @@ impl HudLayout {
         Some((card, rect))
     }
 
-    pub fn banner(&self) -> Banner {
+    /// The end banner. `you_deal` when this window starts the next game, which adds the play
+    /// again button beside the stats button.
+    pub fn banner(&self, you_deal: bool) -> Banner {
         let s = self.scale;
         let centre = self.canvas().stage.center();
         let card = Rect::new(
@@ -323,13 +325,19 @@ impl HudLayout {
             460.0 * s,
             226.0 * s,
         );
-        let stats_button = Rect::new(
-            centre.x - 100.0 * s,
-            card.y + 162.0 * s,
-            200.0 * s,
-            44.0 * s,
-        );
-        Banner { card, stats_button }
+        let button = |left: f32| Rect::new(left, card.y + 162.0 * s, 200.0 * s, 44.0 * s);
+        let (play_again, stats_button) = match you_deal {
+            true => (
+                Some(button(centre.x - 210.0 * s)),
+                button(centre.x + 10.0 * s),
+            ),
+            false => (None, button(centre.x - 100.0 * s)),
+        };
+        Banner {
+            card,
+            stats_button,
+            play_again,
+        }
     }
 
     /// The stats card for `finished`, centred below the top bar. Round tabs narrow so every
@@ -392,10 +400,20 @@ impl HudLayout {
         }
     }
 
-    /// What a click at `mouse` does on the end screen of `finished`.
-    pub fn end_hit(&self, view: EndView, finished: &Finished, mouse: Vec2) -> Option<EndInput> {
+    /// What a click at `mouse` does on the end screen of `finished`. `you_deal` as for `banner`.
+    pub fn end_hit(
+        &self,
+        view: EndView,
+        finished: &Finished,
+        you_deal: bool,
+        mouse: Vec2,
+    ) -> Option<EndInput> {
         let EndView::Stats(_) = view else {
-            let on = self.banner().stats_button.contains(mouse);
+            let banner = self.banner(you_deal);
+            if banner.play_again.is_some_and(|r| r.contains(mouse)) {
+                return Some(EndInput::PlayAgain);
+            }
+            let on = banner.stats_button.contains(mouse);
             return on.then_some(EndInput::Toggle);
         };
         let stats = self.stats_view(finished);
@@ -449,6 +467,8 @@ pub enum EndInput {
     Show(StatsPage),
     Next,
     Previous,
+    /// The play again button: deals the next game, as R does.
+    PlayAgain,
 }
 
 impl EndView {
@@ -474,6 +494,7 @@ impl EndView {
             EndInput::Show(page) => EndView::Stats(page),
             EndInput::Next => EndView::Stats(to((at + 1).min(rounds))),
             EndInput::Previous => EndView::Stats(to(at.saturating_sub(1))),
+            EndInput::PlayAgain => self,
         }
     }
 }
@@ -487,12 +508,13 @@ impl StatsPage {
     }
 }
 
-/// The card over the board's centre when a game ends, and the button on it that opens the
-/// stats.
+/// The card over the board's centre when a game ends, the button on it that opens the stats,
+/// and the play again button for the window that starts the next game.
 #[derive(Clone, Copy, Debug)]
 pub struct Banner {
     pub card: Rect,
     pub stats_button: Rect,
+    pub play_again: Option<Rect>,
 }
 
 /// The banner that asks which die pays for the card-first pick: its card, the baseline of its
@@ -1807,26 +1829,49 @@ mod tests {
     }
 
     #[test]
-    fn the_stats_button_opens_the_totals_and_closing_returns_to_the_banner() {
+    fn only_the_window_that_deals_gets_a_play_again_button_on_the_banner() {
         let game = finished(3, 2);
         for (w, h) in SIZES {
             let hud = HudLayout::new(vec2(w, h), false);
-            let banner = hud.banner();
+            let banner = hud.banner(true);
+            let again = banner.play_again.unwrap();
+            assert!(banner.card.contains(again.point()), "{w}x{h}");
+            assert!(banner.card.contains(vec2(again.right(), again.bottom())));
+            assert!(!again.overlaps(&banner.stats_button), "{w}x{h}");
+            let hit = hud.end_hit(EndView::Banner, &game, true, again.center());
+            assert_eq!(hit, Some(EndInput::PlayAgain), "{w}x{h}");
+
+            assert!(hud.banner(false).play_again.is_none());
+            let theirs = hud.end_hit(EndView::Banner, &game, false, again.center());
+            assert_ne!(theirs, Some(EndInput::PlayAgain), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_stats_button_opens_the_totals_and_closing_returns_to_the_banner() {
+        let game = finished(3, 2);
+        for (w, h, you_deal) in SIZES
+            .iter()
+            .flat_map(|&(w, h)| [(w, h, false), (w, h, true)])
+        {
+            let hud = HudLayout::new(vec2(w, h), false);
+            let banner = hud.banner(you_deal);
             let button = banner.stats_button;
             assert!(banner.card.contains(button.point()));
             assert!(banner.card.contains(vec2(button.right(), button.bottom())));
-            let opened = hud.end_hit(EndView::Banner, &game, button.center());
+            let opened = hud.end_hit(EndView::Banner, &game, you_deal, button.center());
             assert_eq!(opened, Some(EndInput::Toggle), "{w}x{h}");
             let view = EndView::Banner.after(EndInput::Toggle, 3);
             assert_eq!(view, EndView::Stats(StatsPage::Total));
             assert_eq!(
-                hud.end_hit(EndView::Banner, &game, banner.card.point()),
+                hud.end_hit(EndView::Banner, &game, you_deal, banner.card.point()),
                 None
             );
 
             let open = EndView::Stats(StatsPage::Round(1));
             let close = hud.stats_view(&game).close.center();
-            assert_eq!(hud.end_hit(open, &game, close), Some(EndInput::Close));
+            let closed = hud.end_hit(open, &game, you_deal, close);
+            assert_eq!(closed, Some(EndInput::Close));
             assert_eq!(open.after(EndInput::Close, 3), EndView::Banner);
             assert_eq!(open.after(EndInput::Toggle, 3), EndView::Banner);
         }
@@ -1860,7 +1905,7 @@ mod tests {
                     assert!(card.contains(tab.point()) && tab.right() <= card.right());
                     assert!(tab.intersect(stats.close).is_none(), "{w}x{h} {rounds}");
                     let view = EndView::Stats(StatsPage::Total);
-                    let hit = hud.end_hit(view, &game, tab.center());
+                    let hit = hud.end_hit(view, &game, false, tab.center());
                     assert_eq!(hit, Some(EndInput::Show(page)), "{w}x{h} {rounds}");
                     assert_eq!(view.after(hit.unwrap(), rounds), EndView::Stats(page));
                 }
