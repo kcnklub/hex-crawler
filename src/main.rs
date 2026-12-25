@@ -43,8 +43,7 @@ mod walls;
 
 use attack::{ActionDie, Outcome};
 use encounter::{
-    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, UnitId, Wound,
-    stats,
+    Before, DESTINY_DICE, DieRef, Encounter, Phase, Side, Strike, Throw, Unit, UnitId, Wound, stats,
 };
 use gear::WARES;
 use hud::{
@@ -438,7 +437,7 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
                 events.push(Event::AbilityUsed {
                     unit: explorer.clone(),
                     ability: ability.to_string(),
-                    die: 4,
+                    die: Some(4),
                     destiny: n.is_multiple_of(5),
                 });
                 sample_attack(&mut events, explorer, &enemies[n % enemies.len()].0, n);
@@ -711,7 +710,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
         die,
         throws,
         before: Before {
-            victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),
+            units: Vec::new(),
             log: 0,
             phase: Phase::Over(stats::Finished::new(Ending::Defeat, &[])),
             threat: drone::Threat::default(),
@@ -1034,7 +1033,8 @@ async fn run_table(
                 }
                 let hud = hud
                     .with_lift(lift)
-                    .with_paying(pick.paying(encounter).len());
+                    .with_paying(pick.paying(encounter).len())
+                    .with_gear(drawn_encounter);
                 let framing = Framing::of(&encounter.board);
                 let framed = || OrbitCamera::framed(&framing, &encounter.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);

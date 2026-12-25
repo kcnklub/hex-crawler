@@ -16,7 +16,7 @@ use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
 use crate::enemy::{self, Card};
 use crate::enemy_turn;
-use crate::gear::{Gear, HandCard};
+use crate::gear::{FreeAction, Gear, HandCard, Play};
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
@@ -482,6 +482,8 @@ pub struct AbilityUse {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ActionError {
+    /// They do not own it, it is not one-use gear, or they have a free action to do first.
+    GearNotPlayable,
     NotExplorerTurn,
     NoDieSelected,
     DieNotSelectable,
@@ -497,6 +499,8 @@ pub enum Phase {
         selected_die: Option<DieRef>,
         /// Destiny dice this explorer has spent this activation.
         destiny_spent: usize,
+        /// What this explorer's one-use gear has given them and they have not used yet.
+        bonus: Bonus,
     },
     EnemyActivation {
         unit: UnitId,
@@ -512,6 +516,15 @@ pub enum Phase {
     /// The encounter has ended. It carries the finished encounter's stats, so a joiner, who never
     /// sees the events, gets them with the table.
     Over(Finished),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bonus {
+    /// The gear the next attack uses up.
+    pub readied: Vec<Gear>,
+    /// What the explorer does next without a die, in order. Until these are done or skipped they
+    /// cannot spend one.
+    pub free: Vec<FreeAction>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -566,8 +579,8 @@ pub struct Strike {
 /// it until the strike's dice land.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Before {
-    /// The struck unit.
-    pub victim: Unit,
+    /// The struck unit, and any other the attack hurts once this strike has landed.
+    pub units: Vec<Unit>,
     /// The log's length.
     pub log: usize,
     pub phase: Phase,
@@ -731,8 +744,7 @@ impl Encounter {
             shown.phase = first.phase.clone();
         }
         let mut restored = Vec::new();
-        for Strike { before, .. } in rolling {
-            let unit = &before.victim;
+        for unit in rolling.iter().flat_map(|s| &s.before.units) {
             if restored.contains(&unit.id) {
                 continue;
             }
@@ -927,6 +939,7 @@ impl Encounter {
                     dice,
                     selected_die: None,
                     destiny_spent: 0,
+                    bonus: Bonus::default(),
                 }
             }
             Role::Enemy(_) => {
@@ -1007,16 +1020,21 @@ impl Encounter {
     }
 
     /// The dice `select_die` accepts now with their faces: unspent own dice by index, then
-    /// unspent Destiny dice by index while this explorer may still spend one.
+    /// unspent Destiny dice by index while this explorer may still spend one. None while they
+    /// have a free action to do.
     fn selectable_dice(&self) -> Vec<(DieRef, Die)> {
         let Phase::ExplorerActivation {
             dice,
             destiny_spent,
+            bonus,
             ..
         } = &self.phase
         else {
             return Vec::new();
         };
+        if !bonus.free.is_empty() {
+            return Vec::new();
+        }
         let destiny = if *destiny_spent < MAX_DESTINY_PER_TURN {
             &self.round.destiny[..]
         } else {
@@ -1033,14 +1051,153 @@ impl Encounter {
     /// The dice the active explorer can select now whose face pays card `ability` of their hand,
     /// own dice first, then Destiny dice.
     pub fn dice_paying(&self, ability: usize) -> Vec<DieRef> {
-        let Some(card) = self.active_hand().get(ability).copied() else {
-            return Vec::new();
-        };
-        self.selectable_dice()
-            .into_iter()
-            .filter(|(_, d)| card.ability.can_pay(d.value))
+        match self.active_hand().get(ability) {
+            Some(card) => self.dice_at_least(card.ability.min_die),
+            None => Vec::new(),
+        }
+    }
+
+    /// The dice the active explorer can select now that show `min_die` or more, own dice first,
+    /// then Destiny dice.
+    pub fn dice_at_least(&self, min_die: u8) -> Vec<DieRef> {
+        (self.selectable_dice().into_iter())
+            .filter(|(_, d)| d.value >= min_die)
             .map(|(r, _)| r)
             .collect()
+    }
+
+    fn bonus(&self) -> Option<&Bonus> {
+        match &self.phase {
+            Phase::ExplorerActivation { bonus, .. } => Some(bonus),
+            _ => None,
+        }
+    }
+
+    fn bonus_mut(&mut self) -> Option<&mut Bonus> {
+        match &mut self.phase {
+            Phase::ExplorerActivation { bonus, .. } => Some(bonus),
+            _ => None,
+        }
+    }
+
+    /// What the active explorer does next without a die, or skips.
+    pub fn free_action(&self) -> Option<FreeAction> {
+        self.bonus()?.free.first().copied()
+    }
+
+    /// Whether the active explorer can use card `ability` of their hand without a die now.
+    pub fn is_free(&self, ability: usize) -> bool {
+        let hand = self.active_hand();
+        let card = hand.get(ability);
+        card.is_some_and(|c| self.free_action().is_some_and(|f| f.covers(c.ability)))
+    }
+
+    pub fn is_readied(&self, gear: Gear) -> bool {
+        self.bonus().is_some_and(|b| b.readied.contains(&gear))
+    }
+
+    /// The one-use gear `explorer` has left, with how many of each, in the order they first
+    /// bought it.
+    pub fn one_use_gear(&self, explorer: UnitId) -> Vec<(Gear, usize)> {
+        let mut left: Vec<(Gear, usize)> = Vec::new();
+        for &gear in self.packs.get(&explorer).map_or(&[][..], |p| &p.gear) {
+            match left.iter_mut().find(|(g, _)| *g == gear) {
+                Some((_, count)) => *count += 1,
+                None if gear.is_lasting() => {}
+                None => left.push((gear, 1)),
+            }
+        }
+        left
+    }
+
+    /// The active explorer plays a piece of their one-use gear. Gear for the next attack is
+    /// readied, or put back when it already is. Any other is used up, spending `die` if it takes
+    /// one. A rejected play changes nothing.
+    pub fn play_gear(&mut self, gear: Gear, die: Option<DieRef>) -> Result<(), ActionError> {
+        let Phase::ExplorerActivation { unit, .. } = self.phase else {
+            return Err(ActionError::NotExplorerTurn);
+        };
+        if !self.has_gear(unit, gear) || self.free_action().is_some() {
+            return Err(ActionError::GearNotPlayable);
+        }
+        let label = self.unit(unit).expect("the active explorer").label();
+        let name = gear.name();
+        let (min_die, heals, then) = match gear.play() {
+            Play::Lasting => return Err(ActionError::GearNotPlayable),
+            Play::NextAttack => {
+                let bonus = self.bonus_mut().expect("an explorer's turn");
+                match bonus.readied.iter().position(|&g| g == gear) {
+                    Some(at) => drop(bonus.readied.remove(at)),
+                    None => bonus.readied.push(gear),
+                }
+                return Ok(());
+            }
+            Play::Now {
+                min_die,
+                heals,
+                then,
+            } => (min_die, heals, then),
+        };
+        let mut destiny = false;
+        if let Some(min_die) = min_die {
+            let die = die
+                .filter(|die| self.dice_at_least(min_die).contains(die))
+                .ok_or(ActionError::DieCannotPay)?;
+            destiny = matches!(die, DieRef::Destiny(_));
+            self.select_die(die);
+            self.spend_selected();
+        }
+        self.say(format!("{label} uses {name}"));
+        self.use_up(unit, gear, destiny);
+        if heals > 0 {
+            self.heal(unit, unit, heals);
+        }
+        if let Phase::ExplorerActivation {
+            selected_die,
+            bonus,
+            ..
+        } = &mut self.phase
+        {
+            *selected_die = None;
+            bonus.free = then.to_vec();
+        }
+        self.drop_useless_free_actions();
+        Ok(())
+    }
+
+    /// Takes one `gear` out of its owner's pack for good.
+    fn use_up(&mut self, owner: UnitId, gear: Gear, destiny: bool) {
+        let gears = &mut self.packs.get_mut(&owner).expect("an owner").gear;
+        let at = gears.iter().position(|&g| g == gear);
+        gears.remove(at.expect("the owner has it"));
+        self.events.push(Event::GearUsed {
+            unit: self.who(owner),
+            gear: gear.name().to_string(),
+            destiny,
+        });
+    }
+
+    /// The active explorer passes on `action`, when that is their next free action.
+    pub fn skip_free_action(&mut self, action: FreeAction) {
+        if self.free_action() == Some(action) {
+            self.next_free_action();
+            self.drop_useless_free_actions();
+        }
+    }
+
+    fn next_free_action(&mut self) {
+        if let Some(bonus) = self.bonus_mut()
+            && !bonus.free.is_empty()
+        {
+            bonus.free.remove(0);
+        }
+    }
+
+    /// Passes on free actions with nowhere to move or nothing to attack.
+    fn drop_useless_free_actions(&mut self) {
+        while self.free_action().is_some() && self.uses().is_empty() {
+            self.next_free_action();
+        }
     }
 
     /// The explorer whose hand the HUD shows: the acting one, else the lowest id alive.
@@ -1091,12 +1248,19 @@ impl Encounter {
 
     /// The face of the active explorer's selected die, own or Destiny.
     pub fn selected_value(&self) -> Option<u8> {
-        self.selected_die().map(|(_, die)| die.value)
+        self.selected_die().map(|die| die.value)
     }
 
-    fn selected_die(&self) -> Option<(UnitId, Die)> {
+    /// Which die of the active explorer's is selected.
+    pub fn selected_ref(&self) -> Option<DieRef> {
+        match &self.phase {
+            Phase::ExplorerActivation { selected_die, .. } => *selected_die,
+            _ => None,
+        }
+    }
+
+    fn selected_die(&self) -> Option<Die> {
         let Phase::ExplorerActivation {
-            unit,
             dice,
             selected_die: Some(die),
             ..
@@ -1108,17 +1272,18 @@ impl Encounter {
             DieRef::Own(i) => dice[i],
             DieRef::Destiny(i) => self.round.destiny[i],
         };
-        Some((*unit, die))
+        Some(die)
     }
 
-    /// Every way the active explorer can spend the selected die, in hand order. Empty without a
-    /// selected die.
+    /// Every way the active explorer can do their free action or, without one, spend the selected
+    /// die, in hand order. Empty with neither.
     pub fn uses(&self) -> Vec<AbilityUse> {
-        let Some((_, die)) = self.selected_die() else {
-            return Vec::new();
-        };
+        let (free, die) = (self.free_action(), self.selected_value());
         (self.active_hand().iter().enumerate())
-            .filter(|(_, card)| card.ability.can_pay(die.value))
+            .filter(|(_, card)| match free {
+                Some(free) => free.covers(card.ability),
+                None => die.is_some_and(|die| card.ability.can_pay(die)),
+            })
             .flat_map(|(a, _)| self.uses_of(a))
             .collect()
     }
@@ -1194,44 +1359,48 @@ impl Encounter {
             .collect()
     }
 
-    /// Spends the selected die on `chosen`, which must be one of `uses()`. A rejected use spends
-    /// nothing and rolls nothing.
+    /// Does `chosen`, which must be one of `uses()`, as the free action or by spending the
+    /// selected die. A rejected use spends nothing and rolls nothing.
     pub fn use_ability(
         &mut self,
         chosen: AbilityUse,
         rng: &mut impl Rng,
     ) -> Result<(), ActionError> {
-        if !matches!(self.phase, Phase::ExplorerActivation { .. }) {
+        let Phase::ExplorerActivation { unit: user, .. } = self.phase else {
             return Err(ActionError::NotExplorerTurn);
+        };
+        let free = self.free_action().is_some();
+        let die = self.selected_value();
+        if !free && die.is_none() {
+            return Err(ActionError::NoDieSelected);
         }
-        let (user, die) = self.selected_die().ok_or(ActionError::NoDieSelected)?;
         let card =
             (self.active_hand().get(chosen.ability).copied()).ok_or(ActionError::NotATarget)?;
         let ability = card.ability;
-        if !ability.can_pay(die.value) {
+        if die.is_some_and(|die| !ability.can_pay(die)) {
             return Err(ActionError::DieCannotPay);
         }
         if !self.uses().contains(&chosen) {
             return Err(ActionError::NotATarget);
         }
-        let destiny = matches!(
-            self.phase,
-            Phase::ExplorerActivation {
-                selected_die: Some(DieRef::Destiny(_)),
-                ..
-            }
-        );
+        let destiny = matches!(self.selected_ref(), Some(DieRef::Destiny(_)));
         self.events.push(Event::AbilityUsed {
             unit: self.who(user),
             ability: ability.name.to_string(),
-            die: die.value,
+            die,
             destiny,
         });
-        self.spend_selected();
+        match free {
+            true => self.next_free_action(),
+            false => self.spend_selected(),
+        }
         if let Some(gear) = card.gear {
             self.round.used_gear.push((user, gear));
         }
-        self.perform(user, ability.effect, chosen.target, die.value, rng);
+        // A free attack counts as the lowest die that pays for it.
+        let face = die.unwrap_or(ability.min_die);
+        self.perform(user, ability.effect, chosen.target, face, rng);
+        self.drop_useless_free_actions();
         Ok(())
     }
 
@@ -1313,6 +1482,12 @@ impl Encounter {
                     .filter(|u| stats(u.kind).side() != side)
                     .map(|u| u.id)
                     .collect();
+                let readied =
+                    (self.bonus_mut()).map_or(Vec::new(), |b| std::mem::take(&mut b.readied));
+                for &gear in &readied {
+                    self.use_up(user, gear, false);
+                }
+                let mut given = 0;
                 let volley = attack.volley(die);
                 let mut victim = first;
                 for _ in 0..volley.attacks {
@@ -1324,38 +1499,81 @@ impl Encounter {
                         break;
                     };
                     victim = next;
-                    self.strike(user, victim, attack, dice, volley.reroll_misses, rng);
+                    let wounds = self.strike(user, victim, attack, dice, volley.reroll_misses, rng);
+                    if victim == first {
+                        given += wounds;
+                    }
                 }
                 for victim in torrent {
                     if self.unit(victim).is_some() {
                         self.strike(user, victim, attack, dice, volley.reroll_misses, rng);
                     }
                 }
+                if given > 0 && readied.contains(&Gear::CondemnorRound) {
+                    self.wound_with_gear(first, 1, Gear::CondemnorRound, user);
+                    given += 1;
+                }
+                if given > 0 && readied.contains(&Gear::FocusingIris) {
+                    let others: Vec<UnitId> = (self.units.iter())
+                        .filter(|u| u.id != first && u.pos == target_hex)
+                        .map(|u| u.id)
+                        .collect();
+                    for other in others {
+                        self.wound_with_gear(other, given, Gear::FocusingIris, user);
+                    }
+                }
                 self.outcome_reached(rng);
             }
             Effect::Heal { wounds, reach } => {
-                let label = self.unit(user).unwrap().label();
                 for id in self.wounded_healed_by(user, reach) {
-                    let patient = self.units.iter_mut().find(|u| u.id == id).unwrap();
-                    let Health::Explorer(w) = &mut patient.health else {
-                        unreachable!("only explorers are healed")
-                    };
-                    let removed = wounds.min(w.normal);
-                    w.normal -= removed;
-                    let patient = patient.label();
-                    self.events.push(Event::Healed {
-                        unit: self.who(id),
-                        by: self.who(user),
-                        wounds: removed,
-                    });
-                    let noun = if removed == 1 { "wound" } else { "wounds" };
-                    self.say(format!("{label} heals {removed} {noun} on {patient}"));
+                    self.heal(id, user, wounds);
                 }
             }
         }
     }
 
-    /// One attack roll by the unit `attacker` at `victim`, with its wound if it lands.
+    /// `healer` removes up to `wounds` normal wounds from the explorer `id`.
+    fn heal(&mut self, id: UnitId, healer: UnitId, wounds: usize) {
+        let label = self.unit(healer).unwrap().label();
+        let patient = self.units.iter_mut().find(|u| u.id == id).unwrap();
+        let Health::Explorer(w) = &mut patient.health else {
+            unreachable!("only explorers are healed")
+        };
+        let removed = wounds.min(w.normal);
+        if removed == 0 {
+            return;
+        }
+        w.normal -= removed;
+        let patient = patient.label();
+        self.events.push(Event::Healed {
+            unit: self.who(id),
+            by: self.who(healer),
+            wounds: removed,
+        });
+        let noun = if removed == 1 { "wound" } else { "wounds" };
+        self.say(format!("{label} heals {removed} {noun} on {patient}"));
+    }
+
+    /// `gear` adds `wounds` wounds to the attack `by` has just made. The board shows them once
+    /// the attack's dice land.
+    fn wound_with_gear(&mut self, enemy: UnitId, wounds: usize, gear: Gear, by: UnitId) {
+        let Some(unit) = self.unit(enemy).cloned() else {
+            return;
+        };
+        let noun = if wounds == 1 { "wound" } else { "wounds" };
+        let name = gear.name();
+        self.say(format!(
+            "{} takes {wounds} {noun} from {name}",
+            unit.label()
+        ));
+        if let Some(strike) = self.strikes.last_mut() {
+            strike.before.units.push(unit);
+        }
+        self.wound_enemy(enemy, wounds, by);
+    }
+
+    /// One attack roll by the unit `attacker` at `victim`, with its wound if it lands. Returns how
+    /// many wounds it gives.
     pub(crate) fn strike(
         &mut self,
         attacker: UnitId,
@@ -1364,7 +1582,7 @@ impl Encounter {
         dice: Dice,
         reroll_misses: bool,
         rng: &mut impl Rng,
-    ) {
+    ) -> usize {
         let attack_throw = |roll: AttackRoll, reroll| Throw::Attack {
             face: roll.roll,
             set_aside: roll.set_aside,
@@ -1372,7 +1590,7 @@ impl Encounter {
             reroll,
         };
         let before = Before {
-            victim: self.unit(victim).unwrap().clone(),
+            units: vec![self.unit(victim).unwrap().clone()],
             log: self.log.len(),
             phase: self.phase.clone(),
             threat: self.threat,
@@ -1450,13 +1668,19 @@ impl Encounter {
         self.dice_showing += roll_banner::play_seconds(&strike);
         self.strikes.push(strike);
         if outcome == Outcome::Miss || negated {
-            return;
+            return 0;
         }
-        match (self.unit(victim).unwrap().health, outcome) {
-            (Health::Enemy(_), _) => self.wound_enemy(victim, attack.damage(outcome), attacker),
-            (Health::Explorer(_), Outcome::Crit) => self.wound(victim, Wound::Grievous, attacker),
-            (Health::Explorer(_), _) => self.wound(victim, Wound::Normal, attacker),
-        }
+        let wound = match (self.unit(victim).unwrap().health, outcome) {
+            (Health::Enemy(_), _) => {
+                let wounds = attack.damage(outcome);
+                self.wound_enemy(victim, wounds, attacker);
+                return wounds;
+            }
+            (Health::Explorer(_), Outcome::Crit) => Wound::Grievous,
+            (Health::Explorer(_), _) => Wound::Normal,
+        };
+        self.wound(victim, wound, attacker);
+        1
     }
 
     /// Gives an explorer one wound from the unit `by`. An explorer who has already taken all
@@ -1928,6 +2152,149 @@ mod tests {
         encounter.start_round(&mut Script(vec![]));
         encounter.begin_activation(1, &mut Script(vec![]));
         assert_eq!(encounter.uses_of(discs), [throw], "ready again next round");
+    }
+
+    /// Plays explorer 1's `gear` with own die 0, and uses it up.
+    fn play(encounter: &mut Encounter, gear: Gear) {
+        encounter.play_gear(gear, Some(DieRef::Own(0))).unwrap();
+        assert!(encounter.one_use_gear(1).is_empty(), "used up");
+    }
+
+    #[test]
+    fn a_syn_injector_moves_its_owner_without_a_die() {
+        let mut encounter = geared_turn(&[Gear::SynInjector], 6, &[1, 1, 1, 1]);
+        encounter.select_die(DieRef::Own(1));
+        encounter.play_gear(Gear::SynInjector, None).unwrap();
+        assert_eq!(encounter.free_action(), Some(FreeAction::Move));
+        assert!(
+            encounter.dice_at_least(1).is_empty(),
+            "the move comes first"
+        );
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(encounter.selected_value(), None);
+        move_to(&mut encounter, h(3)).unwrap();
+        assert_eq!(encounter.unit(1).unwrap().pos, h(3));
+        assert_eq!(spent_count(&encounter), 0);
+        assert_eq!(encounter.dice_at_least(1).len(), 4, "dice work again");
+        assert_eq!(
+            encounter.play_gear(Gear::SynInjector, None),
+            Err(ActionError::GearNotPlayable),
+            "there was only one"
+        );
+    }
+
+    #[test]
+    fn resolve_spends_any_die_to_heal_a_wound_then_moves_for_free() {
+        let mut encounter = geared_turn(&[Gear::Resolve], 6, &[1, 1, 1, 1]);
+        encounter.wound(1, Wound::Normal, 2);
+        encounter.wound(1, Wound::Normal, 2);
+        play(&mut encounter, Gear::Resolve);
+        assert_eq!(wounds(&encounter, 1), (1, 0));
+        assert_eq!(spent_count(&encounter), 1);
+        move_to(&mut encounter, h(2)).unwrap();
+        assert_eq!(spent_count(&encounter), 1);
+    }
+
+    #[test]
+    fn wrath_takes_a_4_and_gives_a_move_then_an_attack() {
+        let mut encounter = geared_turn(&[Gear::Wrath], 9, &[3, 4, 1, 1]);
+        assert_eq!(
+            encounter.play_gear(Gear::Wrath, Some(DieRef::Own(0))),
+            Err(ActionError::DieCannotPay)
+        );
+        encounter
+            .play_gear(Gear::Wrath, Some(DieRef::Own(1)))
+            .unwrap();
+        assert_eq!(
+            attack(&mut encounter, 2, &mut roll(6)),
+            Err(ActionError::NotATarget),
+            "the move comes first"
+        );
+        move_to(&mut encounter, h(3)).unwrap();
+        assert_eq!(encounter.free_action(), Some(FreeAction::Attack));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&encounter, 2), 1);
+        assert_eq!(spent_count(&encounter), 1, "only the 4");
+        assert_eq!(encounter.free_action(), None);
+    }
+
+    #[test]
+    fn a_free_action_can_be_skipped_and_one_with_no_target_is_dropped() {
+        let near = |drone| {
+            let mut encounter = geared_turn(&[Gear::Wrath], drone, &[4, 1, 1, 1]);
+            play(&mut encounter, Gear::Wrath);
+            encounter.skip_free_action(FreeAction::Attack);
+            assert_eq!(encounter.free_action(), Some(FreeAction::Move));
+            encounter.skip_free_action(FreeAction::Move);
+            encounter
+        };
+        assert_eq!(near(4).free_action(), Some(FreeAction::Attack));
+        assert_eq!(near(11).free_action(), None, "no enemy in reach");
+    }
+
+    /// Explorer 1 with `gear` readied, three drones stacked 2 hexes away and a fourth beyond.
+    fn readied_at_a_stack(gear: &[Gear]) -> Encounter {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(2)),
+            Unit::new(3, Kind::DRONE, h(2)),
+            Unit::new(4, Kind::DRONE, h(2)),
+            Unit::new(5, Kind::DRONE, h(3)),
+        ];
+        let mut encounter = explorer_turn(units, [6, 6, 6, 6]);
+        encounter.packs.get_mut(&1).unwrap().gear = gear.to_vec();
+        for &g in gear {
+            encounter.play_gear(g, None).unwrap();
+            assert!(encounter.is_readied(g));
+        }
+        encounter.select_die(DieRef::Own(0));
+        encounter
+    }
+
+    fn drone_wounds(encounter: &Encounter) -> [usize; 4] {
+        [2, 3, 4, 5].map(|id| enemy_wounds(encounter, id))
+    }
+
+    #[test]
+    fn a_focusing_iris_spreads_the_targets_wounds_to_its_whole_hex_once_the_dice_land() {
+        let mut encounter = readied_at_a_stack(&[Gear::FocusingIris]);
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(drone_wounds(&encounter), [1, 1, 1, 0]);
+        assert!(encounter.one_use_gear(1).is_empty(), "used up");
+        let rolling = encounter.as_shown(0).expect("dice still rolling");
+        assert_eq!(drone_wounds(&rolling), [0; 4], "not before they land");
+        encounter.select_die(DieRef::Own(1));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(drone_wounds(&encounter), [2, 1, 1, 0], "one attack only");
+    }
+
+    #[test]
+    fn a_condemnor_round_adds_a_wound_to_an_attack_that_gives_one() {
+        let mut encounter = readied_at_a_stack(&[Gear::CondemnorRound]);
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(drone_wounds(&encounter), [2, 0, 0, 0]);
+        let mut both = readied_at_a_stack(&[Gear::CondemnorRound, Gear::FocusingIris]);
+        attack(&mut both, 2, &mut roll(5)).unwrap();
+        assert_eq!(drone_wounds(&both), [2, 2, 2, 0]);
+    }
+
+    #[test]
+    fn readied_gear_is_used_up_by_a_miss_and_kept_when_put_back_or_not_used() {
+        let gear = [Gear::CondemnorRound, Gear::FocusingIris];
+        let mut missed = readied_at_a_stack(&gear);
+        attack(&mut missed, 2, &mut roll(1)).unwrap();
+        assert_eq!(drone_wounds(&missed), [0; 4]);
+        assert!(missed.one_use_gear(1).is_empty());
+
+        let mut kept = readied_at_a_stack(&gear);
+        kept.play_gear(Gear::FocusingIris, None).unwrap();
+        assert!(!kept.is_readied(Gear::FocusingIris), "put back");
+        attack(&mut kept, 2, &mut roll(5)).unwrap();
+        assert_eq!(kept.one_use_gear(1), [(Gear::FocusingIris, 1)]);
+
+        let mut idle = readied_at_a_stack(&gear);
+        idle.end_activation(&mut Script(vec![]));
+        assert_eq!(idle.one_use_gear(1).len(), 2);
     }
 
     #[test]

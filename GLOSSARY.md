@@ -25,8 +25,16 @@ What explorers find in the Blackstone Fortress. After a won encounter each explo
 _Avoid_: loot, gold, money
 
 **Gear**:
-A card an explorer buys at the market with their own archeotech and keeps until they die. It changes one of their rolls or adds a card to their hand. `Gear` in gear.rs.
+A card an explorer buys at the market with their own archeotech. Lasting gear stays with them until they die: it changes one of their rolls or adds a card to their hand. One-use gear is gone once it is used. `Gear` in gear.rs.
 _Avoid_: item, resource, equipment, upgrade
+
+**Free action**:
+A move or an attack that one-use gear lets an explorer make without a die. It comes before anything else they do on that turn, unless they skip it. `FreeAction` in gear.rs.
+_Avoid_: bonus action, extra action
+
+**Readied**:
+Said of one-use gear chosen for its owner's next attack this turn, which uses it up. Until then it can be put back.
+_Avoid_: armed, equipped, primed
 
 **Market**:
 Where explorers buy gear at Precipice. It sells every piece of gear and never runs out.

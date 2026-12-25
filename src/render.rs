@@ -20,10 +20,11 @@ use crate::encounter::{
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
-use crate::gear::WARES;
+use crate::gear::{Gear, WARES};
 use crate::hud::{
-    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
-    LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
+    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, GearState, HudHit,
+    HudLayout, LogFeed, LogScroll, StatsPage, StatsTable, ability_states, deal_cards,
+    free_action_line, gear_cost, gear_state, visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
 use crate::menu::{
@@ -795,6 +796,7 @@ pub fn draw_hud(
     }
     draw_help(hud, fonts);
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
+    draw_gear(encounter, hud, aim, state.pick, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
     if let Some(frame) = &state.roll {
         draw_roll_banner(frame, hud, fonts);
@@ -2044,6 +2046,85 @@ fn draw_pay_banner(
             false => DieLook::Ready(colour),
         };
         draw_die(rect, face, look, s);
+    }
+}
+
+/// The shown explorer's one-use gear down the board's left edge, what the hovered piece does,
+/// and over it the free action a piece has given them.
+fn draw_gear(encounter: &Encounter, hud: &HudLayout, aim: Aim, pick: CardPick, fonts: &Fonts) {
+    let s = hud.scale;
+    if let (Some(r), Some(action)) = (hud.free_tile(), encounter.free_action()) {
+        let lit = aim == Aim::Hud(HudHit::SkipFree);
+        shadow(r, 6.0 * s, s);
+        glow(r, 6.0 * s, GOLD, 10.0 * s);
+        fill_round(r, 6.0 * s, if lit { PARCHMENT } else { GOLD });
+        let line = free_action_line(action);
+        draw_tile_lines(r, line, "or click here to skip it", INK, fonts, s);
+    }
+    let Some(explorer) = encounter.shown_explorer() else {
+        return;
+    };
+    let gear = encounter.one_use_gear(explorer.id);
+    for (i, (&(gear, count), r)) in gear.iter().zip(hud.gear_tiles()).enumerate() {
+        let state = gear_state(encounter, gear);
+        let chosen = matches!(pick, CardPick::Gear { gear: g, .. } if g == gear);
+        let hovered = aim == Aim::Hud(HudHit::Gear(i));
+        let (fill, edge, ink) = match state {
+            _ if chosen => (FELT_LIGHT, GOLD, PARCHMENT),
+            GearState::Readied => (GOLD, GOLD, INK),
+            GearState::Ready { .. } | GearState::NeedsDie if hovered => {
+                (FELT_LIGHT, GOLD, PARCHMENT)
+            }
+            GearState::Ready { .. } | GearState::NeedsDie => (FELT, BRASS, PARCHMENT),
+            GearState::Waiting | GearState::TooLow => (FELT_DARK, EDGE, MUTED),
+        };
+        shadow(r, 6.0 * s, s);
+        fill_round(r, 6.0 * s, faded(fill, 0.95));
+        stroke_round(r, 6.0 * s, 1.5 * s, edge);
+        let name = match count {
+            1 => gear.name().to_string(),
+            _ => format!("{} x{count}", gear.name()),
+        };
+        let under = match state {
+            GearState::Readied => "readied for your next attack".to_string(),
+            _ => format!("one use, {}", gear_cost(gear)),
+        };
+        draw_tile_lines(r, &name, &under, ink, fonts, s);
+        if hovered {
+            draw_gear_rules(r, gear, fonts, s);
+        }
+    }
+}
+
+/// A tile's name over a smaller line.
+fn draw_tile_lines(r: Rect, name: &str, under: &str, ink: Color, fonts: &Fonts, s: f32) {
+    let x = r.x + 10.0 * s;
+    let room = r.w - 20.0 * s;
+    let size = fitted(&fonts.body_semibold, name, room, 15.0 * s);
+    draw_text_in(&fonts.body_semibold, name, x, r.y + 17.0 * s, size, ink);
+    let size = fitted(&fonts.body, under, room, 12.0 * s);
+    draw_text_in(
+        &fonts.body,
+        under,
+        x,
+        r.y + 31.0 * s,
+        size,
+        faded(ink, 0.75),
+    );
+}
+
+/// What `gear` does, on a card to the right of its tile.
+fn draw_gear_rules(tile: Rect, gear: Gear, fonts: &Fonts, s: f32) {
+    let w = 260.0 * s;
+    let (rows, size) = fit_rows(&fonts.body, gear.rules(), w - 24.0 * s, 14.0 * s, 4);
+    let h = rows.len() as f32 * 17.0 * s + 18.0 * s;
+    let card = Rect::new(tile.right() + 8.0 * s, tile.y, w, h);
+    shadow(card, 6.0 * s, s);
+    fill_round(card, 6.0 * s, FELT_DARK);
+    stroke_round(card, 6.0 * s, 1.0 * s, EDGE);
+    for (k, row) in rows.iter().enumerate() {
+        let y = card.y + (21.0 + 17.0 * k as f32) * s;
+        draw_text_in(&fonts.body, row, card.x + 12.0 * s, y, size, PARCHMENT);
     }
 }
 
@@ -3746,7 +3827,7 @@ fn draw_market(
             let y = r.y + (45.0 + 17.0 * k as f32) * s;
             draw_text_in(&fonts.body, row, x, y, size, MUTED);
         }
-        let owned = buying.is_some_and(|(_, member)| member.pack.has(ware));
+        let owned = ware.is_lasting() && buying.is_some_and(|(_, m)| m.pack.has(ware));
         let affordable = buying.is_some_and(|(id, _)| at.precipice.can_buy(id, ware));
         let (label, kind) = match (owned, affordable) {
             (true, _) => ("Owned".to_string(), ButtonKind::Off),
@@ -3805,11 +3886,17 @@ fn draw_visitor(
         let color = if roll.died() { CRIMSON_TEXT } else { PARCHMENT };
         paragraph(&recovery_line(roll, visitor), color, 3);
     }
-    let gear: Vec<&str> = (visitor.member.pack.gear.iter())
-        .map(|g| g.name())
-        .collect();
+    let mut gear: Vec<String> = Vec::new();
+    for ware in WARES {
+        let owned = visitor.member.pack.gear.iter().filter(|&&g| g == ware);
+        match owned.count() {
+            0 => {}
+            1 => gear.push(ware.name().to_string()),
+            n => gear.push(format!("{} x{n}", ware.name())),
+        }
+    }
     if !gear.is_empty() {
-        paragraph(&gear.join(", "), GOLD, 2);
+        paragraph(&gear.join(", "), GOLD, 3);
     }
 }
 

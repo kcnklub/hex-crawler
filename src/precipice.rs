@@ -89,11 +89,12 @@ impl Precipice {
         }
     }
 
-    /// Whether visitor `id` has the archeotech for `gear` and does not own it yet.
+    /// Whether visitor `id` has the archeotech for `gear` and a use for it: a second piece of
+    /// lasting gear would do nothing.
     pub fn can_buy(&self, id: UnitId, gear: Gear) -> bool {
         self.visitor(id).is_some_and(|v| {
             let pack = &v.member.pack;
-            pack.archeotech >= gear.price() && !pack.has(gear)
+            pack.archeotech >= gear.price() && !(gear.is_lasting() && pack.has(gear))
         })
     }
 
@@ -191,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_visitor_buys_gear_once_with_their_own_archeotech_and_keeps_the_change() {
+    fn a_visitor_buys_gear_with_their_own_archeotech_and_keeps_the_change() {
         let mut visit = arrive([None; 4], &mut Script(vec![]));
         for v in &mut visit.visitors {
             v.member.pack.gear.clear();
@@ -207,6 +208,9 @@ mod tests {
         visit.visitors[1].member.pack.archeotech = 9;
         visit.buy(2, Gear::ShurikenDiscs);
         assert_eq!(pack(&visit, 2).archeotech, 9, "they have the discs");
+        visit.buy(2, Gear::Wrath);
+        visit.buy(2, Gear::Wrath);
+        assert_eq!(pack(&visit, 2).archeotech, 5, "one-use gear can be doubled");
         visit.buy(0, Gear::ShurikenDiscs);
         visit.buy(5, Gear::ShurikenDiscs);
         assert_eq!(visit.party().len(), 4, "nobody is visitor 0 or 5");

@@ -570,7 +570,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::encounter::{Die, DieRef, UnitId};
+    use crate::encounter::{Bonus, Die, DieRef, UnitId};
 
     /// The host's room code, once its table is open on the relay.
     fn code(session: &Session) -> Option<String> {
@@ -682,6 +682,7 @@ mod tests {
             }],
             selected_die: None,
             destiny_spent: 0,
+            bonus: Bonus::default(),
         };
     }
 
