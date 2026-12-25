@@ -339,7 +339,7 @@ impl Menu {
 }
 
 /// Same scale rule as `HudLayout::new`, so text sizes match the game's.
-fn scale(screen: Vec2) -> f32 {
+pub fn scale(screen: Vec2) -> f32 {
     (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6)
 }
 

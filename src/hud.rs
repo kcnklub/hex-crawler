@@ -15,6 +15,7 @@ use crate::enemy::Card;
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::stats::{Finished, Summary, Tally};
+use crate::table::Step;
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size, whether the log drawer is
@@ -319,29 +320,28 @@ impl HudLayout {
         Some((card, rect))
     }
 
-    /// The end banner. `you_deal` when this window starts the next encounter, which adds the play
-    /// again button beside the stats button.
-    pub fn banner(&self, you_deal: bool) -> Banner {
+    /// The end banner, with a button for each of `steps`, the ones this window's player can take,
+    /// over the stats button.
+    pub fn banner(&self, steps: &[Step]) -> Banner {
         let s = self.scale;
         let centre = self.canvas().stage.center();
-        let card = Rect::new(
-            centre.x - 230.0 * s,
-            centre.y - 127.0 * s,
-            460.0 * s,
-            254.0 * s,
-        );
-        let button = |left: f32| Rect::new(left, card.y + 190.0 * s, 200.0 * s, 44.0 * s);
-        let (play_again, stats_button) = match you_deal {
-            true => (
-                Some(button(centre.x - 210.0 * s)),
-                button(centre.x + 10.0 * s),
-            ),
-            false => (None, button(centre.x - 100.0 * s)),
+        let (row, gap, buttons_top) = (54.0 * s, 10.0 * s, 212.0 * s);
+        let rows = if steps.is_empty() { 1.0 } else { 2.0 };
+        let (w, h) = (460.0 * s, buttons_top + rows * row + gap);
+        let card = Rect::new(centre.x - w / 2.0, centre.y - h / 2.0, w, h);
+        let button = |k: usize, of: usize, row_index: f32| {
+            let width = 210.0 * s;
+            let all = of as f32 * (width + gap) - gap;
+            let left = centre.x - all / 2.0 + k as f32 * (width + gap);
+            let top = card.y + buttons_top + row_index * row;
+            Rect::new(left, top, width, 44.0 * s)
         };
         Banner {
             card,
-            stats_button,
-            play_again,
+            steps: (steps.iter().enumerate())
+                .map(|(k, &step)| (step, button(k, steps.len(), 0.0)))
+                .collect(),
+            stats_button: button(0, 1, rows - 1.0),
         }
     }
 
@@ -405,18 +405,18 @@ impl HudLayout {
         }
     }
 
-    /// What a click at `mouse` does on the end screen of `finished`. `you_deal` as for `banner`.
+    /// What a click at `mouse` does on the end screen of `finished`. `steps` as for `banner`.
     pub fn end_hit(
         &self,
         view: EndView,
         finished: &Finished,
-        you_deal: bool,
+        steps: &[Step],
         mouse: Vec2,
     ) -> Option<EndInput> {
         let EndView::Stats(_) = view else {
-            let banner = self.banner(you_deal);
-            if banner.play_again.is_some_and(|r| r.contains(mouse)) {
-                return Some(EndInput::PlayAgain);
+            let banner = self.banner(steps);
+            if let Some(&(step, _)) = banner.steps.iter().find(|(_, r)| r.contains(mouse)) {
+                return Some(EndInput::Step(step));
             }
             let on = banner.stats_button.contains(mouse);
             return on.then_some(EndInput::Toggle);
@@ -472,8 +472,8 @@ pub enum EndInput {
     Show(StatsPage),
     Next,
     Previous,
-    /// The play again button: deals the next encounter, as R does.
-    PlayAgain,
+    /// A step button, or its key: moves the table on.
+    Step(Step),
 }
 
 impl EndView {
@@ -499,7 +499,7 @@ impl EndView {
             EndInput::Show(page) => EndView::Stats(page),
             EndInput::Next => EndView::Stats(to((at + 1).min(rounds))),
             EndInput::Previous => EndView::Stats(to(at.saturating_sub(1))),
-            EndInput::PlayAgain => self,
+            EndInput::Step(_) => self,
         }
     }
 }
@@ -513,13 +513,14 @@ impl StatsPage {
     }
 }
 
-/// The card over the board's centre when a encounter ends, the button on it that opens the stats,
-/// and the play again button for the window that starts the next encounter.
-#[derive(Clone, Copy, Debug)]
+/// The card over the board's centre when an encounter ends, the step buttons on it, and the button
+/// that opens the stats.
+#[derive(Clone, Debug)]
 pub struct Banner {
     pub card: Rect,
     pub stats_button: Rect,
-    pub play_again: Option<Rect>,
+    /// The step buttons, left to right.
+    pub steps: Vec<(Step, Rect)>,
 }
 
 /// The banner that asks which die pays for the card-first pick: its card, the baseline of its
@@ -1855,49 +1856,53 @@ mod tests {
         }
     }
 
+    const STEPS: [&[Step]; 3] = [&[], &[Step::Return], &[Step::PressOn, Step::Return]];
+
     #[test]
-    fn only_the_window_that_deals_gets_a_play_again_button_on_the_banner() {
+    fn the_end_banner_has_one_button_for_each_step_the_player_can_take() {
         let encounter = finished(3, 2);
         for (w, h) in SIZES {
-            let hud = HudLayout::new(vec2(w, h), false);
-            let banner = hud.banner(true);
-            let again = banner.play_again.unwrap();
-            assert!(banner.card.contains(again.point()), "{w}x{h}");
-            assert!(banner.card.contains(vec2(again.right(), again.bottom())));
-            assert!(!again.overlaps(&banner.stats_button), "{w}x{h}");
-            let hit = hud.end_hit(EndView::Banner, &encounter, true, again.center());
-            assert_eq!(hit, Some(EndInput::PlayAgain), "{w}x{h}");
-
-            assert!(hud.banner(false).play_again.is_none());
-            let theirs = hud.end_hit(EndView::Banner, &encounter, false, again.center());
-            assert_ne!(theirs, Some(EndInput::PlayAgain), "{w}x{h}");
+            for steps in STEPS {
+                let hud = HudLayout::new(vec2(w, h), false);
+                let banner = hud.banner(steps);
+                assert!(hud.canvas().stage.contains(banner.card.point()), "{w}x{h}");
+                let buttons = || banner.steps.iter().map(|&(_, r)| r);
+                let buttons: Vec<Rect> = buttons().chain([banner.stats_button]).collect();
+                for (i, r) in buttons.iter().enumerate() {
+                    assert!(banner.card.contains(r.point()), "{w}x{h}");
+                    assert!(banner.card.contains(vec2(r.right(), r.bottom())));
+                    assert!(buttons[..i].iter().all(|o| !o.overlaps(r)), "{w}x{h}");
+                }
+                let hits: Vec<Option<EndInput>> = (banner.steps.iter())
+                    .map(|(_, r)| hud.end_hit(EndView::Banner, &encounter, steps, r.center()))
+                    .collect();
+                let expected: Vec<_> = steps.iter().map(|&s| Some(EndInput::Step(s))).collect();
+                assert_eq!(hits, expected, "{w}x{h}");
+            }
         }
     }
 
     #[test]
     fn the_stats_button_opens_the_totals_and_closing_returns_to_the_banner() {
         let encounter = finished(3, 2);
-        for (w, h, you_deal) in SIZES
-            .iter()
-            .flat_map(|&(w, h)| [(w, h, false), (w, h, true)])
-        {
+        for (w, h, steps) in (SIZES.iter()).flat_map(|&(w, h)| STEPS.map(|steps| (w, h, steps))) {
             let hud = HudLayout::new(vec2(w, h), false);
-            let banner = hud.banner(you_deal);
+            let banner = hud.banner(steps);
             let button = banner.stats_button;
             assert!(banner.card.contains(button.point()));
             assert!(banner.card.contains(vec2(button.right(), button.bottom())));
-            let opened = hud.end_hit(EndView::Banner, &encounter, you_deal, button.center());
+            let opened = hud.end_hit(EndView::Banner, &encounter, steps, button.center());
             assert_eq!(opened, Some(EndInput::Toggle), "{w}x{h}");
             let view = EndView::Banner.after(EndInput::Toggle, 3);
             assert_eq!(view, EndView::Stats(StatsPage::Total));
             assert_eq!(
-                hud.end_hit(EndView::Banner, &encounter, you_deal, banner.card.point()),
+                hud.end_hit(EndView::Banner, &encounter, steps, banner.card.point()),
                 None
             );
 
             let open = EndView::Stats(StatsPage::Round(1));
             let close = hud.stats_view(&encounter).close.center();
-            let closed = hud.end_hit(open, &encounter, you_deal, close);
+            let closed = hud.end_hit(open, &encounter, steps, close);
             assert_eq!(closed, Some(EndInput::Close));
             assert_eq!(open.after(EndInput::Close, 3), EndView::Banner);
             assert_eq!(open.after(EndInput::Toggle, 3), EndView::Banner);
@@ -1932,7 +1937,7 @@ mod tests {
                     assert!(card.contains(tab.point()) && tab.right() <= card.right());
                     assert!(tab.intersect(stats.close).is_none(), "{w}x{h} {rounds}");
                     let view = EndView::Stats(StatsPage::Total);
-                    let hit = hud.end_hit(view, &encounter, false, tab.center());
+                    let hit = hud.end_hit(view, &encounter, &[], tab.center());
                     assert_eq!(hit, Some(EndInput::Show(page)), "{w}x{h} {rounds}");
                     assert_eq!(view.after(hit.unwrap(), rounds), EndView::Stats(page));
                 }

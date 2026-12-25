@@ -294,23 +294,56 @@ pub enum Health {
     Enemy(usize),
 }
 
-/// An explorer going into an encounter, with the wounds they bring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What an explorer carries from one encounter to the next.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pack {
+    /// What the archeotech they found and have not spent is worth.
+    pub archeotech: u32,
+}
+
+/// One explorer of the party between encounters. Their place in the party gives their unit id,
+/// from 1, so they keep it from one encounter to the next.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub kind: Kind,
     pub wounds: Wounds,
+    pub pack: Pack,
+    /// Removed from the board earlier in this expedition, and out of it until Precipice.
+    pub removed: bool,
 }
 
 impl Member {
-    /// A fresh party: `party`'s explorers with no wounds.
+    /// An explorer with no wounds who carries nothing.
+    pub fn new(kind: Kind) -> Member {
+        Member {
+            kind,
+            wounds: Wounds::default(),
+            pack: Pack::default(),
+            removed: false,
+        }
+    }
+
+    /// `party`'s explorers, all new.
     pub fn fresh(party: Party, rng: &mut impl Rng) -> Vec<Member> {
         let deal = party.deal(rng).into_iter();
-        deal.map(|c| Member {
-            kind: Kind::Character(c),
-            wounds: Wounds::default(),
-        })
-        .collect()
+        deal.map(|c| Member::new(Kind::Character(c))).collect()
     }
+}
+
+/// What the archeotech an explorer finds is worth, by the d6 rolled for it.
+fn archeotech_worth(roll: u8) -> u32 {
+    match roll {
+        ..=4 => 1,
+        5 => 2,
+        _ => 3,
+    }
+}
+
+/// The archeotech one explorer found after a won encounter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Find {
+    pub unit: UnitId,
+    pub worth: u32,
 }
 
 /// The wounds an explorer has taken. Each one, of either kind, costs an action die. The
@@ -566,6 +599,12 @@ pub struct Encounter {
     pub log: Vec<LogLine>,
     pub strikes: Vec<Strike>,
     pub threat: Threat,
+    /// What each explorer carries, by unit id. An explorer removed from the board keeps theirs.
+    pub packs: BTreeMap<UnitId, Pack>,
+    /// The explorers removed from the board, as they were when removed.
+    pub fallen: Vec<Unit>,
+    /// The archeotech found after a victory. Empty until then.
+    pub finds: Vec<Find>,
     /// Seconds the roll banner still needs to play every strike so far. Enemy timers wait
     /// until it is 0. Host only, like the enemy timer.
     #[serde(skip)]
@@ -576,25 +615,30 @@ pub struct Encounter {
 }
 
 impl Encounter {
-    /// A fresh board with `party` at one end and two to four enemy groups on it.
+    /// A fresh board with `party`, without its removed members, at one end and two to four
+    /// enemy groups on it.
     pub fn new(party: &[Member], rng: &mut impl Rng) -> Encounter {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
-        let kinds: Vec<Kind> = party.iter().map(|m| m.kind).collect();
+        let standing: Vec<(&Member, UnitId)> = (party.iter().zip(1..))
+            .filter(|(m, _)| !m.removed)
+            .collect();
+        let kinds: Vec<Kind> = standing.iter().map(|(m, _)| m.kind).collect();
         let enemies: Vec<Kind> = (0..count)
             .map(|_| Kind::Enemy(enemy::CARDS.pick(rng)))
             .collect();
         let Deployment { explorers, groups } = Deployment::place(
             &board,
-            party.len(),
+            standing.len(),
             &vec![GROUP_SIZE; count],
             spawn_gap(&kinds, &enemies),
             rng,
         );
-        let explorers = explorers.into_iter().zip(party).map(|(h, m)| Unit {
+        let explorers = (explorers.into_iter().zip(&standing)).map(|(h, &(m, id))| Unit {
             health: Health::Explorer(m.wounds),
-            ..Unit::new(0, m.kind, h)
+            ..Unit::new(id, m.kind, h)
         });
+        let first_enemy_id = party.len() as UnitId + 1;
         let enemies = groups
             .into_iter()
             .zip(enemies)
@@ -603,13 +647,15 @@ impl Encounter {
                 hexes
                     .into_iter()
                     .map(move |h| Unit::new(0, kind, h).in_group(g))
-            });
-        let units = explorers
-            .chain(enemies)
-            .zip(1..)
-            .map(|(u, id)| Unit { id, ..u })
+            })
+            .zip(first_enemy_id..)
+            .map(|(u, id)| Unit { id, ..u });
+        let units = explorers.chain(enemies).collect();
+        let mut encounter = Encounter::with_units(board, units, rng);
+        encounter.packs = (standing.iter())
+            .map(|&(m, id)| (id, m.pack.clone()))
             .collect();
-        Encounter::with_units(board, units, rng)
+        encounter
     }
 
     pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Encounter {
@@ -627,6 +673,10 @@ impl Encounter {
                 u.pos
             );
         }
+        let packs = (units.iter())
+            .filter(|u| stats(u.kind).side() == Side::Explorers)
+            .map(|u| (u.id, Pack::default()))
+            .collect();
         let mut encounter = Encounter {
             board,
             units,
@@ -640,6 +690,9 @@ impl Encounter {
             log: Vec::new(),
             strikes: Vec::new(),
             threat: Threat::default(),
+            packs,
+            fallen: Vec::new(),
+            finds: Vec::new(),
             dice_showing: 0.0,
             events: Vec::new(),
         };
@@ -685,6 +738,16 @@ impl Encounter {
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
         self.units.iter().find(|u| u.id == id)
+    }
+
+    /// The ids of the explorers on the board, lowest first.
+    pub fn explorers(&self) -> Vec<UnitId> {
+        let mut ids: Vec<UnitId> = (self.units.iter())
+            .filter(|u| stats(u.kind).side() == Side::Explorers)
+            .map(|u| u.id)
+            .collect();
+        ids.sort();
+        ids
     }
 
     pub fn stacks(&self) -> BTreeMap<Hex, Vec<&Unit>> {
@@ -855,11 +918,12 @@ impl Encounter {
         };
     }
 
-    fn outcome_reached(&mut self) -> bool {
+    fn outcome_reached(&mut self, rng: &mut impl Rng) -> bool {
         let left = |side| self.units.iter().any(|u| stats(u.kind).side() == side);
         if !left(Side::Enemies) {
-            self.end(Ending::Victory);
             self.say("All enemies destroyed. Victory!".into());
+            self.find_archeotech(rng);
+            self.end(Ending::Victory);
         } else if !left(Side::Explorers) {
             self.end(Ending::Defeat);
             self.say("All explorers have fallen. Defeat.".into());
@@ -869,13 +933,32 @@ impl Encounter {
         true
     }
 
+    /// Every explorer still standing finds archeotech.
+    pub(crate) fn find_archeotech(&mut self, rng: &mut impl Rng) {
+        for unit in self.explorers() {
+            let roll = rng.d6();
+            let worth = archeotech_worth(roll);
+            self.packs.entry(unit).or_default().archeotech += worth;
+            self.finds.push(Find { unit, worth });
+            self.events.push(Event::ArcheotechFound {
+                unit: self.who(unit),
+                roll,
+                worth,
+            });
+            let label = self.unit(unit).expect("a living explorer").label();
+            self.say(format!(
+                "{label} finds archeotech worth {worth} (rolled {roll})"
+            ));
+        }
+    }
+
     pub(crate) fn end(&mut self, outcome: Ending) {
         self.events.push(Event::Ended { outcome });
         self.phase = Phase::Over(Finished::new(outcome, &self.events));
     }
 
     fn advance(&mut self, rng: &mut impl Rng) {
-        if self.outcome_reached() {
+        if self.outcome_reached(rng) {
             return;
         }
         let turn = self.round.order[self.round.index];
@@ -1191,7 +1274,7 @@ impl Encounter {
                         self.strike(user, victim, attack, dice, volley.reroll_misses, rng);
                     }
                 }
-                self.outcome_reached();
+                self.outcome_reached(rng);
             }
             Effect::Heal { wounds, reach } => {
                 let label = self.unit(user).unwrap().label();
@@ -1330,7 +1413,9 @@ impl Encounter {
             unreachable!("only explorers take wounds")
         };
         if w.taken() >= max {
-            self.units.retain(|u| u.id != id);
+            let at = self.units.iter().position(|u| u.id == id).unwrap();
+            let removed = self.units.remove(at);
+            self.fallen.push(removed);
             self.events.push(Event::Destroyed { unit, by });
             self.say(format!(
                 "{label} has no wounds left and is removed from the board"
@@ -1528,13 +1613,10 @@ mod tests {
         };
         let party = [
             Member {
-                kind: Kind::Explorer,
                 wounds,
+                ..Member::new(Kind::Explorer)
             },
-            Member {
-                kind: Kind::Explorer,
-                wounds: Wounds::default(),
-            },
+            Member::new(Kind::Explorer),
         ];
         let encounter = Encounter::new(&party, &mut Lcg(7));
         let explorers: Vec<Health> = (encounter.units.iter())
@@ -1548,6 +1630,44 @@ mod tests {
                 Health::Explorer(Wounds::default())
             ]
         );
+    }
+
+    #[test]
+    fn a_win_gives_each_explorer_standing_archeotech_by_their_own_roll() {
+        for (roll, worth) in [(1, 1), (4, 1), (5, 2), (6, 3)] {
+            let units = vec![
+                Unit::new(1, Kind::Explorer, h(0)),
+                Unit::new(2, Kind::Explorer, h(1)),
+                Unit::new(3, Kind::Explorer, h(2)),
+                Unit::new(4, Kind::DRONE, h(5)),
+            ];
+            let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+            encounter.packs.get_mut(&1).unwrap().archeotech = 10;
+            while encounter.unit(2).is_some() {
+                encounter.wound(2, Wound::Normal, 4);
+            }
+            encounter.wound_enemy(4, 99, 1);
+            assert!(encounter.outcome_reached(&mut Script(vec![roll - 1, 4])));
+            assert_eq!(encounter.outcome(), Some(Ending::Victory));
+            let carried: Vec<u32> = encounter.packs.values().map(|p| p.archeotech).collect();
+            assert_eq!(carried, [10 + worth, 0, 2], "a {roll}, then a 5");
+        }
+    }
+
+    #[test]
+    fn a_defeat_finds_nothing() {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(5)),
+        ];
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        while encounter.unit(1).is_some() {
+            encounter.wound(1, Wound::Grievous, 2);
+        }
+        assert!(encounter.outcome_reached(&mut Script(vec![5, 5])));
+        assert_eq!(encounter.outcome(), Some(Ending::Defeat));
+        assert_eq!(encounter.packs[&1].archeotech, 0);
+        assert_eq!(encounter.fallen[0].wounds().unwrap().grievous, 4);
     }
 
     /// An encounter on a straight corridor where explorer 1 is active with the given dice.

@@ -19,7 +19,7 @@ and the stats card.
      window.
    - It runs under `xvfb-run` when installed (Arch package `xorg-server-xvfb`). Otherwise it
      opens a normal window for about a second per shot. `--window` forces that.
-   - `--all-screens` adds `screen-menu`, `screen-join`, `screen-select`, `screen-lobby`,
+   - `--all-screens` adds `screen-menu`, `screen-join`, `screen-select`, `screen-lobby`, `screen-precipice`,
      `screen-play-die` (own die 1 selected, so the ready ability cards are raised),
      `screen-play-card` (card 1 chosen card first, so the board lights its targets),
      `screen-play-pay` (card 1 and its first target chosen, so the pay banner lists the dice),
@@ -49,10 +49,10 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_SHOT=<path.png>` saves the Play screen, HUD included, and quits. With
   `HEX_CRAWLER_SCREEN` it saves that screen instead.
 - `HEX_CRAWLER_SIZE=<w>x<h>` opens the window at that size.
-- `HEX_CRAWLER_SCREEN=menu|join|select|lobby` opens that screen instead of a solo game. `join`
-  is the menu with the address box open. `select`
-  has the first two roster explorers picked, the second shown in detail. `lobby` hosts on a
-  free port.
+- `HEX_CRAWLER_SCREEN=menu|join|select|lobby|precipice` opens that screen instead of a solo
+  game. `join` is the menu with the address box open. `select` has the first two roster
+  explorers picked, the second shown in detail. `lobby` hosts on a free port. `precipice` is a
+  solo party home from one win, its second explorer removed and rolled for.
 - `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the ability
   cards show each one's state.
 - `HEX_CRAWLER_CARD=<n>[,target]` chooses ability card n, from 0, card first once an
