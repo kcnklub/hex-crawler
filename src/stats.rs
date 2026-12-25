@@ -48,11 +48,11 @@ pub enum Event {
         roll: u8,
         action: String,
     },
-    /// `destiny` is true when the die spent was a Destiny die.
+    /// `die` is `None` for a free action. `destiny` is true when the die spent was a Destiny die.
     AbilityUsed {
         unit: Who,
         ability: String,
-        die: u8,
+        die: Option<u8>,
         destiny: bool,
     },
     /// One attack roll, with the outcome that stands after any re-roll.
@@ -93,6 +93,12 @@ pub enum Event {
     },
     ThreatRaised {
         level: u8,
+    },
+    /// A piece of one-use gear used up, and whether a Destiny die paid for it.
+    GearUsed {
+        unit: Who,
+        gear: String,
+        destiny: bool,
     },
     /// The archeotech an explorer found after a victory, and the d6 rolled for it.
     ArcheotechFound {
@@ -263,6 +269,10 @@ impl Tally {
                 let kind = self.of(unit);
                 *kind.abilities.entry(ability.clone()).or_default() += 1;
                 kind.destiny_dice_spent += u32::from(*destiny);
+                self.destiny_dice_spent += u32::from(*destiny);
+            }
+            Event::GearUsed { unit, destiny, .. } => {
+                self.of(unit).destiny_dice_spent += u32::from(*destiny);
                 self.destiny_dice_spent += u32::from(*destiny);
             }
             Event::Attacked {
@@ -455,7 +465,7 @@ mod tests {
             Event::AbilityUsed {
                 unit: janus(),
                 ability: "Rapier".into(),
-                die: 6,
+                die: Some(6),
                 destiny: false,
             },
             Event::Attacked {
@@ -479,7 +489,7 @@ mod tests {
             Event::AbilityUsed {
                 unit: janus(),
                 ability: "Rapier".into(),
-                die: 5,
+                die: Some(5),
                 destiny: true,
             },
             Event::Attacked {
@@ -522,7 +532,7 @@ mod tests {
             Event::AbilityUsed {
                 unit: janus(),
                 ability: "Heal".into(),
-                die: 2,
+                die: Some(2),
                 destiny: false,
             },
             Event::Healed {
@@ -533,7 +543,7 @@ mod tests {
             Event::AbilityUsed {
                 unit: janus(),
                 ability: "Rapier".into(),
-                die: 3,
+                die: Some(3),
                 destiny: false,
             },
             Event::Attacked {

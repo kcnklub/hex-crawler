@@ -200,9 +200,7 @@ mod tests {
     use super::*;
     use crate::attack::ActionDie;
     use crate::drone::Threat;
-    use crate::encounter::{Before, Kind, Phase, Unit};
-    use crate::hex::Hex;
-    use crate::negavolt;
+    use crate::encounter::{Before, Phase};
 
     fn attack(face: u8, set_aside: Option<u8>, reroll: bool) -> Throw {
         let outcome = ActionDie::D8.outcome(face);
@@ -221,7 +219,7 @@ mod tests {
             die: ActionDie::D8,
             throws,
             before: Before {
-                victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),
+                units: Vec::new(),
                 log: 0,
                 phase: Phase::Over(crate::stats::Finished::new(
                     crate::stats::Ending::Defeat,

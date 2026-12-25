@@ -70,10 +70,32 @@ takes their place. If it shows more, they come back healed with everything they 
 Then spend archeotech at the market. Each explorer spends only their own. Yours is outlined in
 gold; click another of your explorers to buy for them. What you do not spend, they keep.
 
+Lasting gear is the explorer's until they die:
+
 | Gear | Cost | What it does |
 |---|---|---|
 | Auto-Response Reflex Enhancer | 7 | Each turn, the explorer re-rolls every 1 in their action dice, once. |
 | Shuriken Discs | 3 | A new attack card, once a round, for any die. It reaches 2 or 3 hexes and rolls a d8. A hit does 3 damage, the same as a crit. |
+
+One-use gear is gone once used. You can buy more than one of each:
+
+| Gear | Cost | Takes | What it does |
+|---|---|---|---|
+| Focusing Iris | 4 | no die | Your next attack also gives every other enemy in the target's hex the wounds it gives the target. |
+| Incantation: Resolve | 2 | any die | Heals 1 normal wound, then you move for free. |
+| Incantation: Wrath | 2 | a 4 or more | You move for free, then attack for free. |
+| Condemnor Round | 2 | no die | If your next attack wounds its target, it gives 1 more wound. |
+| Hyskian Syn Injector | 1 | no die | You move for free. |
+
+In an encounter, one-use gear shows as tiles down the left edge on its owner's turn. Click a tile
+to use it. If it takes a die, the selected one pays, or you pick one from the banner. The Iris
+and the Round turn gold: your next attack this turn uses them up, even if it misses. Click one
+again to put it back.
+
+A free move or attack takes no die and comes before anything else you do. Click where to move or
+whom to attack, or click the gold tile to skip it. A free move uses the explorer's Move card, so
+it is never UR-025's Rush. A free attack with a weapon that does more on higher dice counts as
+the lowest die that pays for it.
 
 Click **Begin expedition** or press Enter to set out again. Your party and what it carries last
 as long as the table is open: leaving the table starts you over.

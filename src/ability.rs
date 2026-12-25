@@ -360,9 +360,12 @@ pub const EXPLORER_ATTACK: Attack = Attack {
     volleys: &[],
 };
 
+/// The name of the move every explorer has. UR-025's Rush also moves, but is not a Move.
+pub const MOVE_NAME: &str = "Move";
+
 pub const fn move_up_to(max_distance: u32) -> Ability {
     Ability {
-        name: "Move",
+        name: MOVE_NAME,
         min_die: 1,
         effect: Effect::Move { max_distance },
     }

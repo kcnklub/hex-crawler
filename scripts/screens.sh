@@ -97,7 +97,8 @@ if [[ -n $all_screens ]]; then
   shoot screen-play-hover-blocked "play, card 3 hovered with no die selected" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_CARD_HOVER=2
   shoot screen-play-gear "play, an explorer with gear" "${common[@]}" \
-    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_GEAR=1 HEX_CRAWLER_CARD_HOVER=4
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_GEAR=1 HEX_CRAWLER_DIE=0 \
+    HEX_CRAWLER_SEED=2
   shoot screen-play-log "play, log drawer open and scrolled up 3 rows" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_OPEN=1 HEX_CRAWLER_LOG_SCROLL=3
   for end in victory defeat; do

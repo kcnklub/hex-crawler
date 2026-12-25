@@ -331,7 +331,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encounter::{Die, Health, Side, Wound, Wounds, stats};
+    use crate::encounter::{Bonus, Die, Health, Side, Wound, Wounds, stats};
     use crate::rng::doubles::{Lcg, Script};
 
     fn begin(table: &mut Table, seed: u64) {
@@ -384,6 +384,7 @@ mod tests {
             }],
             selected_die: None,
             destiny_spent: 0,
+            bonus: Bonus::default(),
         };
     }
 
