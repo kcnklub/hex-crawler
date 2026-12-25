@@ -12,7 +12,7 @@ use crate::encounter::UnitId;
 use crate::hex::Hex;
 use crate::hud::ABILITY_KEYS;
 
-/// The most abilities one explorer can have; the HUD has one ability key for each.
+/// The most abilities one explorer can have of their own.
 pub const MAX_ABILITIES: usize = 5;
 
 /// Something an explorer can do by spending one action die of at least `min_die`.
@@ -85,7 +85,7 @@ impl Cost {
     }
 }
 
-/// One loadout ability's rules as values, ready to draw. Derived from the ability's data, so it
+/// One ability's rules as values, ready to draw. Derived from the ability's data, so it
 /// says the same as `Ability::rules_lines`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
@@ -94,6 +94,7 @@ pub struct Facts {
     pub key: &'static str,
     pub cost: Cost,
     pub effect: EffectFacts,
+    pub once_a_round: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,7 +178,7 @@ impl Ability {
         die >= self.min_die
     }
 
-    /// This ability's facts when it sits in loadout slot `slot`.
+    /// This ability's facts when it is card `slot` of a hand.
     pub fn facts(self, slot: usize) -> Facts {
         Facts {
             name: self.name,
@@ -188,6 +189,7 @@ impl Ability {
                 Effect::Attack(attack) => EffectFacts::Attack(attack_facts(attack)),
                 Effect::Heal { wounds, reach } => EffectFacts::Heal { wounds, reach },
             },
+            once_a_round: false,
         }
     }
 
@@ -318,10 +320,6 @@ impl Loadout {
 
     pub fn abilities(self) -> &'static [Ability] {
         self.abilities
-    }
-
-    pub fn get(self, index: usize) -> Option<&'static Ability> {
-        self.abilities.get(index)
     }
 
     /// The longest move in the loadout, or 0 without one.

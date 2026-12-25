@@ -18,6 +18,7 @@ mod enemy_sheet;
 mod enemy_turn;
 mod expedition;
 mod floor;
+mod gear;
 mod hex;
 mod hud;
 mod lighting;
@@ -42,8 +43,10 @@ mod walls;
 
 use attack::{ActionDie, Outcome};
 use encounter::{
-    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, Wound, stats,
+    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, UnitId, Wound,
+    stats,
 };
+use gear::WARES;
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
     HudLayout, LogFeed, LogScroll, StatsPage, ability_states,
@@ -53,7 +56,7 @@ use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
     SelectLayout, Start, default_name, parse_args,
 };
-use precipice_layout::PrecipiceLayout;
+use precipice_layout::{PrecipiceHit, PrecipiceLayout};
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
     draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_precipice, draw_select, draw_world,
@@ -258,6 +261,7 @@ async fn play() {
         "HEX_CRAWLER_ATTACK",
         "HEX_CRAWLER_CARD",
         "HEX_CRAWLER_DIE",
+        "HEX_CRAWLER_GEAR",
         "HEX_CRAWLER_END",
         "HEX_CRAWLER_HOVER",
         "HEX_CRAWLER_LOG_OPEN",
@@ -328,6 +332,13 @@ async fn play() {
             && let Some(encounter) = session.solo_encounter_mut()
         {
             stack_first_two(encounter);
+        }
+        // `HEX_CRAWLER_GEAR`: every explorer owns everything the market sells.
+        if std::env::var("HEX_CRAWLER_GEAR").is_ok()
+            && let Some(encounter) = session.solo_encounter_mut()
+        {
+            let packs = encounter.packs.values_mut();
+            packs.for_each(|pack| pack.gear = WARES.to_vec());
         }
         if screen_hook.as_deref() == Some("precipice") {
             come_home(&mut session);
@@ -469,7 +480,7 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
 }
 
 /// For `HEX_CRAWLER_SCREEN=precipice`: the solo party wins its encounter, with the second
-/// explorer removed by grievous wounds, and goes to Precipice.
+/// explorer removed by grievous wounds, and goes to Precipice with archeotech to spend.
 fn come_home(session: &mut Session) {
     let Some(encounter) = session.solo_encounter_mut() else {
         return;
@@ -482,7 +493,11 @@ fn come_home(session: &mut Session) {
     }
     encounter.find_archeotech(&mut MacroRng);
     encounter.end(Ending::Victory);
+    for (pack, archeotech) in encounter.packs.values_mut().zip([12, 4, 2, 3]) {
+        pack.archeotech = archeotech;
+    }
     session.take(Step::Return);
+    session.buy(1, gear::Gear::ShurikenDiscs);
 }
 
 /// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
@@ -854,6 +869,8 @@ async fn run_table(
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut precipice_frames = 0;
+    // The explorer clicked at Precipice, from 0, to buy for.
+    let mut buyer = None;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
@@ -916,6 +933,7 @@ async fn run_table(
         }
         let hud = HudLayout::new(vec2(screen_width(), screen_height()), log_open);
         let mut step = None;
+        let mut bought = None;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
@@ -941,10 +959,17 @@ async fn run_table(
             Screen::Precipice(at) => {
                 draw_backdrop(scenery, hud.screen, get_time());
                 let layout = PrecipiceLayout::new(hud.screen);
-                let on_begin = layout.begin.contains(cursor);
-                let begin = clicked && on_begin || is_key_pressed(KeyCode::Enter);
+                let hover = layout.hit(cursor);
+                let click = hover.filter(|_| clicked);
+                let begin = click == Some(PrecipiceHit::Begin) || is_key_pressed(KeyCode::Enter);
                 step = (at.control == Control::You && begin).then_some(Step::Begin);
-                draw_precipice(&at, &layout, on_begin, art, fonts);
+                if let Some(PrecipiceHit::Visitor(visitor)) = click {
+                    buyer = Some(visitor);
+                }
+                if let (Some(PrecipiceHit::Buy(ware)), Some(buyer)) = (click, at.buyer(buyer)) {
+                    bought = Some((buyer as UnitId + 1, WARES[ware]));
+                }
+                draw_precipice(&at, &layout, at.buyer(buyer), hover, art, fonts);
                 precipice_frames += 1;
                 if let Some(path) = &shot
                     && precipice_frames == SHOT_FRAME
@@ -993,8 +1018,7 @@ async fn run_table(
                     .filter(|_| yours);
                 let states = ability_states(encounter, &encounter.uses(), pick, hovered_card);
                 let cards = (drawn_encounter.shown_explorer())
-                    .and_then(|e| stats(e.kind).loadout())
-                    .map_or(0, |l| l.abilities().len());
+                    .map_or(0, |e| drawn_encounter.hand_of(e).len());
                 let raise: Vec<bool> = (0..cards)
                     .map(|i| {
                         let state = states.get(i);
@@ -1159,6 +1183,9 @@ async fn run_table(
         }
         if let Some(command) = command {
             session.submit(command);
+        }
+        if let Some((unit, gear)) = bought {
+            session.buy(unit, gear);
         }
         if let Some(step) = step {
             session.take(step);

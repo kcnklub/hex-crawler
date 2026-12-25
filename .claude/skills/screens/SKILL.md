@@ -25,6 +25,7 @@ and the stats card.
      `screen-play-pay` (card 1 and its first target chosen, so the pay banner lists the dice),
      `screen-play-hover` and `screen-play-hover-blocked` (cards 1 and 3 hovered with no die
      selected, so one glows playable and the other shows why it is not),
+     `screen-play-gear` (an explorer with everything the market sells, the Shuriken Discs hovered),
      `screen-play-log` (log drawer open, scrolled up 3 rows), `screen-victory`, `screen-defeat`,
      `screen-stats` (a victory's stats, whole game) and `screen-stats-round` (a defeat's stats,
      round 2) after the pose shots.
@@ -52,12 +53,14 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_SCREEN=menu|join|select|lobby|precipice` opens that screen instead of a solo
   game. `join` is the menu with the address box open. `select` has the first two roster
   explorers picked, the second shown in detail. `lobby` hosts on a free port. `precipice` is a
-  solo party home from one win, its second explorer removed and rolled for.
+  solo party home from one win with archeotech to spend, its second explorer removed and rolled
+  for.
 - `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the ability
   cards show each one's state.
 - `HEX_CRAWLER_CARD=<n>[,target]` chooses ability card n, from 0, card first once an
   explorer is active. With `target` it also chooses the card's first target, so the pay
   banner opens.
+- `HEX_CRAWLER_GEAR` gives every explorer everything the market at Precipice sells.
 - `HEX_CRAWLER_LOG_OPEN` starts with the log drawer open.
 - `HEX_CRAWLER_END=victory|defeat` starts the solo game already over, to see the banner. It
   first records three rounds of made-up attacks, wounds and a heal by the units on the board,

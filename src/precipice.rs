@@ -1,13 +1,14 @@
 //! Precipice, the station the party returns to between expeditions. Everyone's wounds heal,
 //! grievous ones too. An explorer removed during the expedition first makes a recovery roll:
-//! some die and a new explorer takes their place. Pure; table.rs decides when the party arrives
-//! and leaves.
+//! some die and a new explorer takes their place. Then each can spend their archeotech on gear at
+//! the market. Pure; table.rs decides when the party arrives and leaves, and who may buy.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::encounter::{Kind, Member, UnitId, Wounds, stats};
+use crate::gear::Gear;
 use crate::rng::Rng;
 use crate::roster::{Character, ROSTER};
 
@@ -88,6 +89,29 @@ impl Precipice {
         }
     }
 
+    /// Whether visitor `id` has the archeotech for `gear` and does not own it yet.
+    pub fn can_buy(&self, id: UnitId, gear: Gear) -> bool {
+        self.visitor(id).is_some_and(|v| {
+            let pack = &v.member.pack;
+            pack.archeotech >= gear.price() && !pack.has(gear)
+        })
+    }
+
+    /// Visitor `id` pays for `gear` with their own archeotech and keeps the change. Does nothing
+    /// when they cannot buy it.
+    pub fn buy(&mut self, id: UnitId, gear: Gear) {
+        if !self.can_buy(id, gear) {
+            return;
+        }
+        let pack = &mut self.visitors[id as usize - 1].member.pack;
+        pack.archeotech -= gear.price();
+        pack.gear.push(gear);
+    }
+
+    fn visitor(&self, id: UnitId) -> Option<&Visitor> {
+        self.visitors.get((id as usize).checked_sub(1)?)
+    }
+
     pub fn party(&self) -> Vec<Member> {
         self.visitors.iter().map(|v| v.member.clone()).collect()
     }
@@ -120,7 +144,10 @@ mod tests {
                     normal: 1,
                     grievous: grievous.unwrap_or(1),
                 },
-                pack: Pack { archeotech: 5 },
+                pack: Pack {
+                    archeotech: 5,
+                    gear: vec![Gear::ShurikenDiscs],
+                },
                 removed: grievous.is_some(),
             })
             .collect()
@@ -161,6 +188,28 @@ mod tests {
             !one.visitors[0].recovery.as_ref().unwrap().died(),
             "no grievous wound never kills"
         );
+    }
+
+    #[test]
+    fn a_visitor_buys_gear_once_with_their_own_archeotech_and_keeps_the_change() {
+        let mut visit = arrive([None; 4], &mut Script(vec![]));
+        for v in &mut visit.visitors {
+            v.member.pack.gear.clear();
+        }
+        let pack = |visit: &Precipice, id: usize| visit.visitors[id - 1].member.pack.clone();
+        visit.buy(2, Gear::ReflexEnhancer);
+        assert_eq!(pack(&visit, 2).archeotech, 5, "7 is more than they have");
+        visit.buy(2, Gear::ShurikenDiscs);
+        assert_eq!(pack(&visit, 2).archeotech, 2);
+        assert_eq!(pack(&visit, 2).gear, [Gear::ShurikenDiscs]);
+        assert_eq!(pack(&visit, 1).archeotech, 5, "nobody else pays");
+
+        visit.visitors[1].member.pack.archeotech = 9;
+        visit.buy(2, Gear::ShurikenDiscs);
+        assert_eq!(pack(&visit, 2).archeotech, 9, "they have the discs");
+        visit.buy(0, Gear::ShurikenDiscs);
+        visit.buy(5, Gear::ShurikenDiscs);
+        assert_eq!(visit.party().len(), 4, "nobody is visitor 0 or 5");
     }
 
     #[test]

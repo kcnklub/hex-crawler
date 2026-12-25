@@ -13,7 +13,7 @@ Encounters played one after another by one party, until the players return to Pr
 _Avoid_: run, series
 
 **Precipice**:
-The station the party returns to between expeditions. Everyone's wounds heal there, grievous ones too. An explorer removed during the expedition makes a recovery roll first. `Precipice` in precipice.rs.
+The station the party returns to between expeditions. Everyone's wounds heal there, grievous ones too. An explorer removed during the expedition makes a recovery roll first. Then each can buy gear at the market. `Precipice` in precipice.rs.
 _Avoid_: hub, base, town, shop
 
 **Recovery roll**:
@@ -21,11 +21,19 @@ The d20 rolled at Precipice for each explorer removed during the expedition. The
 _Avoid_: death roll, save
 
 **Archeotech**:
-What explorers find in the Blackstone Fortress. After a won encounter each explorer still standing rolls a d6 for theirs: 1 to 4 is worth 1, 5 is worth 2 and 6 is worth 3. An explorer keeps their own from one expedition to the next.
+What explorers find in the Blackstone Fortress. After a won encounter each explorer still standing rolls a d6 for theirs: 1 to 4 is worth 1, 5 is worth 2 and 6 is worth 3. An explorer keeps their own from one expedition to the next, until they spend it on gear.
 _Avoid_: loot, gold, money
 
+**Gear**:
+A card an explorer buys at the market with their own archeotech and keeps until they die. It changes one of their rolls or adds a card to their hand. `Gear` in gear.rs.
+_Avoid_: item, resource, equipment, upgrade
+
+**Market**:
+Where explorers buy gear at Precipice. It sells every piece of gear and never runs out.
+_Avoid_: shop, store, ship
+
 **Pack**:
-What one explorer carries from one encounter to the next. `Pack` in encounter.rs.
+What one explorer carries from one encounter to the next: their archeotech and their gear. `Pack` in encounter.rs.
 _Avoid_: inventory, bag
 
 **Vitality roll**:

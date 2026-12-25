@@ -20,6 +20,7 @@ use crate::encounter::{
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
+use crate::gear::WARES;
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
@@ -30,7 +31,7 @@ use crate::menu::{
     SelectLayout,
 };
 use crate::precipice::{RecoveryRoll, Visitor};
-use crate::precipice_layout::PrecipiceLayout;
+use crate::precipice_layout::{PrecipiceHit, PrecipiceLayout};
 use crate::roll_banner::{self, Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{AtPrecipice, Lobby, Play};
@@ -315,14 +316,12 @@ pub fn draw_world(
     lighting.end();
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
-    let abilities = encounter
-        .active_loadout()
-        .map_or(&[][..], |l| l.abilities());
+    let hand = encounter.active_hand();
     let mut marked = HashSet::new();
     let marks: Vec<(Target, Color)> = uses
         .iter()
         .filter(|u| marked.insert(u.target))
-        .map(|u| (u.target, hint_color(abilities[u.ability].effect)))
+        .map(|u| (u.target, hint_color(hand[u.ability].ability.effect)))
         .collect();
     for &(target, color) in &marks {
         if let Target::Hex(h) = target {
@@ -1406,7 +1405,7 @@ fn draw_help(hud: &HudLayout, fonts: &Fonts) {
     let items = [
         ("1-4", "dice"),
         ("Space", "end turn"),
-        ("Z-B", "hold for another ability"),
+        ("Z-N", "hold for another ability"),
         ("RMB", "orbit"),
     ];
     let size = 13.0 * s;
@@ -1472,10 +1471,10 @@ fn draw_hand(
     let acting = encounter.active_unit() == Some(explorer.id);
     draw_medallion(explorer, hud, art, fonts, acting);
     draw_dice(encounter, hud, fonts);
-    let Some(loadout) = stats(explorer.kind).loadout() else {
-        return;
-    };
-    let facts = loadout.facts();
+    let hand = encounter.hand_of(explorer);
+    let facts: Vec<Facts> = (hand.iter().enumerate())
+        .map(|(slot, card)| card.facts(slot))
+        .collect();
     let states = ability_states(encounter, &encounter.uses(), pick, hovered_card);
     let cards = hud.ability_cards();
     for (i, (f, rect)) in facts.iter().zip(cards).enumerate() {
@@ -2136,7 +2135,9 @@ fn draw_cost_die(at: Rect, cost: Cost, state: AbilityState, fonts: &Fonts, s: f3
     let (face, ink) = match state {
         AbilityState::TooLow => (CRIMSON, PARCHMENT),
         AbilityState::Ready | AbilityState::Chosen => (GOLD, INK),
-        AbilityState::NoDieSelected | AbilityState::NoTarget => (PARCHMENT, INK),
+        AbilityState::NoDieSelected | AbilityState::NoTarget | AbilityState::UsedUp => {
+            (PARCHMENT, INK)
+        }
     };
     let rad = 0.2 * at.w;
     shadow(at, rad, 0.5 * s);
@@ -2250,6 +2251,10 @@ pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts,
         }
     }
     let foot = face.bottom() - 8.0 * s;
+    if f.once_a_round {
+        let (x, y) = (body.center().x, foot - 20.0 * s);
+        text_centered(&fonts.body_semibold, "once a round", x, y, 11.0 * s, INK);
+    }
     let cap = Rect::new(face.x + pad, foot - 13.0 * s, 17.0 * s, 17.0 * s);
     fill_round(cap, 3.0 * s, INK);
     text_centered(
@@ -2282,9 +2287,13 @@ pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts,
             fill_round(r, rad, faded(FELT_DARK, 0.38));
             None
         }
-        AbilityState::NoTarget => {
+        AbilityState::NoTarget | AbilityState::UsedUp => {
             fill_round(r, rad, Color::new(0.35, 0.36, 0.40, 0.3));
-            Some(("NO TARGET", INK, PARCHMENT))
+            let tag = match state {
+                AbilityState::UsedUp => "USED THIS ROUND",
+                _ => "NO TARGET",
+            };
+            Some((tag, INK, PARCHMENT))
         }
         AbilityState::Chosen => Some(("CHOSEN", GOLD, INK)),
         AbilityState::NoDieSelected | AbilityState::Ready => None,
@@ -3640,10 +3649,12 @@ fn recovery_line(roll: &RecoveryRoll, visitor: &Visitor) -> String {
     }
 }
 
+/// The Precipice screen. `buyer` is the explorer, from 0, whose archeotech a buy spends.
 pub fn draw_precipice(
     at: &AtPrecipice,
     layout: &PrecipiceLayout,
-    begin_lit: bool,
+    buyer: Option<usize>,
+    hover: Option<PrecipiceHit>,
     art: &Art,
     fonts: &Fonts,
 ) {
@@ -3657,27 +3668,33 @@ pub fn draw_precipice(
     let (x, y) = (layout.subtitle.x, layout.subtitle.y);
     draw_text_in(&fonts.body, &sub, x, y, 16.0 * s, MUTED);
     let shared = at.table.players().len() > 1;
-    for ((visitor, player), &card) in (at
-        .precipice
-        .visitors
-        .iter()
-        .zip(at.precipice.seats.values()))
-    .zip(&layout.visitors)
+    let visitors = at.precipice.visitors.iter();
+    for (i, ((visitor, player), &card)) in (visitors
+        .zip(at.precipice.seats.values())
+        .zip(&layout.visitors))
+    .enumerate()
     {
         let player = match shared {
             true if player == at.me => Some("You"),
             true => Some(player.as_str()),
             false => None,
         };
-        draw_visitor(visitor, player, card, art, fonts, s);
+        let rim = match (buyer == Some(i), hover == Some(PrecipiceHit::Visitor(i))) {
+            (true, _) => (GOLD, 3.0),
+            (false, true) if at.may_buy_for(i) => (GOLD, 1.5),
+            _ => (BRASS, 1.5),
+        };
+        draw_visitor(visitor, player, card, rim, art, fonts, s);
     }
+    draw_market(at, layout, buyer, hover, fonts);
     let hint = "Unspent archeotech stays with its explorer. Esc leaves the table.";
     let (x, y) = (layout.hint.x, layout.hint.y);
     draw_text_in(&fonts.body, hint, x, y, 15.0 * s, MUTED);
     match at.control {
         Control::You => {
             let (_, label) = step_label(Step::Begin);
-            draw_button(layout.begin, label, begin_lit, ButtonKind::Gold, fonts, s);
+            let lit = hover == Some(PrecipiceHit::Begin);
+            draw_button(layout.begin, label, lit, ButtonKind::Gold, fonts, s);
         }
         _ => {
             let line = format!("Waiting for {}", at.table.host());
@@ -3686,12 +3703,68 @@ pub fn draw_precipice(
     }
 }
 
-/// One explorer at Precipice: who they are, who plays them, their archeotech and how they came
-/// back.
+/// The wares, each with what it does and a button that buys it for `buyer`.
+fn draw_market(
+    at: &AtPrecipice,
+    layout: &PrecipiceLayout,
+    buyer: Option<usize>,
+    hover: Option<PrecipiceHit>,
+    fonts: &Fonts,
+) {
+    let s = layout.scale;
+    let m = layout.market;
+    draw_text_in(&fonts.display, "Market", m.x, m.y, 24.0 * s, PARCHMENT);
+    let buying = buyer.map(|b| (b as UnitId + 1, &at.precipice.visitors[b].member));
+    let hint = match buying {
+        Some((_, member)) => format!(
+            "Buying for {}. Click another of your explorers to buy for them.",
+            stats(member.kind).name
+        ),
+        None => "You have no explorer to buy for yet.".to_string(),
+    };
+    let (x, y) = (layout.market_hint.x, layout.market_hint.y);
+    draw_text_in(&fonts.body, &hint, x, y, 15.0 * s, MUTED);
+    for (i, (ware, at_rect)) in WARES.into_iter().zip(&layout.wares).enumerate() {
+        let r = at_rect.tile;
+        let rad = 7.0 * s;
+        shadow(r, rad, s);
+        fill_round(r, rad, faded(FELT, 0.95));
+        stroke_round(r, rad, 1.0 * s, EDGE);
+        let x = r.x + 12.0 * s;
+        let room = r.w - 24.0 * s;
+        let size = fitted(&fonts.display, ware.name(), room, 16.0 * s);
+        draw_text_in(
+            &fonts.display,
+            ware.name(),
+            x,
+            r.y + 25.0 * s,
+            size,
+            PARCHMENT,
+        );
+        let (rows, size) = fit_rows(&fonts.body, ware.rules(), room, 14.0 * s, 3);
+        for (k, row) in rows.iter().enumerate() {
+            let y = r.y + (45.0 + 17.0 * k as f32) * s;
+            draw_text_in(&fonts.body, row, x, y, size, MUTED);
+        }
+        let owned = buying.is_some_and(|(_, member)| member.pack.has(ware));
+        let affordable = buying.is_some_and(|(id, _)| at.precipice.can_buy(id, ware));
+        let (label, kind) = match (owned, affordable) {
+            (true, _) => ("Owned".to_string(), ButtonKind::Off),
+            (false, true) => (format!("Buy for {}", ware.price()), ButtonKind::Plain),
+            (false, false) => (format!("Costs {}", ware.price()), ButtonKind::Off),
+        };
+        let lit = hover == Some(PrecipiceHit::Buy(i));
+        draw_button(at_rect.buy, &label, lit, kind, fonts, 0.8 * s);
+    }
+}
+
+/// One explorer at Precipice: who they are, who plays them, their archeotech, how they came back
+/// and the gear they own. `rim` is the card's edge colour and width.
 fn draw_visitor(
     visitor: &Visitor,
     player: Option<&str>,
     card: Rect,
+    (rim, rim_width): (Color, f32),
     art: &Art,
     fonts: &Fonts,
     s: f32,
@@ -3700,7 +3773,7 @@ fn draw_visitor(
     let rad = 7.0 * s;
     shadow(card, rad, s);
     fill_round(card, rad, faded(FELT, 0.95));
-    stroke_round(card, rad, 1.5 * s, BRASS);
+    stroke_round(card, rad, rim_width * s, rim);
     let pic = Rect::new(card.x + 12.0 * s, card.y + 12.0 * s, 104.0 * s, 104.0 * s);
     draw_portrait(pic, kind, art, 1.0);
     let x = pic.right() + 12.0 * s;
@@ -3720,15 +3793,23 @@ fn draw_visitor(
     draw_text_in(&fonts.numbers_bold, &worth, x, y, 34.0 * s, GOLD);
     let after = x + text_width_in(&fonts.numbers_bold, &worth, 34.0 * s) + 6.0 * s;
     draw_text_in(&fonts.body, "archeotech", after, y, 14.0 * s, MUTED);
-    let Some(roll) = &visitor.recovery else {
-        return;
+    let mut y = pic.bottom() + 24.0 * s;
+    let mut paragraph = |text: &str, color: Color, max_rows: usize| {
+        let (rows, size) = fit_rows(&fonts.body, text, card.w - 24.0 * s, 14.0 * s, max_rows);
+        for row in &rows {
+            draw_text_in(&fonts.body, row, card.x + 12.0 * s, y, size, color);
+            y += 17.0 * s;
+        }
     };
-    let color = if roll.died() { CRIMSON_TEXT } else { PARCHMENT };
-    let line = recovery_line(roll, visitor);
-    let (rows, size) = fit_rows(&fonts.body, &line, card.w - 24.0 * s, 15.0 * s, 4);
-    for (k, row) in rows.iter().enumerate() {
-        let y = pic.bottom() + (26.0 + 19.0 * k as f32) * s;
-        draw_text_in(&fonts.body, row, card.x + 12.0 * s, y, size, color);
+    if let Some(roll) = &visitor.recovery {
+        let color = if roll.died() { CRIMSON_TEXT } else { PARCHMENT };
+        paragraph(&recovery_line(roll, visitor), color, 3);
+    }
+    let gear: Vec<&str> = (visitor.member.pack.gear.iter())
+        .map(|g| g.name())
+        .collect();
+    if !gear.is_empty() {
+        paragraph(&gear.join(", "), GOLD, 2);
     }
 }
 

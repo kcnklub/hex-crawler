@@ -16,6 +16,7 @@ use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
 use crate::enemy::{self, Card};
 use crate::enemy_turn;
+use crate::gear::{Gear, HandCard};
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
@@ -299,6 +300,14 @@ pub enum Health {
 pub struct Pack {
     /// What the archeotech they found and have not spent is worth.
     pub archeotech: u32,
+    /// The gear they own, in the order they bought it.
+    pub gear: Vec<Gear>,
+}
+
+impl Pack {
+    pub fn has(&self, gear: Gear) -> bool {
+        self.gear.contains(&gear)
+    }
 }
 
 /// One explorer of the party between encounters. Their place in the party gives their unit id,
@@ -463,7 +472,7 @@ pub fn destiny_faces(rolled: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// One thing the active explorer can do with the selected die: the loadout slot of an ability and
+/// One thing the active explorer can do with the selected die: a card's place in their hand and
 /// what it is used on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbilityUse {
@@ -512,6 +521,8 @@ pub struct Round {
     pub index: usize,
     /// Shared by every explorer; a spent one is gone for everyone until the next round.
     pub destiny: Vec<Die>,
+    /// The gear each explorer has already used this round.
+    pub used_gear: Vec<(UnitId, Gear)>,
 }
 
 /// What a log line marks, so the log can set the start of each round and each activation
@@ -685,6 +696,7 @@ impl Encounter {
                 order: Vec::new(),
                 index: 0,
                 destiny: Vec::new(),
+                used_gear: Vec::new(),
             },
             phase: Phase::Over(Finished::new(Ending::Defeat, &[])),
             log: Vec::new(),
@@ -840,6 +852,7 @@ impl Encounter {
             order,
             index: 0,
             destiny,
+            used_gear: Vec::new(),
         };
         let n = self.round.number;
         self.events.push(Event::RoundStarted {
@@ -877,9 +890,17 @@ impl Encounter {
         self.phase = match stats(kind).role {
             Role::Explorer { action_dice, .. } => {
                 let taken = self.unit(id).unwrap().wounds().unwrap_or_default().taken();
-                let dice: Vec<Die> = (0..action_dice.saturating_sub(taken))
-                    .map(|_| Die {
-                        value: rng.d6(),
+                let rolled: Vec<u8> = (0..action_dice.saturating_sub(taken))
+                    .map(|_| rng.d6())
+                    .collect();
+                let enhanced = self.has_gear(id, Gear::ReflexEnhancer) && rolled.contains(&1);
+                let kept = rolled.iter().map(|&face| match face {
+                    1 if enhanced => rng.d6(),
+                    _ => face,
+                });
+                let dice: Vec<Die> = kept
+                    .map(|value| Die {
+                        value,
                         spent: false,
                     })
                     .collect();
@@ -887,15 +908,19 @@ impl Encounter {
                     unit: self.who(id),
                     dice: dice.iter().map(|d| d.value).collect(),
                 });
-                let faces: Vec<String> = dice.iter().map(|d| d.value.to_string()).collect();
+                let faces = |faces: &mut dyn Iterator<Item = u8>| -> String {
+                    faces.map(|f| f.to_string()).collect::<Vec<_>>().join(" ")
+                };
+                let first = faces(&mut rolled.iter().copied());
                 let label = self.unit(id).unwrap().label();
-                if faces.is_empty() {
+                if rolled.is_empty() {
                     self.say_as(LineKind::Activation, format!("{label} has no dice to roll"));
                 } else {
-                    self.say_as(
-                        LineKind::Activation,
-                        format!("{label} rolls {}", faces.join(" ")),
-                    );
+                    self.say_as(LineKind::Activation, format!("{label} rolls {first}"));
+                }
+                if enhanced {
+                    let after = faces(&mut dice.iter().map(|d| d.value));
+                    self.say(format!("{label} re-rolls each 1: {after}"));
                 }
                 Phase::ExplorerActivation {
                     unit: id,
@@ -1005,15 +1030,15 @@ impl Encounter {
         own.chain(destiny).filter(|(_, d)| !d.spent).collect()
     }
 
-    /// The dice the active explorer can select now whose face pays the ability in loadout slot
-    /// `ability`, own dice first, then Destiny dice.
+    /// The dice the active explorer can select now whose face pays card `ability` of their hand,
+    /// own dice first, then Destiny dice.
     pub fn dice_paying(&self, ability: usize) -> Vec<DieRef> {
-        let Some(ability) = self.active_loadout().and_then(|l| l.get(ability)) else {
+        let Some(card) = self.active_hand().get(ability).copied() else {
             return Vec::new();
         };
         self.selectable_dice()
             .into_iter()
-            .filter(|(_, d)| ability.can_pay(d.value))
+            .filter(|(_, d)| card.ability.can_pay(d.value))
             .map(|(r, _)| r)
             .collect()
     }
@@ -1027,12 +1052,41 @@ impl Encounter {
             .or_else(|| self.units.iter().filter(explorer).min_by_key(|u| u.id))
     }
 
-    /// The active explorer's abilities, or `None` outside an explorer's activation.
-    pub fn active_loadout(&self) -> Option<Loadout> {
-        let Phase::ExplorerActivation { unit, .. } = self.phase else {
-            return None;
-        };
-        stats(self.unit(unit)?.kind).loadout()
+    fn has_gear(&self, explorer: UnitId, gear: Gear) -> bool {
+        self.packs.get(&explorer).is_some_and(|p| p.has(gear))
+    }
+
+    /// The cards `explorer` can act with: their loadout in order, then their gear's.
+    pub fn hand_of(&self, explorer: &Unit) -> Vec<HandCard> {
+        let own = stats(explorer.kind).loadout().into_iter();
+        let own = own.flat_map(Loadout::abilities).map(|&ability| HandCard {
+            ability,
+            gear: None,
+        });
+        let gear = self.packs.get(&explorer.id).into_iter();
+        let gear = gear.flat_map(|p| &p.gear).filter_map(|&gear| {
+            Some(HandCard {
+                ability: gear.ability()?,
+                gear: Some(gear),
+            })
+        });
+        own.chain(gear).collect()
+    }
+
+    /// The active explorer's hand. Empty outside an explorer's activation.
+    pub fn active_hand(&self) -> Vec<HandCard> {
+        match self.phase {
+            Phase::ExplorerActivation { unit, .. } => {
+                self.unit(unit).map_or(Vec::new(), |u| self.hand_of(u))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the active explorer has already used `card` this round, and it works only once.
+    pub fn is_used_up(&self, card: HandCard) -> bool {
+        let used = |gear| Some((self.active_unit()?, gear));
+        (card.gear.and_then(used)).is_some_and(|used| self.round.used_gear.contains(&used))
     }
 
     /// The face of the active explorer's selected die, own or Destiny.
@@ -1057,28 +1111,29 @@ impl Encounter {
         Some((*unit, die))
     }
 
-    /// Every way the active explorer can spend the selected die, in loadout order. Empty without
-    /// a selected die.
+    /// Every way the active explorer can spend the selected die, in hand order. Empty without a
+    /// selected die.
     pub fn uses(&self) -> Vec<AbilityUse> {
-        let (Some((_, die)), Some(loadout)) = (self.selected_die(), self.active_loadout()) else {
+        let Some((_, die)) = self.selected_die() else {
             return Vec::new();
         };
-        (0..loadout.abilities().len())
-            .filter(|&a| loadout.abilities()[a].can_pay(die.value))
-            .flat_map(|a| self.uses_of(a))
+        (self.active_hand().iter().enumerate())
+            .filter(|(_, card)| card.ability.can_pay(die.value))
+            .flat_map(|(a, _)| self.uses_of(a))
             .collect()
     }
 
-    /// Every target of the ability in the active explorer's loadout slot `ability`, whatever
-    /// the dice show.
+    /// Every target of card `ability` of the active explorer's hand, whatever the dice show.
     pub fn uses_of(&self, ability: usize) -> Vec<AbilityUse> {
-        let (Phase::ExplorerActivation { unit, .. }, Some(a)) = (
-            &self.phase,
-            self.active_loadout().and_then(|l| l.get(ability)),
-        ) else {
+        let (Phase::ExplorerActivation { unit, .. }, Some(&card)) =
+            (&self.phase, self.active_hand().get(ability))
+        else {
             return Vec::new();
         };
-        self.targets_of(*unit, a.effect)
+        if self.is_used_up(card) {
+            return Vec::new();
+        }
+        self.targets_of(*unit, card.ability.effect)
             .into_iter()
             .map(|target| AbilityUse { ability, target })
             .collect()
@@ -1150,10 +1205,9 @@ impl Encounter {
             return Err(ActionError::NotExplorerTurn);
         }
         let (user, die) = self.selected_die().ok_or(ActionError::NoDieSelected)?;
-        let ability = self
-            .active_loadout()
-            .and_then(|l| l.get(chosen.ability))
-            .ok_or(ActionError::NotATarget)?;
+        let card =
+            (self.active_hand().get(chosen.ability).copied()).ok_or(ActionError::NotATarget)?;
+        let ability = card.ability;
         if !ability.can_pay(die.value) {
             return Err(ActionError::DieCannotPay);
         }
@@ -1174,6 +1228,9 @@ impl Encounter {
             destiny,
         });
         self.spend_selected();
+        if let Some(gear) = card.gear {
+            self.round.used_gear.push((user, gear));
+        }
         self.perform(user, ability.effect, chosen.target, die.value, rng);
         Ok(())
     }
@@ -1798,6 +1855,79 @@ mod tests {
                 c.name
             );
         }
+    }
+
+    /// Explorer 1 owns `gear` and has just rolled `faces`, with drone 2 at `drone` hexes away.
+    fn geared_turn(gear: &[Gear], drone: i32, faces: &[u32]) -> Encounter {
+        let units = vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(drone)),
+        ];
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        encounter.packs.get_mut(&1).unwrap().gear = gear.to_vec();
+        let faces = faces.iter().map(|f| f - 1).collect();
+        encounter.begin_activation(1, &mut Script(faces));
+        encounter
+    }
+
+    #[test]
+    fn a_reflex_enhancer_rerolls_each_1_once() {
+        let faces = |encounter: &Encounter| -> Vec<u8> {
+            let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
+                panic!("an explorer's turn")
+            };
+            dice.iter().map(|d| d.value).collect()
+        };
+        let rolled = [1, 4, 1, 6, 5, 1];
+        let plain = geared_turn(&[], 6, &rolled);
+        assert_eq!(faces(&plain), [1, 4, 1, 6]);
+        let enhanced = geared_turn(&[Gear::ReflexEnhancer], 6, &rolled);
+        assert_eq!(faces(&enhanced), [5, 4, 1, 6], "a second 1 stays");
+        let log: Vec<&str> = enhanced.log.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            log[log.len() - 2..],
+            [
+                "Explorer 1 rolls 1 4 1 6",
+                "Explorer 1 re-rolls each 1: 5 4 1 6"
+            ]
+        );
+        assert_eq!(
+            enhanced.active_hand().len(),
+            plain.active_hand().len(),
+            "it adds no card"
+        );
+    }
+
+    #[test]
+    fn shuriken_discs_take_any_die_and_work_once_a_round() {
+        let discs = 3;
+        let mut encounter = geared_turn(&[Gear::ShurikenDiscs], 3, &[1, 1, 1, 1]);
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(targets(&encounter, discs), [Target::Unit(2)]);
+        let throw = AbilityUse {
+            ability: discs,
+            target: Target::Unit(2),
+        };
+        encounter.use_ability(throw, &mut Script(vec![4])).unwrap();
+        assert!(encounter.unit(2).is_none(), "a hit on 5 deals 3 wounds");
+
+        for (drone, reached) in [(1, false), (2, true), (3, true), (4, false)] {
+            let encounter = geared_turn(&[Gear::ShurikenDiscs], drone, &[1, 1, 1, 1]);
+            assert_eq!(!encounter.uses_of(discs).is_empty(), reached, "{drone}");
+        }
+
+        let mut encounter = geared_turn(&[Gear::ShurikenDiscs], 3, &[1, 1, 1, 1]);
+        encounter
+            .use_ability_with(DieRef::Own(0), throw, &mut Script(vec![0]))
+            .unwrap();
+        assert_eq!(
+            encounter.use_ability_with(DieRef::Own(1), throw, &mut Script(vec![4])),
+            Err(ActionError::NotATarget),
+            "used this round"
+        );
+        encounter.start_round(&mut Script(vec![]));
+        encounter.begin_activation(1, &mut Script(vec![]));
+        assert_eq!(encounter.uses_of(discs), [throw], "ready again next round");
     }
 
     #[test]
@@ -2924,10 +3054,10 @@ mod tests {
         target: UnitId,
         rng: &mut Script,
     ) -> Result<(), ActionError> {
-        let abilities = encounter.active_loadout().unwrap().abilities();
+        let abilities = encounter.active_hand();
         let ability = abilities
             .iter()
-            .position(|a| a.name == "Flurry of Attacks")
+            .position(|a| a.ability.name == "Flurry of Attacks")
             .unwrap();
         let chosen = AbilityUse {
             ability,
@@ -3062,12 +3192,12 @@ mod tests {
     const UR_025: Kind = Kind::Character(&crate::roster::UR_025);
 
     fn first_use_on(encounter: &Encounter, target: UnitId) -> Option<&'static str> {
-        let abilities = encounter.active_loadout().unwrap().abilities();
+        let abilities = encounter.active_hand();
         encounter
             .uses()
             .into_iter()
             .find(|u| u.target == Target::Unit(target))
-            .map(|u| abilities[u.ability].name)
+            .map(|u| abilities[u.ability].ability.name)
     }
 
     #[test]
@@ -3167,12 +3297,12 @@ mod tests {
         );
         let first_use_on_hex = |encounter: &mut Encounter, die: usize, hex: Hex| {
             encounter.select_die(DieRef::Own(die));
-            let abilities = encounter.active_loadout().unwrap().abilities();
+            let abilities = encounter.active_hand();
             encounter
                 .uses()
                 .into_iter()
                 .find(|u| u.target == Target::Hex(hex))
-                .map(|u| abilities[u.ability].name)
+                .map(|u| abilities[u.ability].ability.name)
         };
         assert_eq!(first_use_on_hex(&mut encounter, 0, h(1)), Some("Move"));
         assert_eq!(first_use_on_hex(&mut encounter, 0, h(2)), Some("Rush"));
