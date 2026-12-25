@@ -8,10 +8,11 @@ use macroquad::input::KeyCode;
 use macroquad::math::{Rect, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::ability::{Effect, MAX_ABILITIES, Target};
+use crate::ability::{Effect, Target};
 use crate::attack::Chance;
 use crate::encounter::{AbilityUse, DESTINY_DICE, DieRef, Encounter, Turn, UnitId, stats};
 use crate::enemy::Card;
+use crate::gear::MAX_HAND;
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::stats::{Finished, Summary, Tally};
@@ -57,7 +58,7 @@ pub struct HudLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudHit {
     Die(DieRef),
-    /// The ability card in this loadout slot.
+    /// This card of the hand.
     Card(usize),
     /// The n-th die on the pay banner, in `CardPick::paying` order.
     PayDie(usize),
@@ -568,10 +569,10 @@ const STATS_PAD: f32 = 18.0;
 
 const LIFT_EASE: f32 = 0.035;
 
-/// How far each ability card is raised: `None` where the loadout has no card, from `0.0`
+/// How far each ability card is raised: `None` where the hand has no card, from `0.0`
 /// tucked to `1.0` fully raised.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct HandLift([Option<f32>; MAX_ABILITIES]);
+pub struct HandLift([Option<f32>; MAX_HAND]);
 
 impl HandLift {
     /// One card per entry of `raise`, each already where it says.
@@ -713,9 +714,11 @@ pub enum AbilityState {
     Ready,
     /// Clicked first, card-first; see `CardPick`.
     Chosen,
+    /// Already used this round, and it works only once.
+    UsedUp,
 }
 
-/// One state per loadout slot of the active explorer, in loadout order. Empty outside an
+/// One state per card of the active explorer's hand, in order. Empty outside an
 /// explorer's activation. `uses` is `encounter.uses()`, and `hovered` is the card under the cursor.
 pub fn ability_states(
     encounter: &Encounter,
@@ -723,32 +726,31 @@ pub fn ability_states(
     pick: CardPick,
     hovered: Option<usize>,
 ) -> Vec<AbilityState> {
-    let Some(loadout) = encounter.active_loadout() else {
-        return Vec::new();
-    };
     let die = encounter.selected_value();
-    (loadout.abilities().iter().enumerate())
-        .map(|(slot, ability)| match die {
+    (encounter.active_hand().iter().enumerate())
+        .map(|(slot, card)| match die {
+            _ if encounter.is_used_up(*card) => AbilityState::UsedUp,
             _ if pick.ability() == Some(slot) => AbilityState::Chosen,
             None if hovered != Some(slot) => AbilityState::NoDieSelected,
             None if encounter.dice_paying(slot).is_empty() => AbilityState::TooLow,
             None if encounter.uses_of(slot).is_empty() => AbilityState::NoTarget,
             None => AbilityState::Ready,
-            Some(value) if !ability.can_pay(value) => AbilityState::TooLow,
+            Some(value) if !card.ability.can_pay(value) => AbilityState::TooLow,
             Some(_) if uses.iter().any(|u| u.ability == slot) => AbilityState::Ready,
             Some(_) => AbilityState::NoTarget,
         })
         .collect()
 }
 
-/// The key to hold while clicking to use that loadout slot's ability instead of the default one,
+/// The key to hold while clicking to use that card of the hand instead of the default one,
 /// and its label.
-pub const ABILITY_KEYS: [(KeyCode, &str); MAX_ABILITIES] = [
+pub const ABILITY_KEYS: [(KeyCode, &str); MAX_HAND] = [
     (KeyCode::Z, "Z"),
     (KeyCode::X, "X"),
     (KeyCode::C, "C"),
     (KeyCode::V, "V"),
     (KeyCode::B, "B"),
+    (KeyCode::N, "N"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,7 +784,7 @@ impl Command {
 pub enum CardPick {
     #[default]
     None,
-    /// The card in loadout slot `ability` is chosen.
+    /// Card `ability` of the hand is chosen.
     Card { explorer: UnitId, ability: usize },
     /// The card and its target are chosen; the banner asks for a die.
     Target {
@@ -797,7 +799,7 @@ fn usable(encounter: &Encounter, slot: usize) -> bool {
 }
 
 impl CardPick {
-    /// The loadout slot of the chosen card.
+    /// The chosen card's place in the hand.
     pub fn ability(self) -> Option<usize> {
         match self {
             CardPick::None => None,
@@ -890,7 +892,7 @@ impl CardPick {
         let CardPick::Target { chosen, .. } = self else {
             return None;
         };
-        let name = encounter.active_loadout()?.get(chosen.ability)?.name;
+        let name = encounter.active_hand().get(chosen.ability)?.ability.name;
         let on = match chosen.target {
             Target::Unit(id) => format!("on {}", stats(encounter.unit(id)?.kind).name),
             Target::Hex(_) => "to that hex".to_string(),
@@ -914,7 +916,7 @@ impl CardPick {
 /// The chances of the attack a click would make, for the target's distance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TargetOdds {
-    /// The loadout slot of the chosen attack.
+    /// The chosen attack's place in the hand.
     pub ability: usize,
     pub distance: u32,
     pub hit: Chance,
@@ -943,7 +945,7 @@ pub enum Aim {
 
 /// The use a click on `pick` means. The first target with any use wins, trying the clicked
 /// unit, then the hex under it, then the units on that hex by lowest id. On that target the
-/// ability in the `held` slot wins if it fits, else the first one in the loadout.
+/// ability in the `held` slot wins if it fits, else the first one in the hand.
 fn use_under(
     pick: Pick,
     uses: &[AbilityUse],
@@ -977,7 +979,7 @@ fn use_under(
 impl Aim {
     /// HUD first (it is drawn on top), then cards, then ground. Only meaningful on the
     /// explorer's activation; in any other phase every click is ignored. `uses` is
-    /// `encounter.uses()`, and `held` is the loadout slot whose key is down.
+    /// `encounter.uses()`, and `held` is the card whose key is down.
     pub fn resolve(
         mouse: Vec2,
         hud: &HudLayout,
@@ -986,7 +988,7 @@ impl Aim {
         uses: &[AbilityUse],
         held: Option<usize>,
     ) -> Aim {
-        if encounter.active_loadout().is_none() {
+        if encounter.active_hand().is_empty() {
             return Aim::Nothing;
         }
         if let Some(hit) = hud.hit(mouse) {
@@ -1043,7 +1045,7 @@ impl Aim {
         let Target::Unit(id) = chosen.target else {
             return None;
         };
-        let ability = encounter.active_loadout()?.get(chosen.ability)?;
+        let ability = encounter.active_hand().get(chosen.ability)?.ability;
         let Effect::Attack(attack) = ability.effect else {
             return None;
         };
@@ -1070,25 +1072,24 @@ impl Aim {
         else {
             return Vec::new();
         };
-        let Some(abilities) = encounter.active_loadout().map(|l| l.abilities()) else {
-            return Vec::new();
-        };
-        let name = abilities[chosen.ability].name;
+        let hand = encounter.active_hand();
+        let name = |slot: usize| hand.get(slot).map_or("", |c| c.ability.name);
+        let first = name(chosen.ability);
         let first = match self.odds(encounter) {
             Some(o) => format!(
-                "{name}, {}: {}% hit, {}% crit",
+                "{first}, {}: {}% hit, {}% crit",
                 hexes(o.distance),
                 o.hit.percent(),
                 o.crit.percent()
             ),
-            None => name.to_string(),
+            None => first.to_string(),
         };
         let others = uses
             .iter()
             .filter(|u| u.target == chosen.target && u.ability != chosen.ability)
             .map(|u| {
                 let key = ABILITY_KEYS[u.ability].1;
-                format!("hold {key}: {}", abilities[u.ability].name)
+                format!("hold {key}: {}", name(u.ability))
             });
         std::iter::once(first).chain(others).collect()
     }
@@ -1450,10 +1451,26 @@ mod tests {
     }
 
     #[test]
+    fn a_gear_card_joins_the_hand_and_says_when_it_is_used_up() {
+        use crate::gear::Gear;
+        let mut encounter = explorer_turn();
+        let states = |e: &Encounter| ability_states(e, &e.uses(), CardPick::None, None);
+        let own = states(&encounter).len();
+        let explorer = encounter.active_unit().unwrap();
+        let pack = encounter.packs.get_mut(&explorer).unwrap();
+        pack.gear.push(Gear::ShurikenDiscs);
+        assert_eq!(states(&encounter).len(), own + 1);
+        assert_ne!(states(&encounter)[own], AbilityState::UsedUp);
+        let used = (explorer, Gear::ShurikenDiscs);
+        encounter.round.used_gear.push(used);
+        assert_eq!(states(&encounter)[own], AbilityState::UsedUp);
+    }
+
+    #[test]
     fn the_pay_banner_sits_over_the_board_above_the_raised_cards_and_takes_clicks_first() {
         for (w, h) in SIZES {
-            let raised = HudLayout::new(vec2(w, h), false)
-                .with_lift(HandLift::settled(&[true; MAX_ABILITIES]));
+            let raised =
+                HudLayout::new(vec2(w, h), false).with_lift(HandLift::settled(&[true; MAX_HAND]));
             assert!(raised.pay_banner().is_none());
             for n in 1..=MAX_ACTION_DICE + DESTINY_DICE {
                 let l = raised.with_paying(n);
@@ -1803,7 +1820,7 @@ mod tests {
                 "{w}x{h} the drawer shows {}",
                 l.log_rows()
             );
-            for n in 1..=MAX_ABILITIES {
+            for n in 1..=MAX_HAND {
                 let cards = l
                     .with_lift(HandLift::settled(&vec![false; n]))
                     .ability_cards();
@@ -2036,7 +2053,7 @@ mod tests {
     #[test]
     fn the_hovered_card_is_the_one_on_top_and_stays_while_raised() {
         let l = HudLayout::new(vec2(560.0, 420.0), false);
-        let tucked = l.with_lift(HandLift::settled(&[false; MAX_ABILITIES]));
+        let tucked = l.with_lift(HandLift::settled(&[false; MAX_HAND]));
         let cards = tucked.ability_cards();
         assert!(cards[1].x < cards[0].right(), "cards overlap at this size");
         let both = vec2((cards[1].x + cards[0].right()) / 2.0, 415.0);
@@ -2045,7 +2062,9 @@ mod tests {
             Some(1),
             "the later card is drawn on top"
         );
-        let first_up = l.with_lift(HandLift::settled(&[true, false, false, false, false]));
+        let first_up = l.with_lift(HandLift::settled(&[
+            true, false, false, false, false, false,
+        ]));
         let up = first_up.ability_cards()[0];
         assert_eq!(first_up.hovered_card(vec2(both.x, up.y + 2.0)), Some(0));
         assert_eq!(first_up.hovered_card(vec2(both.x, up.y - 2.0)), None);
