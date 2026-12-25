@@ -94,6 +94,12 @@ pub enum Event {
     ThreatRaised {
         level: u8,
     },
+    /// The archeotech an explorer found after a victory, and the d6 rolled for it.
+    ArcheotechFound {
+        unit: Who,
+        roll: u8,
+        worth: u32,
+    },
     Ended {
         outcome: Ending,
     },
@@ -236,7 +242,10 @@ impl Tally {
 
     fn count(&mut self, event: &Event) {
         match event {
-            Event::Placed { .. } | Event::RoundStarted { .. } | Event::Ended { .. } => {}
+            Event::Placed { .. }
+            | Event::RoundStarted { .. }
+            | Event::ArcheotechFound { .. }
+            | Event::Ended { .. } => {}
             Event::Activated { unit, dice } => {
                 let kind = self.of(unit);
                 kind.activations += 1;

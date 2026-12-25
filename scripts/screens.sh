@@ -82,7 +82,7 @@ if [[ -n $all_screens ]]; then
   relay_pid=$!
   trap 'kill $relay_pid 2>/dev/null' EXIT
   until [[ -s $out/relay.txt ]]; do sleep 0.1; done
-  for screen in menu join select lobby; do
+  for screen in menu join select lobby precipice; do
     shoot "screen-$screen" "$screen screen" "${common[@]}" HEX_CRAWLER_SCREEN="$screen" \
       HEX_CRAWLER_RELAY="$(cat "$out/relay.txt")"
   done

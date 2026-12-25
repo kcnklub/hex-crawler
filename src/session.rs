@@ -1,5 +1,5 @@
 //! The one owner of the table on this machine. main.rs builds a `Session` from the menu choice
-//! and then only calls `tick`, `screen`, `submit` and `deal`.
+//! and then only calls `tick`, `screen`, `submit` and `take`.
 //!
 //! Playing alone is hosting with no relay, so solo play runs the host's code. A joiner never
 //! runs the encounter: it sends commands and shows the last table the host sent. The host also saves
@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::encounter::{Encounter, Phase};
 use crate::hud::Command;
 use crate::net::{Dial, Link, Listener};
+use crate::precipice::Precipice;
 use crate::rng::Rng;
 use crate::roster::Party;
 use crate::stats::{Ending, Report};
-use crate::table::{Control, Deal, NameTaken, Player, Stamp, Table};
+use crate::table::{Control, Deal, NameTaken, Player, Stamp, Step, Table};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long the host keeps a refused guest's link open so the refusal reaches them.
@@ -29,6 +30,7 @@ pub enum Screen<'a> {
     Connecting(&'a str),
     Lobby(Lobby<'a>),
     Play(Play<'a>),
+    Precipice(AtPrecipice<'a>),
 }
 
 pub struct Lobby<'a> {
@@ -45,6 +47,25 @@ pub struct Lobby<'a> {
 pub struct Play<'a> {
     pub table: &'a Table,
     pub deal: &'a Deal,
+    pub control: Control<'a>,
+}
+
+impl Play<'_> {
+    /// The steps this window's player can take now.
+    pub fn steps(&self) -> &'static [Step] {
+        match self.control {
+            Control::You => self.table.steps(),
+            _ => &[],
+        }
+    }
+}
+
+/// The table between expeditions.
+pub struct AtPrecipice<'a> {
+    pub table: &'a Table,
+    pub precipice: &'a Precipice,
+    pub me: &'a str,
+    /// `You` for the host, who starts the next expedition. `Waiting(host)` for everyone else.
     pub control: Control<'a>,
 }
 
@@ -136,7 +157,7 @@ impl Session {
     /// A table of one, dealt at once, with no socket.
     pub fn local(me: String, party: Party, seed: u64, stats_dir: Option<PathBuf>) -> Session {
         let mut session = Session::hosting(me, party, seed, None, stats_dir);
-        session.deal();
+        session.take(Step::Begin);
         session
     }
 
@@ -218,6 +239,14 @@ impl Session {
             },
         };
         let control = table.control_for(&self.me);
+        if let Some(precipice) = table.precipice() {
+            return Screen::Precipice(AtPrecipice {
+                table,
+                precipice,
+                me: &self.me,
+                control,
+            });
+        }
         match table.deal() {
             None => Screen::Lobby(Lobby {
                 players: table.players(),
@@ -260,20 +289,11 @@ impl Session {
         }
     }
 
-    /// The host deals the next encounter: from the lobby, or after an encounter ends, going on
-    /// with the expedition after a victory and starting a new one after a defeat. Does nothing
-    /// for a joiner or mid-encounter.
-    pub fn deal(&mut self) {
-        let Role::Host(host) = &mut self.role else {
-            return;
-        };
-        let between_encounters = host
-            .table
-            .deal()
-            .is_none_or(|d| matches!(d.encounter.phase, Phase::Over(_)));
-        if between_encounters {
+    /// The host moves the table on: see `Table::take`. Does nothing for a joiner.
+    pub fn take(&mut self, step: Step) {
+        if let Role::Host(host) = &mut self.role {
             host.save_finished_encounter();
-            host.table.deal_encounter(host.party, &mut host.rng);
+            host.table.take(step, host.party, &mut host.rng);
         }
     }
 
@@ -555,6 +575,7 @@ mod tests {
             Screen::Connecting(_) => return Vec::new(),
             Screen::Lobby(lobby) => lobby.players,
             Screen::Play(play) => play.table.players(),
+            Screen::Precipice(at) => at.table.players(),
         };
         players
             .iter()
@@ -582,6 +603,7 @@ mod tests {
             Screen::Connecting(_) => return "connecting".to_string(),
             Screen::Lobby(lobby) => lobby.control,
             Screen::Play(play) => play.control,
+            Screen::Precipice(at) => at.control,
         };
         format!("{control:?}")
     }
@@ -653,7 +675,7 @@ mod tests {
         let (mut host, invite) = hosted_by_kyle();
         let mut alice = invite.join("Alice");
         pump(&mut [&mut host, &mut alice], |s| names(s[1]).len() == 2);
-        host.deal();
+        host.take(Step::Begin);
         pump(&mut [&mut host, &mut alice], same_table);
         let ids = explorers(&mut host);
         (host, alice, ids, invite)
@@ -688,7 +710,8 @@ mod tests {
                 .collect();
             assert_eq!(names, picked.map(|c| c.name));
             solo.solo_encounter_mut().unwrap().end(Ending::Defeat);
-            solo.deal();
+            solo.take(Step::Return);
+            solo.take(Step::Begin);
         }
     }
 
@@ -751,7 +774,7 @@ mod tests {
         assert_eq!(report.party.len(), 4);
         assert_eq!(report.rounds_played, 1);
 
-        solo.deal();
+        solo.take(Step::PressOn);
         win(&mut solo);
         solo.tick(0.0).unwrap();
         let saved = saved_files(&dir);
@@ -772,13 +795,13 @@ mod tests {
         assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
         assert!(host.solo_encounter_mut().is_none());
 
-        alice.deal();
+        alice.take(Step::Begin);
         alice.tick(0.0).unwrap();
         assert!(
             matches!(alice.screen(), Screen::Lobby(_)),
             "only the host deals"
         );
-        host.deal();
+        host.take(Step::Begin);
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(deal_number(&alice), 1);
     }
@@ -889,7 +912,7 @@ mod tests {
     #[test]
     fn dealing_again_after_an_encounter_counts_up() {
         let (mut host, mut alice, _, _) = dealt_pair();
-        host.deal();
+        host.take(Step::Begin);
         assert_eq!(deal_number(&host), 1, "no new deal mid-encounter");
         host_table(&mut host)
             .encounter_mut()
@@ -897,8 +920,28 @@ mod tests {
             .end(Ending::Victory);
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(control(&alice), r#"Waiting("Kyle")"#);
-        host.deal();
+        alice.take(Step::PressOn);
+        host.take(Step::PressOn);
         pump(&mut [&mut host, &mut alice], |s| deal_number(s[1]) == 2);
+    }
+
+    #[test]
+    fn a_joiner_goes_to_precipice_and_back_out_with_the_host() {
+        let (mut host, mut alice, _, _) = dealt_pair();
+        win(&mut host);
+        host.take(Step::Return);
+        pump(&mut [&mut host, &mut alice], |s| {
+            matches!(s[1].screen(), Screen::Precipice(_))
+        });
+        let Screen::Precipice(at) = alice.screen() else {
+            panic!("alice is at Precipice");
+        };
+        assert_eq!(at.control, Control::Waiting("Kyle"));
+        let found = |v: &crate::precipice::Visitor| v.member.pack.archeotech;
+        assert!(at.precipice.visitors.iter().all(|v| found(v) >= 1));
+        host.take(Step::Begin);
+        pump(&mut [&mut host, &mut alice], same_table);
+        assert_eq!(deal_number(&alice), 2);
     }
 
     #[test]

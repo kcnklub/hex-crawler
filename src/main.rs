@@ -25,6 +25,8 @@ mod map;
 mod menu;
 mod negavolt;
 mod net;
+mod precipice;
+mod precipice_layout;
 mod render;
 mod rng;
 mod roll_banner;
@@ -40,7 +42,7 @@ mod walls;
 
 use attack::{ActionDie, Outcome};
 use encounter::{
-    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, stats,
+    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, Wound, stats,
 };
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
@@ -51,15 +53,16 @@ use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
     SelectLayout, Start, default_name, parse_args,
 };
+use precipice_layout::PrecipiceLayout;
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
-    draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
+    draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_precipice, draw_select, draw_world,
 };
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party, ROSTER};
 use session::{Ended, MacroRng, Play, Screen, Session};
 use stats::{Ending, Event, Who};
-use table::{Control, Deal};
+use table::{Control, Deal, Step};
 use touch::{Finger, FingerState, Pointer, PointerFrame, TouchFrame};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -268,6 +271,7 @@ async fn play() {
     .iter()
     .any(|key| std::env::var_os(key).is_some());
     let screen_hook = std::env::var("HEX_CRAWLER_SCREEN").ok();
+    let solo_hooks = solo_hooks || screen_hook.as_deref() == Some("precipice");
     let mut start = match (args.start, screen_hook.as_deref()) {
         (Some(Start::Host), _) => Some(Choice::Host(me, Party::Random)),
         (Some(Start::Join(code)), _) => Some(Choice::Join(me, code)),
@@ -281,13 +285,14 @@ async fn play() {
             None
         }
         (None, Some("lobby")) => Some(Choice::Host(me, Party::Random)),
-        (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|join|select|lobby"),
+        (None, Some("precipice")) => Some(Choice::Alone(me, Party::Random)),
+        (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|join|select|lobby|precipice"),
         (None, None) => solo_hooks.then_some(Choice::Alone(me, Party::Random)),
     };
     let relay = net::relay_address();
     let no_relay = "This copy of the game has no relay address, so it can only play alone.";
-    let menu_shot = screen_hook
-        .is_some()
+    let menu_shot = (screen_hook.as_deref())
+        .is_some_and(|screen| screen != "precipice")
         .then(|| std::env::var("HEX_CRAWLER_SHOT").ok())
         .flatten();
     loop {
@@ -323,6 +328,9 @@ async fn play() {
             && let Some(encounter) = session.solo_encounter_mut()
         {
             stack_first_two(encounter);
+        }
+        if screen_hook.as_deref() == Some("precipice") {
+            come_home(&mut session);
         }
         // `HEX_CRAWLER_END=victory|defeat`: start the solo encounter already over, to see the
         // banner.
@@ -454,7 +462,27 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
         });
     }
     encounter.events.extend(events);
+    if outcome == Ending::Victory {
+        encounter.find_archeotech(&mut MacroRng);
+    }
     encounter.end(outcome);
+}
+
+/// For `HEX_CRAWLER_SCREEN=precipice`: the solo party wins its encounter, with the second
+/// explorer removed by grievous wounds, and goes to Precipice.
+fn come_home(session: &mut Session) {
+    let Some(encounter) = session.solo_encounter_mut() else {
+        return;
+    };
+    let hurt = encounter.explorers()[1];
+    let enemy = |u: &&Unit| stats(u.kind).side() == Side::Enemies;
+    let by = encounter.units.iter().find(enemy).expect("an enemy").id;
+    while encounter.unit(hurt).is_some() {
+        encounter.wound(hurt, Wound::Grievous, by);
+    }
+    encounter.find_archeotech(&mut MacroRng);
+    encounter.end(Ending::Victory);
+    session.take(Step::Return);
 }
 
 /// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
@@ -825,6 +853,7 @@ async fn run_table(
     let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
     let mut play_frames = 0;
     let mut lobby_frames = 0;
+    let mut precipice_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
@@ -886,7 +915,7 @@ async fn run_table(
             }
         }
         let hud = HudLayout::new(vec2(screen_width(), screen_height()), log_open);
-        let mut deal = false;
+        let mut step = None;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
@@ -900,11 +929,25 @@ async fn run_table(
                 let on_start = layout.start.contains(cursor);
                 let start = clicked && on_start;
                 let start = start || is_key_pressed(KeyCode::Enter);
-                deal = lobby.control == Control::You && start;
+                step = (lobby.control == Control::You && start).then_some(Step::Begin);
                 draw_lobby(&lobby, &layout, on_start, fonts);
                 lobby_frames += 1;
                 if let Some(path) = &shot
                     && lobby_frames == SHOT_FRAME
+                {
+                    save_shot(path);
+                }
+            }
+            Screen::Precipice(at) => {
+                draw_backdrop(scenery, hud.screen, get_time());
+                let layout = PrecipiceLayout::new(hud.screen);
+                let on_begin = layout.begin.contains(cursor);
+                let begin = clicked && on_begin || is_key_pressed(KeyCode::Enter);
+                step = (at.control == Control::You && begin).then_some(Step::Begin);
+                draw_precipice(&at, &layout, on_begin, art, fonts);
+                precipice_frames += 1;
+                if let Some(path) = &shot
+                    && precipice_frames == SHOT_FRAME
                 {
                     save_shot(path);
                 }
@@ -1001,16 +1044,18 @@ async fn run_table(
                 };
                 let mut end_hover = None;
                 let over = matches!(encounter.phase, Phase::Over(_));
-                if over {
-                    deal = yours && is_key_pressed(KeyCode::R);
-                }
+                let steps = play.steps();
                 // The end banner shows only once the last strike's dice land, so it takes
                 // input only then.
                 if let (Phase::Over(finished), Phase::Over(_)) =
                     (&encounter.phase, &drawn_encounter.phase)
                 {
+                    step = [(KeyCode::R, Step::PressOn), (KeyCode::P, Step::Return)]
+                        .into_iter()
+                        .find(|&(key, step)| is_key_pressed(key) && steps.contains(&step))
+                        .map(|(_, step)| step);
                     let rounds = finished.summary.rounds.len();
-                    end_hover = hud.end_hit(end, finished, yours, cursor);
+                    end_hover = hud.end_hit(end, finished, steps, cursor);
                     let input = [
                         (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
                         (is_key_pressed(KeyCode::Right), Some(EndInput::Next)),
@@ -1020,7 +1065,7 @@ async fn run_table(
                     .into_iter()
                     .find_map(|(pressed, input)| input.filter(|_| pressed));
                     match input {
-                        Some(EndInput::PlayAgain) => deal = yours,
+                        Some(EndInput::Step(taken)) => step = Some(taken),
                         Some(input) => end = end.after(input, rounds),
                         None => {}
                     }
@@ -1115,8 +1160,8 @@ async fn run_table(
         if let Some(command) = command {
             session.submit(command);
         }
-        if deal {
-            session.deal();
+        if let Some(step) = step {
+            session.take(step);
         }
         next_frame().await;
     }
