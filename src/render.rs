@@ -22,11 +22,11 @@ use crate::encounter::{
 use crate::enemy::{CARDS, Card};
 use crate::enemy_sheet::Sheet;
 use crate::floor::FLOOR_TOP;
-use crate::gear::WARES;
+use crate::gear::{FreeAction, Gear, WARES};
 use crate::hud::{
-    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FACE_W, HandCards, HudHit, HudLayout,
-    LogFeed, LogScroll, StatsLayout, StatsPage, TakeOverBanner, TextSpot, ability_states,
-    deal_cards, visible_log_rows, wrap,
+    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FACE_W, GearState, HandCards, HudHit,
+    HudLayout, LogFeed, LogScroll, StatsLayout, StatsPage, TakeOverBanner, TextSpot,
+    ability_states, deal_cards, gear_cost, gear_state, visible_log_rows, wrap,
 };
 use crate::loading::all;
 use crate::menu::{
@@ -1056,6 +1056,7 @@ pub fn draw_hud(
         }
     }
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
+    draw_gear(encounter, hud, aim, state.pick, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
     if let (Some((banner, lit)), Control::Away { player, .. }) = (state.take_over, play.control) {
         draw_take_over_banner(banner, player, lit, fonts);
@@ -1907,6 +1908,9 @@ fn draw_hand(
             let lit = states.get(slot) == Some(&AbilityState::Chosen);
             draw_ability_rules(room, f, lit, fonts, hud);
         }
+        if let Some(gear) = hud.opened_gear() {
+            draw_gear_facts(room, gear, fonts, hud);
+        }
     }
     let b = hud.end_button;
     match (&encounter.phase, play.control) {
@@ -2582,6 +2586,115 @@ fn draw_take_over_banner(b: TakeOverBanner, player: &str, lit: bool, fonts: &Fon
     let cx = b.card.center().x;
     text_centered(&fonts.display, &line, cx, b.line_y, size, PARCHMENT);
     draw_button(b.button, "Take Over", lit, ButtonKind::Gold, fonts, s);
+}
+
+/// The shown explorer's one-use gear down the board's left edge, what the hovered piece does,
+/// and over it the free action a piece has given them.
+fn draw_gear(encounter: &Encounter, hud: &HudLayout, aim: Aim, pick: CardPick, fonts: &Fonts) {
+    let s = hud.scale;
+    if let (Some(r), Some(action)) = (hud.free_tile(), encounter.free_action()) {
+        let lit = aim == Aim::Hud(HudHit::SkipFree);
+        shadow(r, 6.0 * s, s);
+        glow(r, 6.0 * s, GOLD, 10.0 * s);
+        fill_round(r, 6.0 * s, if lit { PARCHMENT } else { GOLD });
+        let line = match (hud.is_phone(), action) {
+            (true, _) => action.name(),
+            (false, FreeAction::Move) => "Free move: click a hex",
+            (false, FreeAction::Attack) => "Free attack: click an enemy",
+        };
+        let skip = match hud.is_phone() {
+            true => "tap here to skip it",
+            false => "or click here to skip it",
+        };
+        draw_tile_lines(r, line, skip, INK, fonts, hud);
+    }
+    let Some(explorer) = encounter.shown_explorer() else {
+        return;
+    };
+    let gear = encounter.one_use_gear(explorer.id);
+    for (i, (&(gear, count), r)) in gear.iter().zip(hud.gear_tiles()).enumerate() {
+        let state = gear_state(encounter, gear);
+        let chosen = matches!(pick, CardPick::Gear { gear: g, .. } if g == gear);
+        let hovered = [HudHit::Gear(i), HudHit::OpenGear(i)]
+            .map(Aim::Hud)
+            .contains(&aim);
+        let (fill, edge, ink) = match state {
+            _ if chosen => (FELT_LIGHT, GOLD, PARCHMENT),
+            GearState::Readied => (GOLD, GOLD, INK),
+            GearState::Ready { .. } | GearState::NeedsDie if hovered => {
+                (FELT_LIGHT, GOLD, PARCHMENT)
+            }
+            GearState::Ready { .. } | GearState::NeedsDie => (FELT, BRASS, PARCHMENT),
+            GearState::Waiting | GearState::TooLow => (FELT_DARK, EDGE, MUTED),
+        };
+        shadow(r, 6.0 * s, s);
+        fill_round(r, 6.0 * s, faded(fill, 0.95));
+        stroke_round(r, 6.0 * s, 1.5 * s, edge);
+        let name = match count {
+            1 => gear.name().to_string(),
+            _ => format!("{} x{count}", gear.name()),
+        };
+        let under = match state {
+            GearState::Readied if hud.is_phone() => "ready for next attack".to_string(),
+            GearState::Readied => "readied for your next attack".to_string(),
+            _ => format!("one use, {}", gear_cost(gear)),
+        };
+        draw_tile_lines(r, &name, &under, ink, fonts, hud);
+        if hovered && !hud.is_phone() {
+            draw_gear_rules(r, gear, fonts, s);
+        }
+    }
+}
+
+/// A tile's name over a smaller line.
+fn draw_tile_lines(r: Rect, name: &str, under: &str, ink: Color, fonts: &Fonts, hud: &HudLayout) {
+    let s = hud.scale;
+    let x = r.x + 10.0 * s;
+    let room = r.w - 20.0 * s;
+    let size = fitted(&fonts.body_semibold, name, room, 15.0 * s);
+    draw_text_in(&fonts.body_semibold, name, x, r.y + 17.0 * s, size, ink);
+    let size = fitted(&fonts.body, under, room, hud.text(12.0 * s));
+    draw_text_in(
+        &fonts.body,
+        under,
+        x,
+        r.y + 31.0 * s,
+        size,
+        faded(ink, 0.75),
+    );
+}
+
+/// What `gear` does, on a card to the right of its tile.
+fn draw_gear_rules(tile: Rect, gear: Gear, fonts: &Fonts, s: f32) {
+    let w = 260.0 * s;
+    let (rows, size) = fit_rows(&fonts.body, gear.rules(), w - 24.0 * s, 14.0 * s, 4);
+    let h = rows.len() as f32 * 17.0 * s + 18.0 * s;
+    let card = Rect::new(tile.right() + 8.0 * s, tile.y, w, h);
+    shadow(card, 6.0 * s, s);
+    fill_round(card, 6.0 * s, FELT_DARK);
+    stroke_round(card, 6.0 * s, 1.0 * s, EDGE);
+    for (k, row) in rows.iter().enumerate() {
+        let y = card.y + (21.0 + 17.0 * k as f32) * s;
+        draw_text_in(&fonts.body, row, card.x + 12.0 * s, y, size, PARCHMENT);
+    }
+}
+
+/// What the `gear` tapped open on a phone does, over the hand where an ability card's rules go.
+fn draw_gear_facts(room: Rect, gear: Gear, fonts: &Fonts, hud: &HudLayout) {
+    let s = hud.scale;
+    let face = draw_card_face(room, AbilityState::NoDieSelected, 9.0 * s, s);
+    let inner = grown(face, -7.0 * s);
+    let size = fitted(&fonts.display, gear.name(), inner.w, hud.text(13.0 * s));
+    let mut y = inner.y + 0.8 * size;
+    draw_text_in(&fonts.display, gear.name(), inner.x, y, size, INK);
+    let step = 1.15 * hud.text(12.0 * s);
+    let max_rows = ((inner.bottom() - y) / step) as usize;
+    let text = hud.text(12.0 * s);
+    let (rows, size) = fit_rows(&fonts.body, gear.rules(), inner.w, text, max_rows);
+    for row in &rows {
+        y += step;
+        draw_text_in(&fonts.body, row, inner.x, y, size, INK);
+    }
 }
 
 /// The outline of a banner with pointed ends.
@@ -4617,10 +4730,9 @@ fn draw_market(
     draw_text_in(&fonts.display, "Market", m.x, m.y, sizes.market, PARCHMENT);
     let buying = buyer.map(|b| (b as UnitId + 1, &at.precipice.visitors[b].member));
     let hint = match (buying, layout.is_phone) {
-        (Some((_, member)), true) => format!(
-            "For {}. Tap another explorer to switch.",
-            stats(member.kind).name
-        ),
+        (Some((_, member)), true) => {
+            format!("For {}. Tap another to switch.", stats(member.kind).name)
+        }
         (Some((_, member)), false) => format!(
             "Buying for {}. Click another of your explorers to buy for them.",
             stats(member.kind).name
@@ -4641,14 +4753,14 @@ fn draw_market(
         let size = fitted(&fonts.display, ware.name(), words.w, sizes.name);
         let mut y = words.y + sizes.name;
         draw_text_in(&fonts.display, ware.name(), words.x, y, size, PARCHMENT);
-        let step = 1.15 * sizes.text;
+        let step = 1.05 * sizes.text;
         let max_rows = ((words.bottom() - y) / step) as usize;
         let (rows, size) = fit_rows(&fonts.body, ware.rules(), words.w, sizes.text, max_rows);
         for row in &rows {
             y += step;
             draw_text_in(&fonts.body, row, words.x, y, size, MUTED);
         }
-        let owned = buying.is_some_and(|(_, m)| m.pack.has(ware));
+        let owned = ware.is_lasting() && buying.is_some_and(|(_, m)| m.pack.has(ware));
         let affordable = buying.is_some_and(|(id, _)| at.precipice.can_buy(id, ware));
         let (label, kind) = match (owned, affordable) {
             (true, _) => ("Owned".to_string(), ButtonKind::Off),
@@ -4724,9 +4836,15 @@ fn draw_visitor(
         let line = format!("Vitality {}{healed}. {wounds}.", faces.join(" "));
         notes.push((line, PARCHMENT));
     }
-    let gear: Vec<&str> = (visitor.member.pack.gear.iter())
-        .map(|g| g.name())
-        .collect();
+    let mut gear: Vec<String> = Vec::new();
+    for ware in WARES {
+        let owned = visitor.member.pack.gear.iter().filter(|&&g| g == ware);
+        match owned.count() {
+            0 => {}
+            1 => gear.push(ware.name().to_string()),
+            n => gear.push(format!("{} x{n}", ware.name())),
+        }
+    }
     if !gear.is_empty() {
         notes.push((gear.join(", "), GOLD));
     }

@@ -698,7 +698,7 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::board::Cell;
-    use crate::encounter::{Kind, Phase, fits};
+    use crate::encounter::{Bonus, Kind, Phase, fits};
     use crate::hud::HudLayout;
     use crate::map;
     use crate::rng::doubles::{Lcg, Zero};
@@ -769,6 +769,7 @@ mod tests {
                 dice: vec![],
                 selected_die: None,
                 destiny_spent: 0,
+                bonus: Bonus::default(),
             },
             Side::Enemies => Phase::EnemyActivation {
                 unit: id,

@@ -132,14 +132,21 @@ fn rewound(encounter: &Encounter, landed: usize, finished: usize) -> Option<Enco
     }
     let mut restored = Vec::new();
     for Strike { before, .. } in rolling {
-        if !restored.contains(&before.victim.id) {
-            restored.push(before.victim.id);
-            stand(&mut shown.units, before.victim.clone());
+        for unit in std::iter::once(&before.victim).chain(&before.others) {
+            if !restored.contains(&unit.id) {
+                restored.push(unit.id);
+                stand(&mut shown.units, unit.clone());
+            }
         }
     }
     for Strike { before, result, .. } in falling {
         if *result == StrikeResult::Destroyed && !restored.contains(&before.victim.id) {
             stand(&mut shown.units, before.victim.with_every_wound());
+        }
+        for unit in &before.others {
+            if encounter.unit(unit.id).is_none() && !restored.contains(&unit.id) {
+                stand(&mut shown.units, unit.with_every_wound());
+            }
         }
     }
     Some(shown)
@@ -159,8 +166,9 @@ fn stand(units: &mut Vec<Unit>, unit: Unit) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encounter::{AbilityUse, Die, DieRef, Kind};
+    use crate::encounter::{AbilityUse, Bonus, Die, DieRef, Health, Kind, stats};
     use crate::enemy_turn::testing::{h, line_board, table as encounter_of};
+    use crate::gear::Gear;
     use crate::rng::doubles::{Script, Zero};
     use crate::roster::Party;
     use crate::stats::Ending;
@@ -200,6 +208,7 @@ mod tests {
             dice: vec![die; 4],
             selected_die: None,
             destiny_spent: 0,
+            bonus: Bonus::default(),
         };
         *table.encounter_mut().unwrap() = encounter;
     }
@@ -285,6 +294,33 @@ mod tests {
             let moment = at(&mut playback, &table, now);
             assert_eq!(drone_wounds(&moment), wounds, "at {now}");
             assert_eq!(moment.play().deal.encounter.outcome(), ending, "at {now}");
+        }
+    }
+
+    #[test]
+    fn every_unit_the_gear_destroys_stands_until_the_strike_is_over() {
+        let mut table = table_with_drone_at(2, 1);
+        let encounter = table.encounter_mut().unwrap();
+        let stacked = [DRONE + 1, DRONE + 2];
+        (encounter.units).extend(stacked.map(|id| Unit::new(id, Kind::DRONE, h(2))));
+        let max = stats(Kind::DRONE).max_wounds();
+        for drone in encounter.units.iter_mut().filter(|u| u.id >= DRONE) {
+            drone.health = Health::Enemy(max - 2);
+        }
+        let gear = [Gear::CondemnorRound, Gear::FocusingIris];
+        encounter.packs.get_mut(&1).unwrap().gear = gear.to_vec();
+        for g in gear {
+            encounter.play_gear(g, None).unwrap();
+        }
+        let mut playback = watching(&table);
+        attack(&mut table, 0, 5);
+        for (now, wounds) in [(0.0, Some(max - 2)), (LANDED, Some(max)), (OVER, None)] {
+            let moment = at(&mut playback, &table, now);
+            let shown = &moment.play().deal.encounter;
+            for id in [DRONE, stacked[0], stacked[1]] {
+                let unit = shown.unit(id);
+                assert_eq!(unit.and_then(Unit::enemy_wounds), wounds, "{id} at {now}");
+            }
         }
     }
 

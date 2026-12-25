@@ -6,7 +6,7 @@ use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::hud::{
     HandCards, HandLift, HudLayout, PlaqueGrid, Reading, StatsLayout, StatsTable, TextSpot,
-    TopText, TurnStrip,
+    TileColumns, TopText, TurnStrip,
 };
 
 /// Text smaller than this is hard to read at arm's length.
@@ -201,6 +201,8 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
         stage.w - 2.0 * margin,
         log_tab.y - 2.0 * margin - stage.y,
     );
+    let tile = Rect::new(stage.x + margin, stage.y + margin, 156.0 * s, 38.0 * s);
+    let tile_step = tile.size() + Vec2::splat(5.0 * s);
     HudLayout {
         screen,
         scale: s,
@@ -252,6 +254,13 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
         log: log_open.then_some(drawer),
         lift: HandLift::default(),
         paying: Default::default(),
+        tiles: TileColumns {
+            first: tile,
+            step: tile_step,
+            rows: ((feed.y - tile.y) / tile_step.y) as usize,
+        },
+        gear: Default::default(),
+        free: false,
     }
 }
 
@@ -437,6 +446,33 @@ mod tests {
                 assert!(inside(hud.stage, *a), "{size}: {a:?} over the board");
                 for b in &over_board[i + 1..] {
                     assert!(a.intersect(*b).is_none(), "{size}: {a:?} overlaps {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_for_every_kind_of_gear_or_for_the_free_action_fits_over_the_board() {
+        use crate::gear::WARES;
+        for hud in phones() {
+            let size = hud.screen;
+            let mut gear = [None; WARES.len()];
+            let one_use = WARES.into_iter().filter(|g| !g.is_lasting());
+            for (tile, kind) in gear.iter_mut().zip(one_use) {
+                *tile = Some(kind);
+            }
+            let hud = HudLayout { gear, ..hud };
+            let tiles = hud.gear_tiles();
+            assert_eq!(tiles.len(), 5);
+            let free = HudLayout { free: true, ..hud };
+            assert!(free.gear_tiles().is_empty(), "{size}: they make way");
+            assert_eq!(free.free_tile(), Some(tiles[0]), "{size}");
+            for (i, r) in tiles.iter().enumerate() {
+                assert!(inside(hud.stage, *r), "{size}: {r:?} over the board");
+                assert!(r.h + 2.0 * hud.tap_margin >= MIN_TAP, "{size}: {r:?}");
+                let rest = tiles[i + 1..].iter();
+                for other in rest.chain([&hud.feed, &hud.log_tab]).chain(&hud.prompt) {
+                    assert!(r.intersect(*other).is_none(), "{size}: {r:?} {other:?}");
                 }
             }
         }

@@ -286,7 +286,7 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
                 events.push(Event::AbilityUsed {
                     unit: explorer.clone(),
                     ability: ability.to_string(),
-                    die: 4,
+                    die: Some(4),
                     destiny: n.is_multiple_of(5),
                 });
                 sample_attack(&mut events, explorer, &enemies[n % enemies.len()].0, n);
@@ -445,6 +445,7 @@ fn sample_strike() -> Option<(Strike, f64)> {
         result: StrikeResult::Missed,
         before: Before {
             victim: Unit::new(0, Kind::Enemy(&drone::CARD), at),
+            others: Vec::new(),
             log: 0,
             phase: Phase::Over(stats::Finished::new(Ending::Defeat, &[])),
             threat: drone::Threat::default(),
