@@ -6,6 +6,7 @@ use crate::attack::{self, ActionDie, Outcome};
 use crate::encounter::{
     Before, Encounter, Kind, Phase, Role, Side, Strike, StrikeResult, Throw, Unit, Wound, stats,
 };
+use crate::gear::{Gear, WARES};
 use crate::hud::StatsPage;
 use crate::menu::PartyPick;
 use crate::roster::ROSTER;
@@ -18,11 +19,12 @@ use macroquad::prelude::*;
 use std::path::PathBuf;
 
 /// The variables that look at a solo encounter, so setting one skips the menu.
-const SOLO: [&str; 13] = [
+const SOLO: [&str; 14] = [
     "HEX_CRAWLER_ATTACK",
     "HEX_CRAWLER_CARD",
     "HEX_CRAWLER_DIE",
     "HEX_CRAWLER_END",
+    "HEX_CRAWLER_GEAR",
     "HEX_CRAWLER_HOVER",
     "HEX_CRAWLER_LOG_OPEN",
     "HEX_CRAWLER_LOG_SCROLL",
@@ -169,8 +171,13 @@ pub fn first_screen() -> Option<FirstScreen> {
 }
 
 /// `HEX_CRAWLER_STACK` puts the second explorer on the first one's hex.
+/// `HEX_CRAWLER_GEAR` gives every explorer everything the market sells.
 /// `HEX_CRAWLER_END=victory|defeat` starts the encounter already over, to see the banner.
 pub fn set_up_encounter(encounter: &mut Encounter) {
+    if is_set("HEX_CRAWLER_GEAR") {
+        let packs = encounter.packs.values_mut();
+        packs.for_each(|pack| pack.gear = WARES.to_vec());
+    }
     if is_set("HEX_CRAWLER_STACK") {
         stack_first_two(encounter);
     }
@@ -321,7 +328,8 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
 }
 
 /// For `HEX_CRAWLER_SCREEN=precipice`: the solo party wins its encounter, with the first
-/// explorer wounded and the second removed by grievous wounds, and goes to Precipice.
+/// explorer wounded and the second removed by grievous wounds, and goes to Precipice with
+/// archeotech to spend.
 pub fn come_home(session: &mut Session) {
     let Some(encounter) = session.solo_encounter_mut() else {
         return;
@@ -337,7 +345,11 @@ pub fn come_home(session: &mut Session) {
     }
     encounter.find_archeotech(&mut MacroRng);
     encounter.end(Ending::Victory);
+    for (pack, archeotech) in encounter.packs.values_mut().zip([12, 4, 2, 3]) {
+        pack.archeotech = archeotech;
+    }
     session.take(Step::Return);
+    session.buy(1, Gear::ShurikenDiscs);
 }
 
 /// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::encounter::{Encounter, Kind, LineKind, LogLine, Member, Phase, UnitId};
 use crate::expedition::Expedition;
+use crate::gear::Gear;
 use crate::precipice::Precipice;
 use crate::rng::Rng;
 use crate::roster::Party;
@@ -388,6 +389,16 @@ impl Table {
         }
     }
 
+    /// `name` buys `gear` at Precipice for the explorer in place `unit`. Does nothing when they
+    /// may not or cannot.
+    pub fn buy(&mut self, name: &str, unit: UnitId, gear: Gear) {
+        if self.may_act_for(name, unit)
+            && let Place::Precipice(precipice) = &mut self.place
+        {
+            precipice.buy(unit, gear);
+        }
+    }
+
     fn is_connected(&self, name: &str) -> bool {
         (self.players.iter()).any(|p| p.presence == Presence::Here && p.name == name)
     }
@@ -755,6 +766,36 @@ mod tests {
         assert_eq!(table.control_for("a"), Control::You);
         table.drop_player("a");
         assert_ne!(table.control_for("host"), Control::You, "away again");
+    }
+
+    #[test]
+    fn only_an_explorers_player_spends_their_archeotech_or_the_host_while_they_are_away() {
+        let mut table = table_of(&["host", "a"]);
+        begin(&mut table, 1);
+        for pack in encounter(&mut table).packs.values_mut() {
+            pack.archeotech = 10;
+        }
+        table.buy("host", 1, Gear::ShurikenDiscs);
+        assert_eq!(encounter(&mut table).packs[&1].archeotech, 10, "not here");
+        finish(&mut table, Ending::Victory, Step::Return, 2);
+        let gear = |table: &Table| -> Vec<usize> {
+            let visitors = &table.precipice().unwrap().visitors;
+            visitors.iter().map(|v| v.member.pack.gear.len()).collect()
+        };
+        table.buy("host", 1, Gear::ShurikenDiscs);
+        table.buy("host", 2, Gear::ShurikenDiscs);
+        table.buy("a", 3, Gear::ShurikenDiscs);
+        table.buy("a", 4, Gear::ShurikenDiscs);
+        assert_eq!(gear(&table), [1, 0, 0, 1]);
+        table.drop_player("a");
+        table.buy("host", 2, Gear::ShurikenDiscs);
+        assert_eq!(gear(&table), [1, 1, 0, 1]);
+
+        begin(&mut table, 3);
+        let carried: Vec<usize> = (encounter(&mut table).packs.values())
+            .map(|p| p.gear.len())
+            .collect();
+        assert_eq!(carried, [1, 1, 0, 1], "gear goes on the next expedition");
     }
 
     #[test]

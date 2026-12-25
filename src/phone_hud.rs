@@ -4,9 +4,9 @@
 
 use macroquad::math::{Rect, Vec2, vec2};
 
-use crate::ability::MAX_ABILITIES;
 use crate::hud::{
-    HandCards, HandLift, HudLayout, Reading, StatsLayout, StatsTable, TextSpot, TopText, TurnStrip,
+    HandCards, HandLift, HudLayout, PlaqueGrid, Reading, StatsLayout, StatsTable, TextSpot,
+    TopText, TurnStrip,
 };
 
 /// Text smaller than this is hard to read at arm's length.
@@ -14,7 +14,7 @@ const MIN_TEXT: f32 = 11.0;
 const MIN_SCALE: f32 = 0.82;
 const MAX_SCALE: f32 = 1.3;
 
-/// From the hand's edge to its parts, and between two cards, at scale 1.
+/// From the hand's edge to its parts, and between two cards held upright, at scale 1.
 const PAD: f32 = 10.0;
 const CARD_GAP: f32 = 6.0;
 /// The dice at scale 1: four action dice over five Destiny dice, both rows this wide.
@@ -40,9 +40,8 @@ struct Parts {
     destiny_count_right: f32,
     /// Where an opened ability card's rules show: over the portrait and the Destiny count.
     facts: Rect,
-    /// The ability cards and End Turn fill this, `columns` to a row.
-    cards: Rect,
-    columns: usize,
+    /// The ability cards and End Turn fill this.
+    cards: PlaqueGrid,
 }
 
 pub fn portrait(screen: Vec2, log_open: bool) -> HudLayout {
@@ -106,8 +105,12 @@ pub fn portrait(screen: Vec2, log_open: bool) -> HudLayout {
             explorer_right - explorer_x + 4.0 * s,
             116.0 * s,
         ),
-        cards: Rect::new(pad, hand.y + 120.0 * s, screen.x - 2.0 * pad, 100.0 * s),
-        columns: 3,
+        cards: PlaqueGrid {
+            area: Rect::new(pad, hand.y + 120.0 * s, screen.x - 2.0 * pad, 100.0 * s),
+            gap: CARD_GAP * s,
+            columns: 3,
+            full_columns: 4,
+        },
     };
     phone(screen, parts, log_open)
 }
@@ -122,11 +125,11 @@ pub fn landscape(screen: Vec2, log_open: bool) -> HudLayout {
     let top_bar = Rect::new(0.0, 0.0, hand.x, 60.0 * s);
     let card = vec2(38.0, 54.7) * s;
     let x = hand.x + pad;
-    let cards_h = 136.0 * s;
+    let cards_h = 142.0 * s;
     let cards = Rect::new(x, screen.y - 6.0 * s - cards_h, DICE_W * s, cards_h);
     let die_h = 46.0 * s;
-    let destiny_y = cards.y - 8.0 * s - DESTINY_DIE * s;
-    let dice = vec2(x, destiny_y - 6.0 * s - die_h);
+    let destiny_y = cards.y - 5.0 * s - DESTINY_DIE * s;
+    let dice = vec2(x, destiny_y - 5.0 * s - die_h);
     let face = 56.0 * s;
     let explorer_y = (dice.y - 4.0 * s - face) / 2.0;
     let medallion = Rect::new(x + 5.0 * s, explorer_y, face, face);
@@ -165,8 +168,12 @@ pub fn landscape(screen: Vec2, log_open: bool) -> HudLayout {
         destiny_label: vec2(name_x, medallion.bottom()),
         destiny_count_right: name_x + 110.0 * s,
         facts: Rect::new(x, 6.0 * s, DICE_W * s, dice.y - 16.0 * s),
-        cards,
-        columns: 2,
+        cards: PlaqueGrid {
+            area: cards,
+            gap: 4.0 * s,
+            columns: 2,
+            full_columns: 2,
+        },
     };
     phone(screen, parts, log_open)
 }
@@ -174,19 +181,6 @@ pub fn landscape(screen: Vec2, log_open: bool) -> HudLayout {
 fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
     let s = parts.scale;
     let stage = parts.stage;
-    let columns = parts.columns;
-    let gap = CARD_GAP * s;
-    let rows = (MAX_ABILITIES + 1).div_ceil(columns);
-    let cell_w = (parts.cards.w - (columns - 1) as f32 * gap) / columns as f32;
-    let cell_h = (parts.cards.h - (rows - 1) as f32 * gap) / rows as f32;
-    let cell = |i: usize| {
-        Rect::new(
-            parts.cards.x + (i % columns) as f32 * (cell_w + gap),
-            parts.cards.y + (i / columns) as f32 * (cell_h + gap),
-            cell_w,
-            cell_h,
-        )
-    };
     let margin = 8.0 * s;
     let log_tab = Rect::new(
         stage.right() - margin - 56.0 * s,
@@ -230,7 +224,7 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
             )
         }),
         cards: HandCards::Plaques {
-            slots: std::array::from_fn(cell),
+            grid: parts.cards,
             facts: parts.facts,
         },
         destiny: std::array::from_fn(|i| {
@@ -243,7 +237,7 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
         }),
         destiny_label: parts.destiny_label,
         destiny_count_right: parts.destiny_count_right,
-        end_button: cell(MAX_ABILITIES),
+        end_button: parts.cards.places(0).1,
         help: None,
         log_tab,
         feed,
@@ -362,8 +356,10 @@ pub fn stats(hud: &HudLayout, explorers: usize, enemies: usize) -> StatsLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ability::MAX_ABILITIES;
     use crate::board::Board;
     use crate::encounter::{Encounter, Kind, Unit};
+    use crate::gear::MAX_HAND;
     use crate::hex::Hex;
     use crate::hud::{HudForm, HudHit};
     use crate::rng::doubles::Zero;
@@ -407,13 +403,14 @@ mod tests {
 
     #[test]
     fn every_part_of_the_hand_is_inside_it_apart_from_the_rest_and_big_enough_to_tap() {
-        for hud in phones() {
+        let hands = [MAX_ABILITIES, MAX_HAND].map(|n| HandLift::settled(&vec![false; n]));
+        for hud in phones().flat_map(|hud| hands.map(|hand| hud.with_lift(hand))) {
             let size = hud.screen;
-            let HandCards::Plaques { slots, facts } = hud.cards else {
+            let HandCards::Plaques { facts, .. } = hud.cards else {
                 panic!("{size}: a phone shows plaques")
             };
             let mut taps: Vec<Rect> = hud.dice.into_iter().chain(hud.destiny).collect();
-            taps.extend(slots);
+            taps.extend(hud.ability_cards());
             taps.push(hud.end_button);
             let mut parts = taps.clone();
             parts.extend([hud.medallion, hud.name.unwrap()]);

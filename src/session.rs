@@ -1,5 +1,5 @@
 //! The one owner of the table on this machine. main.rs builds a `Session` from the menu choice
-//! and then only calls `tick`, `screen`, `submit`, `take_over`, `take` and `replace`.
+//! and then only calls `tick`, `screen`, `submit`, `take_over`, `take`, `replace` and `buy`.
 //!
 //! Playing alone is hosting with no relay, so solo play runs the host's code. A joiner never
 //! runs the encounter: it sends commands and shows the last table the host sent. The host also saves
@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::encounter::{Encounter, Kind, Phase, UnitId};
+use crate::gear::Gear;
 use crate::hud::Command;
 use crate::net::{Dial, Link, Listener};
 use crate::precipice::Precipice;
@@ -92,6 +93,13 @@ impl AtPrecipice<'_> {
         let next = self.precipice.next_replacement(visitor as UnitId + 1);
         next.filter(|_| self.may_act_for(visitor))
     }
+
+    /// Whose archeotech a buy here spends, from 0: `picked` while this player acts for them,
+    /// else the first explorer they act for. `None` for a player with no explorer.
+    pub fn buyer(&self, picked: Option<usize>) -> Option<usize> {
+        let picked = picked.filter(|&v| self.may_act_for(v));
+        picked.or_else(|| (0..self.precipice.visitors.len()).find(|&v| self.may_act_for(v)))
+    }
 }
 
 /// Why a table ended, in words for the menu's notice line.
@@ -166,6 +174,11 @@ enum ToHost {
     Replace {
         unit: UnitId,
         kind: Kind,
+    },
+    /// Buy `gear` at Precipice for the explorer in place `unit`.
+    Buy {
+        unit: UnitId,
+        gear: Gear,
     },
 }
 
@@ -355,6 +368,19 @@ impl Session {
         }
     }
 
+    /// This window's player buys `gear` at Precipice for the explorer in place `unit`. A joiner
+    /// asks the host, whose next table shows it bought.
+    pub fn buy(&mut self, unit: UnitId, gear: Gear) {
+        match &mut self.role {
+            Role::Host(host) => host.table.buy(&self.me, unit, gear),
+            Role::Join(join) => {
+                if let Connection::Open(link) = &mut join.connection {
+                    link.send_line(&encode(&ToHost::Buy { unit, gear }));
+                }
+            }
+        }
+    }
+
     /// The encounter itself when playing alone, for the screenshot hooks. `None` at a shared table.
     pub fn solo_encounter_mut(&mut self) -> Option<&mut Encounter> {
         match &mut self.role {
@@ -458,6 +484,13 @@ impl Host {
                 {
                     if let GuestState::Seated { name, .. } = &guest.state {
                         self.table.replace(name, unit, kind);
+                    }
+                }
+                Ok(ToHost::Buy { unit, gear })
+                    if matches!(guest.state, GuestState::Seated { .. }) =>
+                {
+                    if let GuestState::Seated { name, .. } = &guest.state {
+                        self.table.buy(name, unit, gear);
                     }
                 }
                 _ => {
@@ -999,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn a_joiner_goes_to_precipice_replaces_their_dead_and_sets_out_with_the_host() {
+    fn a_joiner_goes_to_precipice_replaces_their_dead_buys_gear_and_sets_out_with_the_host() {
         let (mut host, mut alice, _, _) = dealt_pair();
         let party = &mut host_table(&mut host).encounter_mut().unwrap();
         let by = party.units.last().unwrap().id;
@@ -1007,6 +1040,8 @@ mod tests {
             party.wound(2, Wound::Grievous, by);
         }
         win(&mut host);
+        let packs = &mut host_table(&mut host).encounter_mut().unwrap().packs;
+        packs.values_mut().for_each(|p| p.archeotech = 3);
         let Role::Host(kyle) = &mut host.role else {
             unreachable!()
         };
@@ -1022,7 +1057,7 @@ mod tests {
         assert_eq!(at.control, Control::Waiting("Kyle"));
         let found = |v: &crate::precipice::Visitor| v.member.pack.archeotech;
         let mut others = at.precipice.visitors.iter().filter(|v| !v.died());
-        assert!(others.all(|v| found(v) >= 1));
+        assert!(others.all(|v| found(v) == 3));
         let here = |s: &Session| match s.screen() {
             Screen::Precipice(at) => at.precipice.visitors[1].member.kind,
             _ => panic!("at Precipice"),
@@ -1034,6 +1069,16 @@ mod tests {
             panic!("the host is at Precipice");
         };
         assert!(at.next_replacement(1).is_none(), "not Kyle's to choose");
+        alice.buy(1, Gear::ShurikenDiscs);
+        alice.buy(4, Gear::ShurikenDiscs);
+        let gear = |s: &Session, place: usize| match s.screen() {
+            Screen::Precipice(at) => at.precipice.visitors[place - 1].member.pack.gear.clone(),
+            _ => panic!("at Precipice"),
+        };
+        pump(&mut [&mut host, &mut alice], |s| !gear(s[1], 4).is_empty());
+        assert!(gear(&host, 1).is_empty(), "Kyle's explorer is not hers");
+        assert_eq!(gear(&host, 4), [Gear::ShurikenDiscs]);
+
         host.take(Step::Begin);
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(deal_number(&alice), 2);

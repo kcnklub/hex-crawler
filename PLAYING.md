@@ -93,6 +93,14 @@ A dead explorer never comes back in this campaign. Click their card to choose wh
 from the explorers who are neither dead nor in the party. There are seven explorers and an
 expedition needs four, so the fourth death loses the campaign.
 
+Then spend archeotech at the market. Each explorer spends only their own. Yours is outlined in
+gold; click another of your explorers to buy for them. What you do not spend, they keep.
+
+| Gear | Cost | What it does |
+|---|---|---|
+| Auto-Response Reflex Enhancer | 7 | Each turn, the explorer re-rolls every 1 in their action dice, once. |
+| Shuriken Discs | 3 | A new attack card, once a round, for any die. It reaches 2 or 3 hexes and rolls a d8. A hit does 3 damage, the same as a crit. |
+
 Click **Begin expedition** or press Enter to set out again. Your party and what it carries last
 as long as the table is open: leaving the table starts you over.
 
