@@ -33,14 +33,16 @@ use crate::menu::{
     SelectLayout,
 };
 use crate::phone_hud::{STATS_COUNTS, STATS_FACES};
+use crate::precipice::{RecoveryRoll, Visitor};
+use crate::precipice_layout::{PrecipiceLayout, Sizes};
 use crate::rng::mixed;
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::round_banner;
-use crate::session::{Lobby, Play};
+use crate::session::{AtPrecipice, Lobby, Play};
 use crate::sky::Sky;
 use crate::stats::{Ending, Finished, KindTally, Tally};
 use crate::strike_playback::{CloseUp, Frame, Showing, faces};
-use crate::table::{Control, Presence};
+use crate::table::{Control, Deal, Presence, Step};
 use crate::view::{
     Canvas, CloseLook, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing,
     placements, screen_right, world_of,
@@ -1402,28 +1404,54 @@ fn outcome_word(outcome: Ending) -> &'static str {
     }
 }
 
-/// After an encounter: how far the expedition got, and what starts the next encounter, as
-/// this window sees it.
-fn expedition_lines(play: &Play, outcome: Ending) -> (String, String) {
-    let expedition = &play.deal.expedition;
-    let (summary, next) = match outcome {
-        Ending::Victory => (
-            format!("Encounter {} cleared", expedition.encounter_number()),
-            "the next encounter",
-        ),
-        Ending::Defeat => (
-            match expedition.cleared {
-                1 => "Expedition over: 1 encounter cleared".to_string(),
-                n => format!("Expedition over: {n} encounters cleared"),
-            },
-            "a new expedition",
-        ),
+/// How many encounters the party cleared, as in "Expedition over: 1 encounter cleared".
+fn expedition_over(cleared: u32) -> String {
+    format!("Expedition over: {} cleared", count(cleared, "encounter"))
+}
+
+/// The end banner's lines: how far the expedition got, the archeotech found, and what comes
+/// next, as this window sees it.
+fn end_lines(play: &Play, outcome: Ending) -> [String; 3] {
+    let Deal {
+        encounter,
+        expedition,
+        ..
+    } = play.deal;
+    let summary = match outcome {
+        Ending::Victory => format!("Encounter {} cleared", expedition.encounter_number()),
+        Ending::Defeat => expedition_over(expedition.cleared),
     };
-    let next = match play.control {
-        Control::You => format!("You start {next}"),
-        _ => format!("Waiting for {} to start {next}", play.table.host()),
+    let finds: Vec<String> = (encounter.finds.iter())
+        .filter_map(|f| Some((encounter.unit(f.unit)?.kind, f.worth)))
+        .map(|(kind, worth)| format!("{} +{worth}", first_name(kind)))
+        .collect();
+    let finds = match finds.is_empty() {
+        true => String::new(),
+        false => format!("Archeotech: {}", finds.join(", ")),
     };
-    (summary, next)
+    let next = match (play.control, outcome) {
+        (Control::You, Ending::Victory) => {
+            "Press on with your wounds, or go home to heal?".to_string()
+        }
+        (Control::You, Ending::Defeat) => "The party is carried home to Precipice".to_string(),
+        _ => format!("Waiting for {}", play.table.host()),
+    };
+    [summary, finds, next]
+}
+
+/// An explorer's first name, for lines that name the whole party.
+fn first_name(kind: Kind) -> &'static str {
+    let name = stats(kind).name;
+    name.split(' ').next().unwrap_or(name)
+}
+
+/// What a step's button says, and the key that does the same.
+fn step_label(step: Step) -> (&'static str, &'static str) {
+    match step {
+        Step::Begin => ("Enter", "Begin expedition"),
+        Step::PressOn => ("R", "Press on"),
+        Step::Return => ("P", "Go to Precipice"),
+    }
 }
 
 /// Whose turn it is, for the right end of the top strip.
@@ -3195,8 +3223,8 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
     }
 }
 
-/// The outcome on a card over the board's centre, with what starts the next encounter, the button
-/// that opens the stats and, for the window that deals, the play again button.
+/// The outcome on a card over the board's centre, with what comes next, the button that opens the
+/// stats and, for the host, a button for each step they can take.
 fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
     let encounter = &play.deal.encounter;
     let Some(outcome) = encounter.outcome() else {
@@ -3210,9 +3238,9 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
     let Banner {
         card,
         scale: s,
+        steps,
         stats_button,
-        play_again,
-    } = hud.banner(play.control == Control::You);
+    } = hud.banner(play.steps());
     let centre = card.center();
     shadow(card, 10.0 * s, 2.0 * s);
     fill_round(card, 10.0 * s, faded(FELT_DARK, 0.95));
@@ -3227,7 +3255,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         color,
     );
     draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s, GOLD);
-    let (summary, next) = expedition_lines(play, outcome);
+    let [summary, finds, next] = end_lines(play, outcome);
     text_centered(
         &fonts.body_semibold,
         &summary,
@@ -3236,11 +3264,20 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         20.0 * s,
         PARCHMENT,
     );
+    let size = fitted(&fonts.body_semibold, &finds, card.w - 32.0 * s, 16.0 * s);
+    text_centered(
+        &fonts.body_semibold,
+        &finds,
+        centre.x,
+        card.y + 164.0 * s,
+        size,
+        GOLD,
+    );
     text_centered(
         &fonts.body,
         &next,
         centre.x,
-        card.y + 166.0 * s,
+        card.y + 190.0 * s,
         16.0 * s,
         MUTED,
     );
@@ -3250,13 +3287,10 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
     };
     let lit = hover == Some(EndInput::Toggle);
     button(stats_button, "Tab", "Encounter stats", lit);
-    if let Some(rect) = play_again {
-        let lit = hover == Some(EndInput::PlayAgain);
-        let label = match outcome {
-            Ending::Victory => "Next encounter",
-            Ending::Defeat => "New expedition",
-        };
-        button(rect, "R", label, lit);
+    for (step, rect) in steps {
+        let (key, label) = step_label(step);
+        let lit = hover == Some(EndInput::Step(step));
+        button(rect, key, label, lit);
     }
 }
 
@@ -4460,6 +4494,132 @@ pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &
                 MUTED,
             );
         }
+    }
+}
+
+/// What the recovery roll did, for the visitor's card.
+fn recovery_line(roll: &RecoveryRoll, visitor: &Visitor) -> String {
+    let RecoveryRoll {
+        explorer,
+        roll: face,
+        grievous,
+    } = roll;
+    let against = count(*grievous as u64, "grievous wound");
+    match roll.died() {
+        true => format!(
+            "{explorer} rolled {face} against {against} and died. {} joins.",
+            stats(visitor.member.kind).name
+        ),
+        false => format!("Rolled {face} against {against} and recovered."),
+    }
+}
+
+pub fn draw_precipice(
+    at: &AtPrecipice,
+    layout: &PrecipiceLayout,
+    begin_lit: bool,
+    art: &Art,
+    fonts: &Fonts,
+) {
+    let (s, sizes) = (layout.scale, layout.sizes);
+    let t = layout.title;
+    draw_text_in(
+        &fonts.display,
+        "Precipice",
+        t.x,
+        t.y,
+        sizes.title,
+        PARCHMENT,
+    );
+    let sub = format!(
+        "{}. Every wound is healed.",
+        expedition_over(at.precipice.cleared)
+    );
+    let (x, y) = (layout.subtitle.x, layout.subtitle.y);
+    draw_text_in(&fonts.body, &sub, x, y, sizes.text, MUTED);
+    let shared = at.table.players().len() > 1;
+    for ((visitor, player), &card) in (at
+        .precipice
+        .visitors
+        .iter()
+        .zip(at.precipice.seats.values()))
+    .zip(&layout.visitors)
+    {
+        let player = match shared {
+            true if player == at.me => Some("you"),
+            true => Some(player.as_str()),
+            false => None,
+        };
+        draw_visitor(visitor, player, card, sizes, art, fonts, s);
+    }
+    if let Some(at) = layout.hint {
+        let hint = "Unspent archeotech stays with its explorer. Esc leaves the table.";
+        draw_text_in(&fonts.body, hint, at.x, at.y, sizes.text, MUTED);
+    }
+    match at.control {
+        Control::You => {
+            let (_, label) = step_label(Step::Begin);
+            draw_button(layout.begin, label, begin_lit, ButtonKind::Gold, fonts, s);
+        }
+        _ => {
+            let line = format!("Waiting for {}", at.table.host());
+            draw_button(layout.begin, &line, false, ButtonKind::Off, fonts, s);
+        }
+    }
+}
+
+/// One explorer at Precipice: who they are, who plays them, their archeotech and how they came
+/// back.
+fn draw_visitor(
+    visitor: &Visitor,
+    player: Option<&str>,
+    card: Rect,
+    sizes: Sizes,
+    art: &Art,
+    fonts: &Fonts,
+    s: f32,
+) {
+    let kind = visitor.member.kind;
+    let rad = 7.0 * s;
+    shadow(card, rad, s);
+    fill_round(card, rad, faded(FELT, 0.95));
+    stroke_round(card, rad, 1.5 * s, BRASS);
+    let Sizes { inset, text, .. } = sizes;
+    let pic = Rect::new(
+        card.x + inset,
+        card.y + inset,
+        sizes.portrait,
+        sizes.portrait,
+    );
+    draw_portrait(pic, kind, art, 1.0);
+    let x = pic.right() + inset;
+    let room = card.right() - inset - x;
+    let name = stats(kind).name;
+    let (rows, size) = fit_rows(&fonts.display, name, room, sizes.name, 2);
+    let mut y = pic.y + 0.9 * sizes.name;
+    for row in &rows {
+        draw_text_in(&fonts.display, row, x, y, size, PARCHMENT);
+        y += 1.1 * sizes.name;
+    }
+    let worth = visitor.member.pack.archeotech.to_string();
+    let size = sizes.archeotech;
+    draw_text_in(&fonts.numbers_bold, &worth, x, pic.bottom(), size, GOLD);
+    let after = x + text_width_in(&fonts.numbers_bold, &worth, size) + 5.0 * s;
+    draw_text_in(&fonts.body, "archeotech", after, pic.bottom(), text, MUTED);
+    let mut y = pic.bottom() + 1.5 * text;
+    let mut paragraph = |line: &str, color: Color, max_rows: usize| {
+        let (rows, size) = fit_rows(&fonts.body, line, card.w - 2.0 * inset, text, max_rows);
+        for row in &rows {
+            draw_text_in(&fonts.body, row, card.x + inset, y, size, color);
+            y += 1.2 * text;
+        }
+    };
+    if let Some(player) = player {
+        paragraph(&format!("Played by {player}"), MUTED, 1);
+    }
+    if let Some(roll) = &visitor.recovery {
+        let color = if roll.died() { CRIMSON_TEXT } else { PARCHMENT };
+        paragraph(&recovery_line(roll, visitor), color, 3);
     }
 }
 

@@ -20,8 +20,10 @@ needs the same version of the game.
 3. Once everyone is listed, the host clicks **Start**. Explorers are dealt to the players in
    the order they joined. On someone else's turn you watch; on yours you play.
 
-After an encounter the host clicks the left button on the banner or presses **R** to go on. Esc
+The host picks where the party goes: on the banner after an encounter, and at Precipice. Esc
 leaves the table. If the host leaves, the table ends for everyone.
+
+Someone who joins mid-expedition watches until the next one begins.
 
 If a friend's connection drops, which can take 20 seconds to notice, the game waits when it is
 their turn. They can join again under the same name and carry on. If they aren't coming back, the
@@ -38,7 +40,7 @@ screen.
 - Drag one finger to slide the board.
 - Pinch two fingers to zoom, and move two fingers together to turn the camera.
 - To put back an ability card you chose, tap it again.
-- When an encounter ends, tap the left button on the banner to go on.
+- When an encounter ends, tap a button on the banner to go on.
 
 To change your name, tap the name box and the keyboard opens. Tapping **Join a Table** opens it for
 the room code. Tap anywhere else to close it.
@@ -63,13 +65,29 @@ their dice still roll. You can click your dice, cards and buttons during a close
 ## Expeditions
 
 Each fight is an encounter, and you play them one after another as an expedition. How many
-encounters can your party clear before it falls?
+encounters can your party clear?
 
-When you win an encounter, every explorer still standing makes a vitality roll: one d6, and a
-4 or more heals one normal wound. Grievous wounds never heal. Then press R and the party goes
-into a new encounter on a new board, keeping the wounds it has left. An explorer removed
-during an encounter is gone for the rest of the expedition. Losing an encounter ends the
-expedition, and the banner says how many encounters you cleared. Press R to start a new one.
+When you win an encounter, every explorer still standing finds archeotech. Each rolls a d6: 1
+to 4 finds archeotech worth 1, a 5 finds 2 and a 6 finds 3. Then choose:
+
+- **Press on** (R). Every explorer still standing makes a vitality roll: one d6, and a 4 or
+  more heals one normal wound. Then the party goes into a new encounter on a new board, keeping
+  the wounds it has left. An explorer removed during an encounter stays out.
+- **Go to Precipice** (P). The expedition ends and the party goes home.
+
+Losing an encounter ends the expedition too, and the party goes to Precipice.
+
+## Precipice
+
+Precipice is the station your party returns to between expeditions. Every wound heals there,
+grievous ones too, and each explorer keeps the archeotech they found.
+
+An explorer removed during the expedition makes a recovery roll first: a d20. If it shows their
+number of grievous wounds or less, they die. Everything they carried is lost, and a new explorer
+takes their place. If it shows more, they come back healed with everything they had.
+
+Click **Begin expedition** or press Enter to set out again. Your party and what it carries last
+as long as the table is open: leaving the table starts you over.
 
 ## Destiny dice
 

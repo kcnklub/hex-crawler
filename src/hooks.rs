@@ -4,12 +4,14 @@
 
 use crate::attack::{self, ActionDie, Outcome};
 use crate::encounter::{
-    Before, Encounter, Kind, Phase, Role, Side, Strike, StrikeResult, Throw, Unit, stats,
+    Before, Encounter, Kind, Phase, Role, Side, Strike, StrikeResult, Throw, Unit, Wound, stats,
 };
 use crate::hud::StatsPage;
 use crate::menu::PartyPick;
 use crate::roster::ROSTER;
+use crate::session::{MacroRng, Session};
 use crate::stats::{self, Ending, Event, Who};
+use crate::table::Step;
 use crate::view::{self, Framing, OrbitCamera};
 use crate::{ability, board, drone, hex, negavolt, rng, roster, ur_ghul};
 use macroquad::prelude::*;
@@ -34,6 +36,7 @@ const SOLO: [&str; 13] = [
 
 pub fn skips_menu() -> bool {
     SOLO.iter().any(|name| std::env::var_os(name).is_some())
+        || first_screen() == Some(FirstScreen::Precipice)
 }
 
 fn is_set(name: &str) -> bool {
@@ -139,24 +142,30 @@ pub fn probe() -> Option<OrbitCamera> {
 }
 
 /// The screen `HEX_CRAWLER_SCREEN` opens instead of a solo encounter.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FirstScreen {
     Menu,
     Join,
     Select,
     Lobby,
+    Precipice,
 }
 
 pub fn first_screen() -> Option<FirstScreen> {
-    read("HEX_CRAWLER_SCREEN", "menu|join|select|lobby", |s| {
-        Some(match s {
-            "menu" => FirstScreen::Menu,
-            "join" => FirstScreen::Join,
-            "select" => FirstScreen::Select,
-            "lobby" => FirstScreen::Lobby,
-            _ => return None,
-        })
-    })
+    read(
+        "HEX_CRAWLER_SCREEN",
+        "menu|join|select|lobby|precipice",
+        |s| {
+            Some(match s {
+                "menu" => FirstScreen::Menu,
+                "join" => FirstScreen::Join,
+                "select" => FirstScreen::Select,
+                "lobby" => FirstScreen::Lobby,
+                "precipice" => FirstScreen::Precipice,
+                _ => return None,
+            })
+        },
+    )
 }
 
 /// `HEX_CRAWLER_STACK` puts the second explorer on the first one's hex.
@@ -305,7 +314,27 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
         });
     }
     encounter.events.extend(events);
+    if outcome == Ending::Victory {
+        encounter.find_archeotech(&mut MacroRng);
+    }
     encounter.end(outcome);
+}
+
+/// For `HEX_CRAWLER_SCREEN=precipice`: the solo party wins its encounter, with the second
+/// explorer removed by grievous wounds, and goes to Precipice.
+pub fn come_home(session: &mut Session) {
+    let Some(encounter) = session.solo_encounter_mut() else {
+        return;
+    };
+    let hurt = encounter.explorers()[1];
+    let enemy = |u: &&Unit| stats(u.kind).side() == Side::Enemies;
+    let by = encounter.units.iter().find(enemy).expect("an enemy").id;
+    while encounter.unit(hurt).is_some() {
+        encounter.wound(hurt, Wound::Grievous, by);
+    }
+    encounter.find_archeotech(&mut MacroRng);
+    encounter.end(Ending::Victory);
+    session.take(Step::Return);
 }
 
 /// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
