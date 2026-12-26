@@ -292,6 +292,7 @@ impl Weapon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ability::Effect;
     use crate::enemy_turn::{ADVANCE, HOLD};
     use crate::roster::{GENERIC, ROSTER};
 
@@ -378,5 +379,22 @@ mod tests {
             ..drone::CARD
         };
         Cards::new(Vec::leak(vec![drone::CARD, other]));
+    }
+
+    #[test]
+    fn only_an_attack_that_reaches_no_further_than_the_next_hex_is_melee() {
+        let explorers = (ROSTER.characters().iter())
+            .flat_map(|c| c.loadout.abilities())
+            .filter_map(|a| match a.effect {
+                Effect::Attack(attack) => Some((a.name, attack)),
+                _ => None,
+            });
+        let enemies = CARDS
+            .iter()
+            .map(|c| (c.weapon_name, c.weapon.attack(Threat::default())));
+        for (name, attack) in explorers.chain(enemies) {
+            let next_hex_only = attack.table.max_distance() == Reach::Hexes(1);
+            assert_eq!(attack.weapon.is_melee(), next_hex_only, "{name}");
+        }
     }
 }

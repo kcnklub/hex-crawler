@@ -890,19 +890,27 @@ pub fn draw_close_up(
     // The nameplate comes down from the card's edge to the figure as the camera comes in.
     let head = tall * (1.0 + (figure - 1.0) * push);
     let struck = middle + along * close_up.effect_offset * tall;
-    let (Some(feet), Some(top), Some(chest), Some(at), Some(beyond)) = (
+    let now = middle + along * close_up.victim_offset * tall;
+    let (Some(feet), Some(top), Some(chest), Some(at), Some(beyond), Some(on_unit)) = (
         view.project(victim.base),
         view.project(victim.base + vec3(0.0, head, 0.0)),
         view.project(middle),
         view.project(struck),
         view.project(struck + along * 0.1),
+        view.project(now),
     ) else {
         return;
     };
     if let Some(progress) = close_up.effect {
+        let height = (2.0 * (feet.y - chest.y)).max(1.0);
+        let muzzle = attacker.base
+            + along * 1.4 * attacker.radius
+            + vec3(0.0, 0.3 * card_height(attacker.radius), 0.0);
         let blow = Blow {
             at,
-            height: (2.0 * (feet.y - chest.y)).max(1.0),
+            on_unit,
+            height,
+            muzzle: view.project(muzzle),
             along: (beyond - at).normalize_or(Vec2::X),
             progress,
             glow: close_up.animation.glow,

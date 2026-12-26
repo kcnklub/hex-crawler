@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, Reach, after_defence};
+use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, WeaponKind, after_defence};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
@@ -517,8 +517,7 @@ pub struct Strike {
     pub victim: String,
     pub die: ActionDie,
     pub throws: Vec<Throw>,
-    /// Whether the weapon only reaches the next hex, so the blow is a slash and not a shot.
-    pub melee: bool,
+    pub weapon: WeaponKind,
     pub result: StrikeResult,
     pub before: Before,
 }
@@ -1346,7 +1345,7 @@ impl Encounter {
             victim: victim_label,
             die: dice.die(),
             throws,
-            melee: attack.table.max_distance() == Reach::Hexes(1),
+            weapon: attack.weapon,
             result,
             before,
         };
@@ -1972,34 +1971,34 @@ mod tests {
             attack_with(&mut encounter, 2, vec![d6(5), d20(save)]);
             encounter
         };
-        for (encounter, attacker, melee, result) in [
-            (shot(4), 1, false, StrikeResult::Missed),
-            (shot(5), 1, false, StrikeResult::Wounded),
-            (saved(20), 1, false, StrikeResult::Saved),
-            (saved(19), 1, false, StrikeResult::Wounded),
+        for (encounter, attacker, weapon, result) in [
+            (shot(4), 1, WeaponKind::Gun, StrikeResult::Missed),
+            (shot(5), 1, WeaponKind::Gun, StrikeResult::Wounded),
+            (saved(20), 1, WeaponKind::Gun, StrikeResult::Saved),
+            (saved(19), 1, WeaponKind::Gun, StrikeResult::Wounded),
             (
                 clawed(explorer(), [d6(5), defence(5)]),
                 2,
-                true,
+                WeaponKind::Claws,
                 StrikeResult::Blocked,
             ),
             (
                 clawed(explorer(), [d6(8), defence(5)]),
                 2,
-                true,
+                WeaponKind::Claws,
                 StrikeResult::Wounded,
             ),
             (
                 clawed(explorer(), [d6(8), defence(1)]),
                 2,
-                true,
+                WeaponKind::Claws,
                 StrikeResult::Crit,
             ),
         ] {
             let strike = &encounter.strikes[0];
             assert_eq!(
-                (strike.attacker.id, strike.melee, strike.result),
-                (attacker, melee, result),
+                (strike.attacker.id, strike.weapon, strike.result),
+                (attacker, weapon, result),
                 "{:?}",
                 strike.throws
             );
@@ -3106,6 +3105,8 @@ mod tests {
             0,
             "an enemy in another hex is untouched"
         );
+        let weapons: Vec<_> = encounter.strikes.iter().map(|s| s.weapon).collect();
+        assert_eq!(weapons, [WeaponKind::Flamer; 3]);
     }
 
     #[test]

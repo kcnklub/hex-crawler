@@ -266,7 +266,7 @@ pub fn mixed(x: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attack::ActionDie;
+    use crate::attack::{ActionDie, WeaponKind};
     use crate::drone::Threat;
     use crate::encounter::{Before, Kind, Phase, StrikeResult, Unit};
     use crate::hex::Hex;
@@ -288,7 +288,7 @@ mod tests {
             victim: "Negavolt Cultist 2".to_string(),
             die: ActionDie::D8,
             throws,
-            melee: false,
+            weapon: WeaponKind::Gun,
             result: StrikeResult::Wounded,
             before: Before {
                 victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),

@@ -122,7 +122,7 @@ impl CloseUp<'_> {
             return None;
         }
         let strike = frame.strike;
-        let animation = animation(strike.result, strike.melee);
+        let animation = animation(strike.result, strike.weapon);
         let since_landed = frame.seconds - land_seconds(strike);
         let since_blow = since_landed - BLOW;
 
@@ -183,7 +183,10 @@ impl CloseUp<'_> {
             },
             victim_redness: animation.redness * at(REDDEN, since_blow),
             afterimages,
-            attacker_offset: at(if strike.melee { LUNGE } else { KICK }, since_landed),
+            attacker_offset: match strike.weapon.is_melee() {
+                true => at(LUNGE, since_landed),
+                false => at(KICK, since_landed),
+            },
             jolt: push * animation.jolt * shake(since_blow),
         })
     }
@@ -223,7 +226,7 @@ fn shake(since_blow: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attack::{ActionDie, Outcome};
+    use crate::attack::{ActionDie, Outcome, WeaponKind};
     use crate::drone::Threat;
     use crate::encounter::{Before, Kind, Phase, Throw, Unit, UnitId};
     use crate::hex::Hex;
@@ -241,7 +244,7 @@ mod tests {
                 outcome: Outcome::Hit,
                 reroll: false,
             }],
-            melee: true,
+            weapon: WeaponKind::Blade,
             result,
             before: Before {
                 victim: Unit::new(victim, Kind::DRONE, Hex::new(1, 0)),

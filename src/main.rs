@@ -683,7 +683,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
         victim: victim.to_string(),
         die,
         throws,
-        melee: false,
+        weapon: attack::WeaponKind::Gun,
         result: StrikeResult::Missed,
         before: Before {
             victim: Unit::new(0, Kind::Enemy(&drone::CARD), at),

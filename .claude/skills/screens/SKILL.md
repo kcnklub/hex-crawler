@@ -90,6 +90,7 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
   thrown the blow lands at 1.1, its effect is over at 1.75, and the camera goes back from 1.85 to
   2.15; each further throw adds 1.15 to those. Shoot 0.02 to 0.45 after the blow to see an effect.
   With `--seed 1`, these show each result: `1` dodged, `6:6:3` wounded, `6:6:20` saved, `12:12:3`
-  destroyed, `5:5,enemy` blocked, `8:1,enemy` a crit.
+  destroyed, `5:5,enemy` blocked, `8:1,enemy` a crit. The attacker there is a flamer, or with
+  `enemy` a blade. With `--seed 2` the enemy is an Ur-Ghul, so `enemy` shows claws.
 - `HEX_CRAWLER_STATS_DIR=<dir>` saves each finished game's stats file in `<dir>` instead of
   `hex-crawler-stats/` beside the executable.

@@ -1,12 +1,13 @@
 //! The Negavolt Cultist card: its d20 behaviour table, its Recharge and Fury actions, its
 //! Electro-Goad and its wound save, the Voltagheist Field.
 
-use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
+use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach, WeaponKind};
 use crate::encounter::Size;
 use crate::enemy::{Card, Column::*, Weapon, WoundSave};
 use crate::enemy_turn::{ADVANCE, Action, CHARGE, Condition, HOLD, ONSLAUGHT, RUSH, Step};
 
 const ELECTRO_GOAD: Attack = Attack {
+    weapon: WeaponKind::Blade,
     table: AttackTable::new(&[AttackBand {
         max_distance: Reach::Hexes(1),
         dice: Some(Dice::One(D8)),
