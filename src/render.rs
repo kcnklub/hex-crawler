@@ -17,12 +17,12 @@ use crate::encounter::{
     AbilityUse, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip, Throw, Turn,
     Unit, UnitId, stats,
 };
-use crate::enemy::Card;
+use crate::enemy::{CARDS, Card};
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FACE_W, HandCards, HudHit, HudLayout,
-    LogFeed, LogScroll, StatsPage, StatsTable, TextSpot, ability_states, deal_cards,
+    LogFeed, LogScroll, StatsLayout, StatsPage, TextSpot, ability_states, deal_cards,
     visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
@@ -30,6 +30,7 @@ use crate::menu::{
     Field, JoinRow, LobbyLayout, Menu, MenuHit, MenuLayout, PartyMode, PartyPick, SelectHit,
     SelectLayout,
 };
+use crate::phone_hud::{STATS_COUNTS, STATS_FACES};
 use crate::roll_banner::{self, Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
@@ -822,7 +823,10 @@ pub fn draw_hud(
         match state.end {
             EndView::Banner if hud.covers_board() => {}
             EndView::Banner => draw_banner(play, hud, fonts, state.end_hover),
-            EndView::Stats(page) => draw_stats(finished, page, hud, fonts, state.end_hover),
+            EndView::Stats(page) => {
+                let scroll = state.card_scroll;
+                draw_stats(finished, page, hud, art, fonts, state.end_hover, scroll);
+            }
         }
     }
     if let (Some((sheet, anchor)), None) = (&sheet, filling) {
@@ -1861,13 +1865,20 @@ fn throw_caption(throw: Throw) -> String {
 /// The strike playing now, over the top of the board: who attacks whom, then each throw's
 /// dice tumbling and landing in turn, with the result stamped under each.
 fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
-    let s = hud.scale;
+    // A phone's banner is smaller, leaving the board in view, and closer set, so that three
+    // throws fit side by side.
+    let (s, col_gap, min_col, max_caption_rows) = match hud.is_phone() {
+        true => {
+            let s = (0.72 / 390.0 * hud.stage.w).clamp(0.68, 0.72);
+            (s, 14.0, 84.0 * s, 2)
+        }
+        false => (hud.scale, 36.0 * hud.scale, 112.0 * hud.scale, 1),
+    };
     let a = frame.opacity;
     let strike = frame.strike;
     let die = 60.0 * s;
     let aside = 0.78 * die;
     let pair_gap = 12.0 * s;
-    let col_gap = 36.0 * s;
     let dice_w = |throw: Throw| match throw {
         Throw::Attack {
             set_aside: Some(_), ..
@@ -1877,13 +1888,30 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
         } => die + pair_gap + aside,
         _ => die,
     };
-    let col_w = |throw: Throw| dice_w(throw).max(112.0 * s);
+    let col_w = |throw: Throw| dice_w(throw).max(min_col);
     let shown = &strike.throws[..frame.throws.len()];
+    let caption_font = &fonts.body_semibold;
+    let captions: Vec<(Vec<String>, f32)> = (shown.iter())
+        .map(|&throw| {
+            let (text, size) = (throw_caption(throw), hud.text(12.0 * s));
+            match max_caption_rows {
+                1 => {
+                    let size = fitted(caption_font, &text, col_w(throw), size);
+                    (vec![text], size)
+                }
+                n => fit_rows(caption_font, &text, col_w(throw), size, n),
+            }
+        })
+        .collect();
+    let caption_step = 1.1 * hud.text(12.0 * s);
+    let caption_rows = captions.iter().map(|(rows, _)| rows.len()).max();
+    let extra = caption_rows.unwrap_or(1).saturating_sub(1) as f32 * caption_step;
     let row_w = shown.iter().map(|&t| col_w(t)).sum::<f32>()
         + col_gap * shown.len().saturating_sub(1) as f32;
     let stage = hud.canvas().stage;
     let title = format!("{} attacks {}", strike.attacker, strike.victim);
-    let title_size = fitted(&fonts.display, &title, stage.w - 96.0 * s, 24.0 * s);
+    let title_room = stage.w - if hud.is_phone() { 72.0 } else { 96.0 } * s;
+    let title_size = fitted(&fonts.display, &title, title_room, 24.0 * s);
     let title_w = text_width_in(&fonts.display, &title, title_size);
     let w = (row_w.max(title_w) + 64.0 * s).min(stage.w - 24.0 * s);
     let cx = stage.center().x;
@@ -1891,7 +1919,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
         cx - w / 2.0,
         stage.y + 14.0 * s - (1.0 - a) * 12.0 * s,
         w,
-        214.0 * s,
+        214.0 * s + extra,
     );
     fill_round(
         moved(card, 0.0, 4.0 * s),
@@ -1924,11 +1952,13 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
         faded(GOLD, 0.5 * a),
     );
 
-    let caption_y = card.y + 76.0 * s;
-    let die_y = card.y + 90.0 * s;
+    let caption_y = card.y + 76.0 * s + extra;
+    let die_y = card.y + 90.0 * s + extra;
     let stamp_y = die_y + die + 40.0 * s;
     let mut x = cx - row_w / 2.0;
-    for (&throw, &showing) in shown.iter().zip(&frame.throws) {
+    for ((&throw, &showing), (caption, caption_size)) in
+        shown.iter().zip(&frame.throws).zip(&captions)
+    {
         let col_cx = x + col_w(throw) / 2.0;
         x += col_w(throw) + col_gap;
         let sides = roll_banner::faces(strike, throw);
@@ -1940,17 +1970,17 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
             aside,
             aside,
         );
-        let caption = throw_caption(throw);
-        let caption_size = fitted(&fonts.body_semibold, &caption, col_w(throw), 12.0 * s);
         let caption_alpha = if showing == Showing::Hidden { 0.5 } else { 1.0 };
-        text_centered(
-            &fonts.body_semibold,
-            &caption,
-            col_cx,
-            caption_y,
-            caption_size,
-            faded(MUTED, caption_alpha * a),
-        );
+        for (k, row) in caption.iter().rev().enumerate() {
+            text_centered(
+                caption_font,
+                row,
+                col_cx,
+                caption_y - k as f32 * caption_step,
+                *caption_size,
+                faded(MUTED, caption_alpha * a),
+            );
+        }
         match showing {
             Showing::Hidden => {
                 for r in [
@@ -2018,7 +2048,8 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
                 if let Some(f) = set_aside {
                     draw_roll_die(other, sides, f, 0.0, faded(SET_ASIDE_FACE, a), fonts, s);
                 }
-                let size = 24.0 * s * pop;
+                let room = col_w(throw) + 0.6 * col_gap;
+                let size = pop * fitted(&fonts.display, word, room, 24.0 * s);
                 let word_w = text_width_in(&fonts.display, word, size);
                 let at = col_cx - word_w / 2.0;
                 text_shadowed(&fonts.display, word, at, stamp_y, size, faded(color, a));
@@ -2840,7 +2871,6 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
 /// that opens the stats and, for the window that deals, the play again button.
 fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
     let encounter = &play.deal.encounter;
-    let s = hud.scale;
     let Some(outcome) = encounter.outcome() else {
         return;
     };
@@ -2851,6 +2881,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
     };
     let Banner {
         card,
+        scale: s,
         stats_button,
         play_again,
     } = hud.banner(play.control == Control::You);
@@ -2877,11 +2908,15 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         20.0 * s,
         PARCHMENT,
     );
+    let button = |rect: Rect, key: &str, label: &str, lit: bool| match hud.help {
+        Some(_) => draw_key_button(rect, key, label, lit, fonts, s),
+        None => draw_button(rect, label, lit, ButtonKind::Plain, fonts, s),
+    };
     let lit = hover == Some(EndInput::Toggle);
-    draw_key_button(stats_button, "Tab", "Encounter stats", lit, fonts, s);
+    button(stats_button, "Tab", "Encounter stats", lit);
     if let Some(rect) = play_again {
         let lit = hover == Some(EndInput::PlayAgain);
-        draw_key_button(rect, "R", "Play again", lit, fonts, s);
+        button(rect, "R", "Play again", lit);
     }
 }
 
@@ -2926,7 +2961,7 @@ const fn column(heading: &'static str, count: fn(&KindTally) -> u32) -> StatsCol
     }
 }
 
-const STATS_COLUMNS: [StatsColumn; 10] = [
+const STATS_COLUMNS: [StatsColumn; STATS_COUNTS] = [
     column("Turns", |k| k.activations),
     column("Hits", |k| k.attacks.hits),
     column("Crits", |k| k.attacks.crits),
@@ -2944,23 +2979,77 @@ const STATS_COLUMNS: [StatsColumn; 10] = [
 ];
 
 /// The finished encounter's stats on a parchment card: a tab per page, the page's Destiny dice
-/// and threat, then a row per explorer and a row per enemy card.
+/// and threat, then a row per explorer and a row per enemy card. `scroll` moves all but the
+/// title and the pages up, and drawing keeps it on the card.
 fn draw_stats(
     finished: &Finished,
     page: StatsPage,
     hud: &HudLayout,
+    art: &Art,
+    fonts: &Fonts,
+    hover: Option<EndInput>,
+    scroll: &mut f32,
+) {
+    let mut layout = hud.stats_view(finished);
+    *scroll = scroll.clamp(0.0, layout.max_scroll);
+    let (card, u) = (layout.card, layout.scale);
+    if hud.is_phone() {
+        let (bar, screen) = (hud.top_bar, hud.screen);
+        draw_rectangle(0.0, bar.bottom(), screen.x, screen.y, FELT_DARK);
+        draw_rectangle(bar.right(), 0.0, screen.x, bar.bottom(), FELT_DARK);
+    }
+    CardPen::new(card, u, fonts);
+    draw_stats_head(finished, page, &layout, hud, fonts, hover);
+    let body = layout.facts.y;
+    let tables = [&mut layout.explorers, &mut layout.enemies];
+    let parts = tables
+        .into_iter()
+        .flat_map(|t| t.rows.iter_mut().chain([&mut t.head]));
+    for r in parts.chain([&mut layout.facts]) {
+        r.y -= *scroll;
+    }
+    let tally = page.tally(&finished.summary);
+    if layout.facts.bottom() > body {
+        draw_stats_facts(finished, page, tally, &layout, hud, fonts);
+    }
+    let explorers: Vec<&str> = finished.party.iter().map(String::as_str).collect();
+    let enemies = finished.enemy_kinds();
+    if layout.upright {
+        draw_upright_stats(&layout, &explorers, &enemies, tally, art, fonts, hud);
+    } else {
+        draw_stats_table(true, &explorers, tally, body, &layout, fonts, hud);
+        draw_stats_table(false, &enemies, tally, body, &layout, fonts, hud);
+    }
+    if layout.max_scroll > 0.0 {
+        // Covers what scrolled up past the title, then writes the title again.
+        let (x, y) = (card.x + 2.0 * u, card.y + 10.0 * u);
+        draw_rectangle(x, y, card.w - 4.0 * u, body - y, PARCHMENT);
+        let bottom = hud.screen.y;
+        let track = Rect::new(card.right() - 6.0 * u, body, 3.0, bottom - body - 6.0 * u);
+        let total = bottom - body + layout.max_scroll;
+        draw_scroll_bar(track, *scroll / total, (bottom - body) / total);
+        draw_stats_head(finished, page, &layout, hud, fonts, hover);
+    }
+}
+
+/// The top of the stats card: the outcome, the close button and the pages to choose from.
+fn draw_stats_head(
+    finished: &Finished,
+    page: StatsPage,
+    layout: &StatsLayout,
+    hud: &HudLayout,
     fonts: &Fonts,
     hover: Option<EndInput>,
 ) {
-    let layout = hud.stats_view(finished);
-    let (card, u) = (layout.card, layout.scale);
-    CardPen::new(card, u, fonts);
-    let rounds = finished.summary.rounds.len();
+    let u = layout.scale;
     let (title, color) = match finished.outcome {
         Ending::Victory => ("Victory", INK),
         Ending::Defeat => ("Defeat", CRIMSON),
     };
     let (x, baseline) = (layout.facts.x, layout.close.center().y + 10.0 * u);
+    if let Some(arrows) = layout.arrows {
+        draw_page_steps(arrows, page, finished.summary.rounds.len(), fonts, hud);
+    }
     draw_text_in(&fonts.display, title, x, baseline, 30.0 * u, color);
     let after = x + text_width_in(&fonts.display, title, 30.0 * u) + 14.0 * u;
     draw_text_in(
@@ -2979,20 +3068,19 @@ fn draw_stats(
         layout.close
     };
     fill_round(close, 6.0 * u, if lit { INK } else { faded(INK, 0.85) });
-    let size = 16.0 * u;
-    let cap_w = (text_width_in(&fonts.body_bold, "Esc", 12.0 * u) + 10.0 * u).max(18.0 * u);
-    let w = cap_w + 8.0 * u + text_width_in(&fonts.display, "Close", size);
-    let cap_x = close.center().x - w / 2.0;
-    key_cap("Esc", cap_x, close.center().y + 5.0 * u, fonts, u);
-    let text_at = vec2(cap_x + cap_w + 8.0 * u, close.center().y + 0.36 * size);
-    draw_text_in(
-        &fonts.display,
-        "Close",
-        text_at.x,
-        text_at.y,
-        size,
-        PARCHMENT,
-    );
+    let size = if hud.is_phone() { 20.0 } else { 16.0 } * u;
+    let baseline = close.center().y + 0.36 * size;
+    if hud.help.is_some() {
+        let cap_w = (text_width_in(&fonts.body_bold, "Esc", 12.0 * u) + 10.0 * u).max(18.0 * u);
+        let w = cap_w + 8.0 * u + text_width_in(&fonts.display, "Close", size);
+        let cap_x = close.center().x - w / 2.0;
+        key_cap("Esc", cap_x, close.center().y + 5.0 * u, fonts, u);
+        let x = cap_x + cap_w + 8.0 * u;
+        draw_text_in(&fonts.display, "Close", x, baseline, size, PARCHMENT);
+    } else {
+        let (font, x) = (&fonts.display, close.center().x);
+        text_centered(font, "Close", x, baseline, size, PARCHMENT);
+    }
 
     for &(tab, r) in &layout.tabs {
         draw_stats_tab(
@@ -3004,8 +3092,54 @@ fn draw_stats(
             u,
         );
     }
+}
 
-    let tally = page.tally(&finished.summary);
+/// The page shown, between arrows to the page before and after. The arrow that would leave the
+/// last page is faint.
+fn draw_page_steps(
+    [before, after]: [Rect; 2],
+    page: StatsPage,
+    rounds: usize,
+    fonts: &Fonts,
+    hud: &HudLayout,
+) {
+    let s = hud.scale;
+    let view = EndView::Stats(page);
+    for (r, input, way) in [
+        (before, EndInput::Previous, -1.0),
+        (after, EndInput::Next, 1.0),
+    ] {
+        let ink = match view.after(input, rounds) == view {
+            true => faded(INK, 0.2),
+            false => INK,
+        };
+        fill_round(r, 5.0 * s, faded(INK, 0.07));
+        stroke_round(r, 5.0 * s, 1.0 * s, faded(ink, 0.6 * ink.a));
+        let (c, d) = (r.center(), 7.0 * s);
+        let tip = c + vec2(way * 0.6 * d, 0.0);
+        for dy in [-d, d] {
+            let tail = c + vec2(-way * 0.5 * d, dy);
+            draw_line(tip.x, tip.y, tail.x, tail.y, 2.5 * s, ink);
+        }
+    }
+    let label = stats_page_name(page);
+    let size = 15.0 * s;
+    let x = (before.right() + after.x) / 2.0;
+    let y = before.center().y + 0.36 * size;
+    text_centered(&fonts.body_semibold, &label, x, y, size, INK);
+}
+
+/// The page's Destiny dice and threat: along one line, or two to a line over an upright table.
+fn draw_stats_facts(
+    finished: &Finished,
+    page: StatsPage,
+    tally: &Tally,
+    layout: &StatsLayout,
+    hud: &HudLayout,
+    fonts: &Fonts,
+) {
+    let u = layout.scale;
+    let rounds = finished.summary.rounds.len();
     let mut facts = vec![
         (tally.destiny_dice_rolled, "Destiny dice rolled"),
         (tally.destiny_dice_spent, "Destiny dice spent"),
@@ -3014,29 +3148,110 @@ fn draw_stats(
     if page == StatsPage::Total {
         facts.insert(0, (rounds as u32, "Rounds"));
     }
-    let mut x = layout.facts.x;
-    let baseline = layout.facts.y + 26.0 * u;
-    for (n, what) in facts {
+    let room = layout.facts;
+    let small = hud.text(16.0 * u);
+    let mut x = room.x;
+    let mut baseline = room.y + 26.0 * u;
+    for (i, (n, what)) in facts.into_iter().enumerate() {
+        if layout.upright {
+            x = room.x + (i % 2) as f32 * 0.5 * room.w;
+            baseline = room.y + (26.0 + (i / 2) as f32 * 31.0) * u;
+        }
         let n = n.to_string();
         let big = 28.0 * u;
         draw_text_in(&fonts.numbers_bold, &n, x, baseline, big, INK);
         x += text_width_in(&fonts.numbers_bold, &n, big) + 6.0 * u;
-        draw_text_in(&fonts.body, what, x, baseline, 16.0 * u, DIM_INK);
-        x += text_width_in(&fonts.body, what, 16.0 * u) + 28.0 * u;
+        draw_text_in(&fonts.body, what, x, baseline, small, DIM_INK);
+        x += text_width_in(&fonts.body, what, small) + 28.0 * u;
     }
+}
 
-    let explorers: Vec<&str> = finished.party.iter().map(String::as_str).collect();
-    let enemies = finished.enemy_kinds();
-    draw_stats_table(
-        &layout.explorers,
-        "Explorers",
-        &explorers,
-        true,
-        tally,
-        fonts,
-        u,
-    );
-    draw_stats_table(&layout.enemies, "Enemies", &enemies, false, tally, fonts, u);
+/// The roster's explorer or enemy called `name`.
+fn kind_named(name: &str) -> Option<Kind> {
+    let explorers = ROSTER.characters().iter().map(Kind::Character);
+    let enemies = (ENEMIES.iter()).filter_map(|e| CARDS.by_label(e.label).map(Kind::Enemy));
+    explorers.chain(enemies).find(|&k| stats(k).name == name)
+}
+
+/// A count as the stats tables write it. Zero is faint so the rest stand out.
+fn stats_count(column: &StatsColumn, explorer: bool, kind: &KindTally) -> (String, Color) {
+    match (column.explorers_only && !explorer, (column.count)(kind)) {
+        (true, _) => ("-".to_string(), RULE_INK),
+        (false, 0) => ("0".to_string(), RULE_INK),
+        (false, n) => (n.to_string(), INK),
+    }
+}
+
+/// One table with a column per kind of unit, explorers then enemies, headed by its portrait,
+/// and a row per count.
+fn draw_upright_stats(
+    layout: &StatsLayout,
+    explorers: &[&str],
+    enemies: &[&str],
+    tally: &Tally,
+    art: &Art,
+    fonts: &Fonts,
+    hud: &HudLayout,
+) {
+    let s = hud.scale;
+    let names = layout.explorers.head;
+    let right = layout.facts.right();
+    let faces_h = STATS_FACES * s;
+    let row_h = (names.h - faces_h) / STATS_COLUMNS.len() as f32;
+    let middle = |i: usize| names.y + faces_h + (i as f32 + 0.5) * row_h;
+    let font = &fonts.body_semibold;
+    for (i, column) in STATS_COLUMNS.iter().enumerate() {
+        let y = middle(i);
+        if i % 2 == 0 {
+            let top = y - row_h / 2.0;
+            draw_rectangle(names.x, top, right - names.x, row_h, faded(INK, 0.06));
+        }
+        let size = fitted(font, column.heading, names.w, hud.text(13.0 * s));
+        draw_text_in(
+            font,
+            column.heading,
+            names.x + 4.0 * s,
+            y + 0.36 * size,
+            size,
+            INK,
+        );
+    }
+    let units = (layout
+        .explorers
+        .rows
+        .iter()
+        .zip(explorers)
+        .map(|u| (u, true)))
+    .chain(layout.enemies.rows.iter().zip(enemies).map(|u| (u, false)));
+    for ((r, &name), explorer) in units {
+        let x = r.center().x;
+        if let Some(kind) = kind_named(name) {
+            let w = (r.w - 4.0 * s).min(36.0 * s);
+            let face = Rect::new(x - w / 2.0, r.y, w, w);
+            draw_rectangle(face.x, face.y, face.w, face.h, FELT);
+            draw_portrait(face, kind, art, 1.0);
+            draw_rectangle_lines(face.x, face.y, face.w, face.h, 3.0 * s, kind_color(kind));
+            let size = hud.text(12.0 * s);
+            let y = face.bottom() + 13.0 * s;
+            text_centered(font, stats(kind).label, x, y, size, INK);
+        }
+        let counts = tally.units.get(name).cloned().unwrap_or_default();
+        for (i, column) in STATS_COLUMNS.iter().enumerate() {
+            let (text, color) = stats_count(column, explorer, &counts);
+            let size = 16.0 * s;
+            let y = middle(i) + 0.36 * size;
+            text_centered(&fonts.numbers_bold, &text, x, y, size, color);
+        }
+    }
+    let x = layout.enemies.head.x - 3.0 * s;
+    draw_line(x, names.y, x, names.bottom(), 1.0, RULE_INK);
+}
+
+fn stats_page_name(page: StatsPage) -> String {
+    match page {
+        StatsPage::Total => "Whole encounter".to_string(),
+        StatsPage::Round(i) => format!("Round {}", i + 1),
+    }
 }
 
 /// A page tab: ink when it is the page shown, else faint and darker under the mouse.
@@ -3050,15 +3265,12 @@ fn draw_stats_tab(page: StatsPage, r: Rect, on: bool, lit: bool, fonts: &Fonts, 
     fill_round(r, 4.0 * u, fill);
     stroke_round(r, 4.0 * u, 1.0 * u, if on { INK } else { RULE_INK });
     let (font, size) = (&fonts.body_semibold, 15.0 * u);
+    let long = stats_page_name(page);
     let label = match page {
-        StatsPage::Total => "Whole encounter".to_string(),
-        StatsPage::Round(i) => {
-            let long = format!("Round {}", i + 1);
-            match text_width_in(font, &long, size) + 10.0 * u <= r.w {
-                true => long,
-                false => (i + 1).to_string(),
-            }
+        StatsPage::Round(i) if text_width_in(font, &long, size) + 10.0 * u > r.w => {
+            (i + 1).to_string()
         }
+        _ => long,
     };
     let size = fitted(font, &label, r.w - 6.0 * u, size);
     let text = if on { PARCHMENT } else { INK };
@@ -3066,22 +3278,32 @@ fn draw_stats_tab(page: StatsPage, r: Rect, on: bool, lit: bool, fonts: &Fonts, 
     text_centered(font, &label, r.center().x, baseline, size, text);
 }
 
-/// An ink heading row, then a row per kind of unit with a count per column. Zero counts are
-/// faint so the rest stand out.
+/// The table of `explorers`, or of enemies: an ink heading row, then a row per kind of unit
+/// with a count per column. Nothing wholly above `top` is drawn.
 fn draw_stats_table(
-    table: &StatsTable,
-    first: &str,
-    names: &[&str],
     explorers: bool,
+    names: &[&str],
     tally: &Tally,
+    top: f32,
+    layout: &StatsLayout,
     fonts: &Fonts,
-    u: f32,
+    hud: &HudLayout,
 ) {
+    let u = layout.scale;
+    let (table, first) = match explorers {
+        true => (&layout.explorers, "Explorers"),
+        false => (&layout.enemies, "Enemies"),
+    };
     let head = table.head;
-    let widths = column_widths(head.w, 220.0 * u, STATS_COLUMNS.len() + 1);
-    let (font, head_size, pad) = (&fonts.body_semibold, 14.0 * u, 6.0 * u);
-    fill_round(head, 3.0 * u, INK);
-    let heads = std::iter::once(first).chain(STATS_COLUMNS.iter().map(|c| c.heading));
+    let widths = column_widths(head.w, layout.name_w, STATS_COLUMNS.len() + 1);
+    let (font, head_size, pad) = (&fonts.body_semibold, hud.text(14.0 * u), 6.0 * u);
+    let shown = head.bottom() > top;
+    if shown {
+        fill_round(head, 3.0 * u, INK);
+    }
+    let heads = std::iter::once(first)
+        .chain(STATS_COLUMNS.iter().map(|c| c.heading))
+        .filter(|_| shown);
     let mut x = head.x;
     for (k, (heading, &w)) in heads.zip(&widths).enumerate() {
         let lines = wrap(heading, w - 2.0 * pad, |t| {
@@ -3106,6 +3328,9 @@ fn draw_stats_table(
         x += w;
     }
     for (i, (row, name)) in table.rows.iter().zip(names).enumerate() {
+        if row.bottom() <= top {
+            continue;
+        }
         if i % 2 == 1 {
             draw_rectangle(row.x, row.y, row.w, row.h, faded(INK, 0.06));
         }
@@ -3115,11 +3340,7 @@ fn draw_stats_table(
         let kind = tally.units.get(*name).cloned().unwrap_or_default();
         let mut x = row.x + widths[0];
         for (column, &w) in STATS_COLUMNS.iter().zip(&widths[1..]) {
-            let (text, color) = match (column.explorers_only && !explorers, (column.count)(&kind)) {
-                (true, _) => ("-".to_string(), RULE_INK),
-                (false, 0) => ("0".to_string(), RULE_INK),
-                (false, n) => (n.to_string(), INK),
-            };
+            let (text, color) = stats_count(column, explorers, &kind);
             let size = 20.0 * u;
             let baseline = row.center().y + 0.36 * size;
             text_centered(

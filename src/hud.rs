@@ -661,15 +661,14 @@ impl HudLayout {
     /// The end banner. `you_deal` when this window starts the next encounter, which adds the play
     /// again button beside the stats button.
     pub fn banner(&self, you_deal: bool) -> Banner {
-        let s = self.scale;
+        let (s, button_h) = match self.is_phone() {
+            true => ((self.stage.w - 24.0).min(360.0) / 460.0, 44.0),
+            false => (self.scale, 44.0 * self.scale),
+        };
         let centre = self.stage.center();
-        let card = Rect::new(
-            centre.x - 230.0 * s,
-            centre.y - 113.0 * s,
-            460.0 * s,
-            226.0 * s,
-        );
-        let button = |left: f32| Rect::new(left, card.y + 162.0 * s, 200.0 * s, 44.0 * s);
+        let h = 182.0 * s + button_h;
+        let card = Rect::new(centre.x - 230.0 * s, centre.y - h / 2.0, 460.0 * s, h);
+        let button = |left: f32| Rect::new(left, card.y + 162.0 * s, 200.0 * s, button_h);
         let (play_again, stats_button) = match you_deal {
             true => (
                 Some(button(centre.x - 210.0 * s)),
@@ -679,6 +678,7 @@ impl HudLayout {
         };
         Banner {
             card,
+            scale: s,
             stats_button,
             play_again,
         }
@@ -689,6 +689,9 @@ impl HudLayout {
     pub fn stats_view(&self, finished: &Finished) -> StatsLayout {
         let rounds = finished.summary.rounds.len();
         let (explorers, enemies) = (finished.party.len(), finished.enemy_kinds().len());
+        if self.is_phone() {
+            return phone_hud::stats(self, explorers, enemies);
+        }
         let u = self.scale.max(0.75);
         let m = 12.0 * self.scale;
         let top = self.top_bar.bottom() + m;
@@ -738,9 +741,13 @@ impl HudLayout {
             scale: u,
             close,
             tabs,
+            arrows: None,
             facts,
+            name_w: 220.0 * u,
             explorers,
             enemies,
+            upright: false,
+            max_scroll: 0.0,
         }
     }
 
@@ -761,8 +768,15 @@ impl HudLayout {
             return on.then_some(EndInput::Toggle);
         };
         let stats = self.stats_view(finished);
-        if stats.close.contains(mouse) {
+        if self.near(&stats.close, mouse) {
             return Some(EndInput::Close);
+        }
+        if let Some([before, after]) = stats.arrows {
+            return match (before.contains(mouse), after.contains(mouse)) {
+                (true, _) => Some(EndInput::Previous),
+                (_, true) => Some(EndInput::Next),
+                _ => None,
+            };
         }
         (stats.tabs.iter())
             .find(|(_, r)| r.contains(mouse))
@@ -862,6 +876,8 @@ impl StatsPage {
 #[derive(Clone, Copy, Debug)]
 pub struct Banner {
     pub card: Rect,
+    /// The size of its text.
+    pub scale: f32,
     pub stats_button: Rect,
     pub play_again: Option<Rect>,
 }
@@ -884,13 +900,22 @@ pub struct StatsLayout {
     pub scale: f32,
     pub close: Rect,
     pub tabs: Vec<(StatsPage, Rect)>,
+    /// A phone steps to the page before or after with these, and has no tabs.
+    pub arrows: Option<[Rect; 2]>,
     /// The line of Destiny dice and threat counts above the tables.
     pub facts: Rect,
+    /// The width of the column that names each row.
+    pub name_w: f32,
     pub explorers: StatsTable,
     pub enemies: StatsTable,
+    /// The tables stand on their side: a column per unit kind and a row per count. The count
+    /// names are down `explorers.head`, for both tables.
+    pub upright: bool,
+    /// How far a finger can scroll everything from `facts` down.
+    pub max_scroll: f32,
 }
 
-/// A heading row and a row per unit kind.
+/// A heading row and a row per unit kind, or columns when the tables are upright.
 #[derive(Clone, Debug)]
 pub struct StatsTable {
     pub head: Rect,
@@ -2628,6 +2653,46 @@ mod tests {
                     last.bottom() <= card.bottom(),
                     "{w}x{h}: the rows fit on the card"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn on_a_phone_the_end_screens_fit_and_their_buttons_take_a_finger() {
+        let inside = |outer: Rect, r: Rect| {
+            outer.contains(r.point()) && r.right() <= outer.right() && r.bottom() <= outer.bottom()
+        };
+        for size in PHONES {
+            let hud = HudLayout::for_input(size.into(), true, Reading::Nothing);
+            let banner = hud.banner(true);
+            assert!(inside(hud.stage, banner.card), "{size:?}");
+            for button in [banner.stats_button, banner.play_again.unwrap()] {
+                assert!(inside(banner.card, button) && button.h >= 44.0, "{size:?}");
+            }
+            for enemies in [2, 4] {
+                let encounter = finished(12, enemies);
+                let stats = hud.stats_view(&encounter);
+                let [before, after] = stats.arrows.expect("a phone steps through the pages");
+                for r in [before, after] {
+                    assert!(inside(stats.card, r) && !r.overlaps(&stats.close));
+                    assert!(r.w >= 44.0 && r.h >= 44.0, "{size:?}");
+                }
+                let hit = |r: Rect| {
+                    let view = EndView::Stats(StatsPage::Round(3));
+                    hud.end_hit(view, &encounter, true, r.center())
+                };
+                assert_eq!(hit(before), Some(EndInput::Previous), "{size:?}");
+                assert_eq!(hit(after), Some(EndInput::Next), "{size:?}");
+                assert_eq!(hit(stats.close), Some(EndInput::Close), "{size:?}");
+                let last = stats.enemies.rows.last().unwrap();
+                assert!(
+                    last.bottom() - stats.max_scroll <= hud.screen.y,
+                    "{size:?}: a finger can scroll to the last row"
+                );
+                assert!(last.right() <= stats.card.right(), "{size:?}");
+                if stats.upright {
+                    assert_eq!(stats.max_scroll, 0.0, "{size:?}: every count shows at once");
+                }
             }
         }
     }

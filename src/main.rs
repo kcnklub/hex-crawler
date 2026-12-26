@@ -968,9 +968,11 @@ async fn run_table(
                 let framed = || OrbitCamera::framed(&framing, &encounter.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
                 let (scroll_px, orbit_px) = hud.split_drag(&touch);
-                match hud.reading {
-                    Reading::Log => log.drag(scroll_px, hud.log_step()),
-                    _ => card_scroll -= scroll_px,
+                match (end, hud.reading) {
+                    (EndView::Stats(_), _) => card_scroll -= touch.orbit_px.y,
+                    (EndView::Banner, Reading::Log) => log.drag(scroll_px, hud.log_step()),
+                    (EndView::Banner, Reading::Enemy(_)) => card_scroll -= scroll_px,
+                    (EndView::Banner, _) => card_scroll = 0.0,
                 }
                 let touch = TouchFrame { orbit_px, ..touch };
                 let mut input = read_camera_input(cursor, mouse, last_mouse, &touch);

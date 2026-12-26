@@ -5,7 +5,9 @@
 use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::ability::MAX_ABILITIES;
-use crate::hud::{HandCards, HandLift, HudLayout, Reading, TextSpot, TopText, TurnStrip};
+use crate::hud::{
+    HandCards, HandLift, HudLayout, Reading, StatsLayout, StatsTable, TextSpot, TopText, TurnStrip,
+};
 
 /// Text smaller than this is hard to read at arm's length.
 const MIN_TEXT: f32 = 11.0;
@@ -251,6 +253,104 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
         log: log_open.then_some(drawer),
         lift: HandLift::default(),
         paying: Default::default(),
+    }
+}
+
+/// How many counts the stats show for each kind of unit.
+pub const STATS_COUNTS: usize = 10;
+/// The row of portraits over an upright stats table, at the layout's scale.
+pub const STATS_FACES: f32 = 54.0;
+
+/// The finished encounter's stats, over everything under the top bar. Held upright, each kind of
+/// unit is a column, so every count fits side by side. Held sideways, each is a row and the
+/// tables scroll. `explorers` and `enemies` are how many kinds of each there are.
+pub fn stats(hud: &HudLayout, explorers: usize, enemies: usize) -> StatsLayout {
+    let s = hud.scale;
+    let upright = hud.screen.y > hud.screen.x;
+    let m = 6.0 * s;
+    let pad = 10.0 * s;
+    let top = hud.top_bar.bottom() + m;
+    let room = hud.screen.y - top;
+    let (x, w) = (m + pad, hud.screen.x - 2.0 * (m + pad));
+    let right = x + w;
+    let arrow = 44.0;
+    let close = Rect::new(right - 72.0 * s, top + pad, 72.0 * s, 38.0 * s);
+    let (steps, body) = match upright {
+        true => {
+            let y = close.bottom() + 8.0 * s;
+            (Rect::new(x, y, w, arrow), y + arrow + 8.0 * s)
+        }
+        false => {
+            let steps_w = 200.0 * s;
+            let y = close.center().y - arrow / 2.0;
+            let steps = Rect::new(close.x - 16.0 * s - steps_w, y, steps_w, arrow);
+            (steps, steps.bottom() + 4.0 * s)
+        }
+    };
+    let arrows = [
+        Rect::new(steps.x, steps.y, arrow, arrow),
+        Rect::new(steps.right() - arrow, steps.y, arrow, arrow),
+    ];
+    let facts_h = if upright { 48.0 } else { 26.0 } * s;
+    let facts = Rect::new(x, body, w, facts_h);
+    let y = facts.bottom() + 4.0 * s;
+    let (name_w, explorers, enemies) = if upright {
+        let name_w = 100.0 * s;
+        let gap = 6.0 * s;
+        let column_w = (w - name_w - gap) / (explorers + enemies) as f32;
+        let spare = top + room - m - pad - y - STATS_FACES * s;
+        let row_h = (spare / STATS_COUNTS as f32).clamp(24.0 * s, 38.0 * s);
+        let h = STATS_FACES * s + STATS_COUNTS as f32 * row_h;
+        let columns = |x: f32, n: usize| {
+            (0..n)
+                .map(|i| Rect::new(x + i as f32 * column_w, y, column_w, h))
+                .collect()
+        };
+        let enemies_x = x + name_w + explorers as f32 * column_w + gap;
+        let explorers = StatsTable {
+            head: Rect::new(x, y, name_w, h),
+            rows: columns(x + name_w, explorers),
+        };
+        let enemies = StatsTable {
+            head: Rect::new(enemies_x, y, 0.0, h),
+            rows: columns(enemies_x, enemies),
+        };
+        (name_w, explorers, enemies)
+    } else {
+        let name_w = 120.0 * s;
+        // Narrow columns wrap "Destiny dice used" to three lines.
+        let column_w = (w - name_w) / STATS_COUNTS as f32;
+        let head_h = if column_w < 64.0 * s { 40.0 } else { 30.0 } * s;
+        let row_h = 24.0 * s;
+        let table = |y: f32, n: usize| StatsTable {
+            head: Rect::new(x, y, w, head_h),
+            rows: (0..n)
+                .map(|i| Rect::new(x, y + head_h + i as f32 * row_h, w, row_h))
+                .collect(),
+        };
+        let below = y + head_h + explorers as f32 * row_h + 8.0 * s;
+        (name_w, table(y, explorers), table(below, enemies))
+    };
+    let last = [&enemies, &explorers]
+        .into_iter()
+        .find_map(|t| t.rows.last())
+        .map_or(y, |r| r.bottom());
+    let h = last + pad - top;
+    // A card too tall for the screen runs off its bottom edge.
+    let max_scroll = (h + m - room).max(0.0);
+    let h = if max_scroll > 0.0 { room + pad } else { h };
+    StatsLayout {
+        card: Rect::new(m, top, hud.screen.x - 2.0 * m, h),
+        scale: 0.75 * s,
+        close,
+        tabs: Vec::new(),
+        arrows: Some(arrows),
+        facts,
+        name_w,
+        explorers,
+        enemies,
+        upright,
+        max_scroll,
     }
 }
 
