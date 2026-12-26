@@ -21,8 +21,9 @@ use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::hud::{
-    AbilityState, Aim, Banner, CardPick, EndInput, EndView, HandCards, HudHit, HudLayout, LogFeed,
-    LogScroll, StatsPage, StatsTable, TextSpot, ability_states, deal_cards, visible_log_rows, wrap,
+    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FACE_W, HandCards, HudHit, HudLayout,
+    LogFeed, LogScroll, StatsPage, StatsTable, TextSpot, ability_states, deal_cards,
+    visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
 use crate::menu::{
@@ -764,6 +765,9 @@ fn short_label(kind: Kind, id: UnitId) -> String {
 /// window shows and what the mouse is over.
 pub struct HudState<'a> {
     pub log: &'a mut LogScroll,
+    /// How far down the enemy card open on a phone is scrolled, in pixels. Drawing keeps it on
+    /// the card.
+    pub card_scroll: &'a mut f32,
     pub feed: &'a LogFeed,
     pub now: f64,
     pub roll: Option<Frame<'a>>,
@@ -778,28 +782,36 @@ pub struct HudState<'a> {
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
-/// `hovered` is the enemy card whose initiative card is under the mouse, drawn on top of all.
+/// `enemy` is the enemy card to read, with its initiative card. The desktop draws it on top of
+/// all. A phone draws it first, so the top bar and the hand cover what scrolls past them.
 pub fn draw_hud(
     play: &Play,
     hud: &HudLayout,
     aim: Aim,
     art: &Art,
     fonts: &Fonts,
-    hovered: Option<(&'static Card, Rect)>,
+    enemy: Option<(&'static Card, Rect)>,
     state: HudState,
 ) {
     let encounter = &play.deal.encounter;
+    let sheet = enemy.map(|(card, anchor)| (card.sheet(encounter.threat), anchor));
+    let filling = sheet.as_ref().filter(|_| hud.is_phone());
+    if let Some((sheet, _)) = filling {
+        draw_enemy_card_filling(sheet, hud, fonts, state.card_scroll);
+    }
     draw_top_strip(play, hud, art, fonts);
-    match hud.log {
-        Some(drawer) => draw_log_drawer(encounter, drawer, hud, fonts, state.log),
-        None => draw_feed(encounter, hud, fonts, state.feed, state.now),
-    }
-    if let Some(help) = hud.help {
-        draw_help(help, fonts, hud.scale);
-    }
-    draw_log_tab(hud, fonts);
-    if let (Some(room), Some(line)) = (hud.prompt, &state.prompt) {
-        draw_prompt(room, line, hud, fonts);
+    if filling.is_none() {
+        match hud.log {
+            Some(drawer) => draw_log_drawer(encounter, drawer, hud, fonts, state.log),
+            None => draw_feed(encounter, hud, fonts, state.feed, state.now),
+        }
+        if let Some(help) = hud.help {
+            draw_help(help, fonts, hud.scale);
+        }
+        draw_log_tab(hud, fonts);
+        if let (Some(room), Some(line)) = (hud.prompt, &state.prompt) {
+            draw_prompt(room, line, hud, fonts);
+        }
     }
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
@@ -808,19 +820,20 @@ pub fn draw_hud(
     }
     if let Phase::Over(finished) = &encounter.phase {
         match state.end {
+            EndView::Banner if hud.covers_board() => {}
             EndView::Banner => draw_banner(play, hud, fonts, state.end_hover),
             EndView::Stats(page) => draw_stats(finished, page, hud, fonts, state.end_hover),
         }
     }
-    if let Some((card, anchor)) = hovered {
-        draw_enemy_card(
-            &card.sheet(encounter.threat),
-            hud.enemy_card_popup(anchor),
-            hud.scale,
-            fonts,
-        );
+    if let (Some((sheet, anchor)), None) = (&sheet, filling) {
+        let [front, back] = hud.enemy_card_popup(*anchor);
+        let mut pen = CardPen::new(front, hud.scale, fonts);
+        write_enemy_front(&mut pen, sheet);
+        let mut pen = CardPen::new(back, hud.scale, fonts);
+        write_enemy_back(&mut pen, sheet);
     }
 }
+
 const DIM_INK: Color = faded(INK, 0.7);
 const RULE_INK: Color = faded(INK, 0.35);
 
@@ -838,22 +851,42 @@ struct CardPen<'a> {
     y: f32,
     width: f32,
     s: f32,
+    min_text: f32,
+    /// `false` only measures: `y` moves on, and nothing is drawn.
+    draws: bool,
     fonts: &'a Fonts,
 }
 
+/// From a card face's edge to what is written on it, at scale 1.
+const FACE_PAD: f32 = 12.0;
+
 impl CardPen<'_> {
+    /// Draws a blank face and starts at its top.
     fn new(face: Rect, s: f32, fonts: &Fonts) -> CardPen<'_> {
         let rad = 7.0 * s;
         shadow(face, rad, s);
         fill_round(face, rad, BRASS);
         fill_round(grown(face, -2.0 * s), rad - 2.0 * s, PARCHMENT);
-        let pad = 12.0 * s;
+        let pad = FACE_PAD * s;
         CardPen {
             x: face.x + pad,
             y: face.y + pad,
             width: face.w - 2.0 * pad,
             s,
+            min_text: 0.0,
+            draws: true,
             fonts,
+        }
+    }
+
+    /// A font size, `n` at scale 1.
+    fn size(&self, n: f32) -> f32 {
+        (n * self.s).max(self.min_text)
+    }
+
+    fn text(&self, font: &Font, text: &str, at: Vec2, size: f32, color: Color) {
+        if self.draws {
+            draw_text_in(font, text, at.x, at.y, size, color);
         }
     }
 
@@ -861,9 +894,11 @@ impl CardPen<'_> {
     fn bar(&mut self, heading: &str) {
         let s = self.s;
         let h = 24.0 * s;
-        fill_round(Rect::new(self.x, self.y, self.width, h), 3.0 * s, INK);
-        let (x, y) = (self.x + 8.0 * s, self.y + 17.0 * s);
-        draw_text_in(&self.fonts.display, heading, x, y, 16.0 * s, PARCHMENT);
+        if self.draws {
+            fill_round(Rect::new(self.x, self.y, self.width, h), 3.0 * s, INK);
+        }
+        let at = vec2(self.x + 8.0 * s, self.y + 17.0 * s);
+        self.text(&self.fonts.display, heading, at, self.size(16.0), PARCHMENT);
         self.y += h + 6.0 * s;
     }
 
@@ -872,7 +907,7 @@ impl CardPen<'_> {
         let step = size * 1.15;
         let font = &self.fonts.body;
         for row in wrap(line, self.width, |t| text_width_in(font, t, size)) {
-            draw_text_in(font, &row, self.x, self.y + size * 0.8, size, color);
+            self.text(font, &row, vec2(self.x, self.y + size * 0.8), size, color);
             self.y += step;
         }
         self.y += 4.0 * self.s;
@@ -896,34 +931,101 @@ impl CardPen<'_> {
             let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             let step = row.size * 1.15;
             let h = lines as f32 * step + 2.0 * pad;
-            if let Some(fill) = row.fill {
+            if let Some(fill) = row.fill.filter(|_| self.draws) {
                 draw_rectangle(self.x, self.y, self.width, h, fill);
             }
             let mut x = self.x;
             for (cell, &w) in wrapped.iter().zip(widths) {
                 for (k, line) in cell.iter().enumerate() {
                     let baseline = self.y + pad + row.size * 0.8 + k as f32 * step;
-                    draw_text_in(font, line, x + pad, baseline, row.size, row.color);
+                    self.text(font, line, vec2(x + pad, baseline), row.size, row.color);
                 }
                 x += w;
             }
             self.y += h;
-            draw_line(self.x, self.y, self.x + self.width, self.y, 1.0, RULE_INK);
+            if self.draws {
+                draw_line(self.x, self.y, self.x + self.width, self.y, 1.0, RULE_INK);
+            }
         }
-        draw_rectangle_lines(
-            self.x,
-            top,
-            self.width,
-            self.y - top,
-            1.0 * self.s,
-            RULE_INK,
-        );
-        let mut x = self.x;
-        for &w in &widths[..widths.len() - 1] {
-            x += w;
-            draw_line(x, top, x, self.y, 1.0, RULE_INK);
+        if self.draws {
+            draw_rectangle_lines(
+                self.x,
+                top,
+                self.width,
+                self.y - top,
+                1.0 * self.s,
+                RULE_INK,
+            );
+            let mut x = self.x;
+            for &w in &widths[..widths.len() - 1] {
+                x += w;
+                draw_line(x, top, x, self.y, 1.0, RULE_INK);
+            }
         }
         self.y += 8.0 * self.s;
+    }
+}
+
+/// The narrowest an enemy card's face still reads. A stage with room for two puts them side by
+/// side.
+const MIN_FACE_W: f32 = 280.0;
+
+/// The enemy card tapped open on a phone, over the whole stage. `scroll` moves it up.
+fn draw_enemy_card_filling(sheet: &Sheet, hud: &HudLayout, fonts: &Fonts, scroll: &mut f32) {
+    let stage = hud.stage;
+    draw_rectangle(stage.x, stage.y, stage.w, stage.h, faded(FELT_DARK, 0.85));
+    let m = 8.0 * hud.scale;
+    let half = (stage.w - 3.0 * m) / 2.0;
+    let side_by_side = half >= MIN_FACE_W;
+    let w = match side_by_side {
+        true => half,
+        false => stage.w - 2.0 * m,
+    };
+    let s = w / FACE_W;
+    let blank = |face: Rect| CardPen {
+        min_text: hud.min_text,
+        ..CardPen::new(face, s, fonts)
+    };
+    let height = |write: fn(&mut CardPen, &Sheet)| {
+        let pad = FACE_PAD * s;
+        let mut pen = CardPen {
+            x: 0.0,
+            y: pad,
+            width: w - 2.0 * pad,
+            s,
+            min_text: hud.min_text,
+            draws: false,
+            fonts,
+        };
+        write(&mut pen, sheet);
+        pen.y + pad
+    };
+    let (front_h, back_h) = (height(write_enemy_front), height(write_enemy_back));
+    let (back_at, front_h, back_h) = match side_by_side {
+        true => (vec2(w + m, 0.0), front_h.max(back_h), front_h.max(back_h)),
+        false => (vec2(0.0, front_h + m), front_h, back_h),
+    };
+    let total = back_at.y + back_h + 2.0 * m;
+    *scroll = scroll.clamp(0.0, (total - stage.h).max(0.0));
+    let at = vec2(stage.x + m, stage.y + m - *scroll);
+    let front = Rect::new(at.x, at.y, w, front_h);
+    write_enemy_front(&mut blank(front), sheet);
+    let back = Rect::new(at.x + back_at.x, at.y + back_at.y, w, back_h);
+    write_enemy_back(&mut blank(back), sheet);
+    draw_scroll_bar(
+        Rect::new(stage.right() - 0.6 * m, stage.y + m, 3.0, stage.h - 2.0 * m),
+        *scroll / total,
+        stage.h / total,
+    );
+}
+
+/// A gold thumb on a track, `shown` of it long and starting `from` of the way down. Nothing
+/// when all of it shows.
+fn draw_scroll_bar(track: Rect, from: f32, shown: f32) {
+    if shown < 1.0 {
+        draw_rectangle(track.x, track.y, track.w, track.h, faded(EDGE, 0.6));
+        let (y, h) = (track.y + from * track.h, shown * track.h);
+        draw_rectangle(track.x, y, track.w, h, GOLD);
     }
 }
 
@@ -935,18 +1037,12 @@ fn column_widths(width: f32, first: f32, n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The hovered enemy's card, its front and back side by side.
-fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Fonts) {
-    let text = 15.0 * s;
-    let mut pen = CardPen::new(front, s, fonts);
-    draw_text_in(
-        &fonts.display,
-        sheet.name,
-        pen.x,
-        pen.y + 22.0 * s,
-        26.0 * s,
-        INK,
-    );
+/// The front of an enemy's card: its stats, weapon and special rules.
+fn write_enemy_front(pen: &mut CardPen, sheet: &Sheet) {
+    let s = pen.s;
+    let text = pen.size(15.0);
+    let at = vec2(pen.x, pen.y + 22.0 * s);
+    pen.text(&pen.fonts.display, sheet.name, at, pen.size(26.0), INK);
     pen.y += 34.0 * s;
     let stat_row = CardRow {
         cells: sheet
@@ -954,13 +1050,13 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .iter()
             .map(|(_, v)| Cow::from(v.as_str()))
             .collect(),
-        size: 22.0 * s,
+        size: pen.size(22.0),
         color: INK,
         fill: None,
     };
     let stat_heads = CardRow {
         cells: sheet.stats.iter().map(|&(h, _)| Cow::from(h)).collect(),
-        size: 13.0 * s,
+        size: pen.size(13.0),
         color: PARCHMENT,
         fill: Some(INK),
     };
@@ -972,7 +1068,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
         cells: std::iter::once(Cow::from("Range (hexes)"))
             .chain(sheet.ranges.iter().map(|r| Cow::from(r.as_str())))
             .collect(),
-        size: 13.0 * s,
+        size: pen.size(13.0),
         color: PARCHMENT,
         fill: Some(INK),
     };
@@ -1000,12 +1096,15 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
     for line in &sheet.special_rules {
         pen.paragraph(line, text, INK);
     }
+}
 
-    let mut pen = CardPen::new(back, s, fonts);
+/// The back of an enemy's card: what it does on each roll.
+fn write_enemy_back(pen: &mut CardPen, sheet: &Sheet) {
+    let text = pen.size(14.0);
     pen.bar("Behaviour");
     pen.paragraph(
         "Roll a d20 and read the first column, from the left, whose situation holds.",
-        14.0 * s,
+        text,
         DIM_INK,
     );
     let names = CardRow {
@@ -1013,7 +1112,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .chain(sheet.columns.iter().map(|&(n, _)| n))
             .map(Cow::from)
             .collect(),
-        size: 14.0 * s,
+        size: text,
         color: PARCHMENT,
         fill: Some(INK),
     };
@@ -1022,7 +1121,7 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .chain(sheet.columns.iter().map(|&(_, w)| w))
             .map(Cow::from)
             .collect(),
-        size: 12.0 * s,
+        size: pen.size(12.0),
         color: DIM_INK,
         fill: None,
     };
@@ -1031,18 +1130,18 @@ fn draw_enemy_card(sheet: &Sheet, [front, back]: [Rect; 2], s: f32, fonts: &Font
             .chain(r.actions.iter().copied())
             .map(Cow::from)
             .collect(),
-        size: 14.0 * s,
+        size: text,
         color: INK,
         fill: None,
     });
     let behaviour: Vec<CardRow> = [names, situations].into_iter().chain(rows).collect();
     pen.table(
-        &column_widths(pen.width, 44.0 * s, sheet.columns.len() + 1),
+        &column_widths(pen.width, 44.0 * pen.s, sheet.columns.len() + 1),
         &behaviour,
     );
     pen.bar("Actions");
     for line in &sheet.action_lines {
-        pen.paragraph(line, 14.0 * s, INK);
+        pen.paragraph(line, text, INK);
     }
 }
 
@@ -1356,10 +1455,11 @@ fn draw_log_drawer(
         draw_rectangle(track.x, y, track.w, thumb_h, GOLD);
     }
     if scroll.rows_up() > 0 {
-        let cue = format!(
-            "{} below, scroll down",
-            count(scroll.rows_up() as u64, "newer row")
-        );
+        let rows = count(scroll.rows_up() as u64, "newer row");
+        let cue = match hud.help {
+            Some(_) => format!("{rows} below, scroll down"),
+            None => format!("{rows} below"),
+        };
         let size = hud.text(13.0 * s);
         let w = text_width_in(&fonts.body_semibold, &cue, size) + 20.0 * s;
         let pill = Rect::new(

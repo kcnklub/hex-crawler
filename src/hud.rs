@@ -16,6 +16,7 @@ use crate::phone_hud;
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::stats::{Finished, Summary, Tally};
+use crate::touch::TouchFrame;
 use crate::view::{Canvas, Pick, View};
 
 /// Everything the HUD occupies, derived from the live window size, whether the log drawer is
@@ -121,6 +122,8 @@ pub enum Reading {
     #[default]
     Nothing,
     Log,
+    /// The card of the enemies who take this turn.
+    Enemy(Turn),
     /// The rules of the ability card in loadout slot `slot`.
     Ability {
         explorer: UnitId,
@@ -137,15 +140,19 @@ impl Reading {
         }
     }
 
-    /// Closes an ability card once the hand shows another explorer's.
+    /// Closes an ability card once the hand shows another explorer's, and an enemy card once
+    /// those enemies are gone.
     pub fn checked(self, encounter: &Encounter) -> Reading {
-        match self {
-            Reading::Ability { explorer, .. }
-                if encounter.shown_explorer().map(|e| e.id) != Some(explorer) =>
-            {
-                Reading::Nothing
+        let open = match self {
+            Reading::Ability { explorer, .. } => {
+                encounter.shown_explorer().map(|e| e.id) == Some(explorer)
             }
-            _ => self,
+            Reading::Enemy(turn) => !encounter.members(turn).is_empty(),
+            Reading::Nothing | Reading::Log => true,
+        };
+        match open {
+            true => self,
+            false => Reading::Nothing,
         }
     }
 }
@@ -188,8 +195,10 @@ pub enum HudHit {
     EndButton,
     /// The log tab: a click opens or closes the drawer.
     LogTab,
-    /// The open log drawer: the wheel scrolls it, and a click does nothing.
+    /// The open log drawer: the wheel or a drag scrolls it, and a click does nothing.
     Log,
+    /// The enemy card open over a phone's board: a drag scrolls it, and a tap closes it.
+    EnemyCard,
     /// Bars and hand: swallow the click so it never reaches the board.
     Chrome,
 }
@@ -208,12 +217,20 @@ const CARD_H: f32 = 162.0;
 const CARD_PEEK: f32 = 48.0;
 const CARD_RAISED_GAP: f32 = 6.0;
 const HAND_H: f32 = 130.0;
+/// The width of one face of an enemy card at scale 1.
+pub const FACE_W: f32 = 440.0;
 
 impl HudLayout {
     /// The layout for this window. `touching` as for `HudForm::of`.
     pub fn for_input(screen: Vec2, touching: bool, reading: Reading) -> HudLayout {
+        let form = HudForm::of(screen, touching);
         let log_open = reading == Reading::Log;
-        let layout = match HudForm::of(screen, touching) {
+        // A card tapped open closes when a mouse takes over.
+        let reading = match form == HudForm::Desktop && !log_open {
+            true => Reading::Nothing,
+            false => reading,
+        };
+        let layout = match form {
             HudForm::Desktop => HudLayout::new(screen, log_open),
             HudForm::Portrait => phone_hud::portrait(screen, log_open),
             HudForm::Landscape => phone_hud::landscape(screen, log_open),
@@ -463,13 +480,31 @@ impl HudLayout {
         }
     }
 
+    /// Whether the open log or enemy card fills the board's part of a phone's screen, so
+    /// nothing else is drawn or tapped there.
+    pub fn covers_board(&self) -> bool {
+        self.is_phone() && matches!(self.reading, Reading::Log | Reading::Enemy(_))
+    }
+
     /// What is open to read after a click at `at`. `pick` is the card-first pick before the
-    /// click. On a phone, tapping an ability card opens its rules, and tapping it again or
-    /// anywhere else closes them.
+    /// click. On a phone, tapping an ability card opens its rules and tapping an enemy's
+    /// initiative card opens that enemy's. The same tap again, or one anywhere else, closes it.
     pub fn reading_after_click(&self, at: Vec2, pick: CardPick, encounter: &Encounter) -> Reading {
-        match self.hit(at) {
-            Some(HudHit::LogTab) => self.reading.toggled(Reading::Log),
-            _ if !self.is_phone() => self.reading,
+        let hit = self.hit(at);
+        if hit == Some(HudHit::LogTab) {
+            return self.reading.toggled(Reading::Log);
+        }
+        if !self.is_phone() {
+            return self.reading;
+        }
+        let turn = (self.initiative_cards(encounter)).find(|(_, _, r)| self.near(r, at));
+        if let Some((_, turn, _)) = turn {
+            return match enemy_card(turn, encounter) {
+                Some(_) => self.reading.toggled(Reading::Enemy(turn)),
+                None => Reading::Nothing,
+            };
+        }
+        match hit {
             Some(HudHit::Log) => self.reading,
             Some(HudHit::Card(slot)) if pick.ability() != Some(slot) => {
                 match encounter.shown_explorer() {
@@ -519,11 +554,17 @@ impl HudLayout {
         LOG_HEADER * self.log_scale
     }
 
+    /// Whether a click at `at` counts as on `r`.
+    fn near(&self, r: &Rect, at: Vec2) -> bool {
+        let by = self.tap_margin;
+        Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by).contains(at)
+    }
+
     pub fn hit(&self, mouse: Vec2) -> Option<HudHit> {
-        let near = |r: &Rect| {
-            let by = self.tap_margin;
-            Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by).contains(mouse)
-        };
+        let near = |r: &Rect| self.near(r, mouse);
+        if matches!(self.reading, Reading::Enemy(_)) && self.stage.contains(mouse) {
+            return Some(HudHit::EnemyCard);
+        }
         if let Some(banner) = self.pay_banner()
             && banner.card.contains(mouse)
         {
@@ -572,6 +613,17 @@ impl HudLayout {
         }
     }
 
+    /// Splits a one-finger drag between what it began on and the camera: how far it scrolls the
+    /// open log or enemy card, and how far it turns the camera. A drag that began anywhere else
+    /// on the HUD does nothing.
+    pub fn split_drag(&self, touch: &TouchFrame) -> (f32, Vec2) {
+        match touch.dragged_from.and_then(|from| self.hit(from)) {
+            Some(HudHit::Log | HudHit::EnemyCard) => (touch.orbit_px.y, Vec2::ZERO),
+            Some(_) => (0.0, Vec2::ZERO),
+            None => (0.0, touch.orbit_px),
+        }
+    }
+
     /// The turns the initiative bar shows, in round order, each with its index in the round
     /// and its card's rect. A turn whose units are all gone is not shown and takes no room.
     pub fn initiative_cards(
@@ -590,17 +642,20 @@ impl HudLayout {
         })
     }
 
-    /// The enemy card behind the initiative card under `mouse`, with that card's rect.
-    pub fn hovered_enemy(
+    /// The enemy card to show, with its initiative card's rect: the one under `mouse`, or on a
+    /// phone the one tapped open.
+    pub fn enemy_to_read(
         &self,
         encounter: &Encounter,
         mouse: Vec2,
     ) -> Option<(&'static Card, Rect)> {
         let (_, turn, rect) = self
             .initiative_cards(encounter)
-            .find(|(_, _, r)| r.contains(mouse))?;
-        let card = stats(encounter.members(turn).first()?.kind).card()?;
-        Some((card, rect))
+            .find(|&(_, turn, r)| match self.is_phone() {
+                true => self.reading == Reading::Enemy(turn),
+                false => r.contains(mouse),
+            })?;
+        Some((enemy_card(turn, encounter)?, rect))
     }
 
     /// The end banner. `you_deal` when this window starts the next encounter, which adds the play
@@ -718,7 +773,7 @@ impl HudLayout {
     /// starting at the hovered initiative card's left edge but kept on screen.
     pub fn enemy_card_popup(&self, anchor: Rect) -> [Rect; 2] {
         let s = self.scale;
-        let (face, gap, m) = (vec2(440.0, 660.0) * s, 10.0 * s, 10.0 * s);
+        let (face, gap, m) = (vec2(FACE_W, 660.0) * s, 10.0 * s, 10.0 * s);
         let width = 2.0 * face.x + gap;
         let x = anchor.x.min(self.screen.x - m - width).max(m);
         let y = self.top_bar.bottom() + 4.0 * s;
@@ -727,6 +782,11 @@ impl HudLayout {
             Rect::new(x + face.x + gap, y, face.x, face.y),
         ]
     }
+}
+
+/// The card of the enemies who take `turn`.
+fn enemy_card(turn: Turn, encounter: &Encounter) -> Option<&'static Card> {
+    stats(encounter.members(turn).first()?.kind).card()
 }
 
 /// Seconds for a card to cover about two thirds of the way to where it is going.
@@ -909,11 +969,13 @@ const LOG_ROWS_PER_NOTCH: f32 = 3.0;
 
 /// How far the log is scrolled, counted in wrapped rows up from the newest. At 0 it follows new
 /// lines; scrolled up, it keeps showing the same lines as new ones arrive below.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LogScroll {
     rows_up: usize,
     /// The log's wrapped row count when `update` last saw it.
     total_rows: usize,
+    /// How far a drag has moved toward the next row, in pixels.
+    part_row_px: f32,
 }
 
 impl LogScroll {
@@ -930,6 +992,15 @@ impl LogScroll {
     /// Positive scrolls toward older lines. `update` keeps it inside the log.
     pub fn scroll(&mut self, rows: i32) {
         self.rows_up = self.rows_up.saturating_add_signed(rows as isize);
+    }
+
+    /// Moves the lines with a finger dragged `px` down, over rows `row_h` tall. Down is toward
+    /// older lines.
+    pub fn drag(&mut self, px: f32, row_h: f32) {
+        self.part_row_px += px;
+        let rows = (self.part_row_px / row_h).trunc();
+        self.part_row_px -= rows * row_h;
+        self.scroll(rows as i32);
     }
 
     pub fn rows_up(&self) -> usize {
@@ -1376,7 +1447,12 @@ impl Aim {
             } => Some(Command::Use(u)),
             Aim::Board { chosen: None, .. }
             | Aim::Hud(
-                HudHit::Card(_) | HudHit::PayDie(_) | HudHit::Chrome | HudHit::Log | HudHit::LogTab,
+                HudHit::Card(_)
+                | HudHit::PayDie(_)
+                | HudHit::Chrome
+                | HudHit::Log
+                | HudHit::EnemyCard
+                | HudHit::LogTab,
             )
             | Aim::Nothing => None,
         }
@@ -1580,7 +1656,7 @@ mod tests {
             assert_eq!(cards.len(), 3);
             for &(turn, rect) in &cards {
                 let unit = encounter.members(turn)[0];
-                let hovered = hud.hovered_enemy(&encounter, rect.center());
+                let hovered = hud.enemy_to_read(&encounter, rect.center());
                 assert_eq!(hovered.map(|(c, _)| c), stats(unit.kind).card());
                 assert_eq!(
                     hovered.map(|(_, r)| r),
@@ -1599,7 +1675,7 @@ mod tests {
                     "{size:?}: under the top bar"
                 );
             }
-            assert_eq!(hud.hovered_enemy(&encounter, vec2(5.0, 5.0)), None);
+            assert_eq!(hud.enemy_to_read(&encounter, vec2(5.0, 5.0)), None);
         }
     }
 
@@ -1999,6 +2075,70 @@ mod tests {
             player.prompt(&encounter),
             "Attack on Spindle Drone, 67% hit: tap a die"
         );
+    }
+
+    #[test]
+    fn a_drag_scrolls_what_is_open_turns_the_board_and_leaves_the_hand_alone() {
+        let moved = vec2(3.0, 20.0);
+        for size in PHONES.into_iter().chain([(1024.0, 768.0)]) {
+            let from = |reading, at: Vec2| {
+                HudLayout::for_input(size.into(), true, reading).split_drag(&TouchFrame {
+                    dragged_from: Some(at),
+                    orbit_px: moved,
+                    ..TouchFrame::default()
+                })
+            };
+            let hud = HudLayout::for_input(size.into(), true, Reading::Log);
+            let drawer = hud.log.expect("the log is open").center();
+            assert_eq!(from(Reading::Log, drawer), (20.0, Vec2::ZERO), "{size:?}");
+            assert_eq!(from(Reading::Nothing, drawer), (0.0, moved), "{size:?}");
+            let die = hud.dice[0].center();
+            assert_eq!(from(Reading::Log, die), (0.0, Vec2::ZERO), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn dragging_the_log_moves_it_one_line_for_each_line_the_finger_covers() {
+        let mut log = LogScroll::default();
+        log.update(100, 10);
+        for _ in 0..5 {
+            log.drag(8.0, 16.0);
+        }
+        assert_eq!(log.rows_up(), 2);
+        log.drag(-24.0, 16.0);
+        assert_eq!(log.rows_up(), 1);
+    }
+
+    #[test]
+    fn tapping_an_enemys_turn_card_opens_its_card_until_the_next_tap() {
+        let units = vec![
+            Unit::new(1, Kind::DRONE, Hex::from_offset(2, 1)),
+            Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
+        ];
+        for size in PHONES {
+            let mut encounter = explorer_2_holds(units.clone(), 3);
+            let mut player = PhonePlayer::new(size);
+            let (_, turn, card) = (player.hud(&encounter).initiative_cards(&encounter))
+                .find(|&(_, turn, _)| enemy_card(turn, &encounter).is_some())
+                .unwrap();
+            for closing in [card.center(), player.hud(&encounter).stage.center()] {
+                player.tap(card.center(), &mut encounter);
+                assert_eq!(player.reading, Reading::Enemy(turn), "{size:?}");
+                assert!(
+                    matches!(player.aim(closing, &encounter), Aim::Hud(_)),
+                    "{size:?}: the card hides what is under it"
+                );
+                player.tap(closing, &mut encounter);
+                assert_eq!(player.reading, Reading::Nothing, "{size:?}");
+            }
+            let mouse = HudLayout::for_input(size.into(), false, Reading::Enemy(turn));
+            let board = mouse.stage.center();
+            assert_eq!(
+                mouse.hit(board),
+                None,
+                "{size:?}: a mouse reaches the board"
+            );
+        }
     }
 
     #[test]
