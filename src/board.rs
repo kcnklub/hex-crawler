@@ -20,7 +20,7 @@ pub struct Cell {
     pub piece: u8,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Board {
     cells: BTreeMap<Hex, Cell>,
     cover: BTreeSet<Edge>,

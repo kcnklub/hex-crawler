@@ -10,6 +10,7 @@ mod assets;
 mod attack;
 mod baked;
 mod board;
+mod board_model;
 mod deployment;
 mod drone;
 mod encounter;
@@ -992,7 +993,6 @@ async fn run_table(
                     cam.apply(&input, get_frame_time(), &framing, hud.canvas());
                 }
                 let view = cam.view(&framing, hud.canvas());
-                let focus = cam.target(&framing);
                 if pickcheck {
                     pick_check(encounter, &view);
                 }
@@ -1038,15 +1038,7 @@ async fn run_table(
                 }
 
                 set_camera(&view);
-                draw_world(
-                    drawn_encounter,
-                    scenery,
-                    focus,
-                    &uses,
-                    pick.ring(aim),
-                    art,
-                    &view,
-                );
+                draw_world(drawn_encounter, scenery, &uses, pick.ring(aim), art, &view);
                 set_default_camera();
                 draw_nameplates(&drawn, &view, &hud, fonts);
                 let hover_at = match hover_hook {
