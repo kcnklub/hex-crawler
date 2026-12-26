@@ -8,7 +8,7 @@ use macroquad::prelude::*;
 
 use crate::baked::{Chunks, Glb, Source, hash, mipmapped_texture};
 use crate::board::Terrain;
-use crate::game::Game;
+use crate::encounter::Encounter;
 use crate::hex::Hex;
 use crate::lighting::{Emitter, Lighting};
 use crate::view::world_of;
@@ -51,8 +51,8 @@ impl WallModels {
 
     /// Draws a wall on every blocked hex, rebuilding the merged meshes only when the blocked
     /// hexes change. Leaves the plain material selected.
-    pub fn draw(&self, game: &Game, lighting: &Lighting) {
-        let blocked: Vec<Hex> = game
+    pub fn draw(&self, encounter: &Encounter, lighting: &Lighting) {
+        let blocked: Vec<Hex> = encounter
             .board
             .cells()
             .filter(|(_, c)| c.terrain == Terrain::Blocked)
@@ -88,10 +88,11 @@ fn pick(h: Hex) -> (usize, Quat) {
 /// A cyan light inside each Lattice crystal's core and just in front of each Sentinel's lens,
 /// so the floor and nearby pieces pick up their glow. Each light is (position, with radius in
 /// w) and (colour, with brightness in w).
-pub fn wall_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
+pub fn wall_lights(encounter: &Encounter) -> Vec<(Vec4, Vec4)> {
     const CRYSTAL_CORE: Vec3 = vec3(0.0, 0.7, 0.0);
     const SENTINEL_EYE: Vec3 = vec3(0.0, 0.95, 0.7);
-    game.board
+    encounter
+        .board
         .cells()
         .filter(|(_, c)| c.terrain == Terrain::Blocked)
         .map(|(h, _)| {

@@ -1,16 +1,16 @@
-//! What happened in one game, kept for the stats file saved when it ends: the events game.rs
-//! records as it plays, `summarize` to count them by round and in total, and `Report`, the
-//! file itself. Pure; session.rs writes the file.
+//! What happened in one encounter, kept for the stats file saved when it ends: the events
+//! encounter.rs records as it plays, `summarize` to count them by round and in total, and `Report`,
+//! the file itself. Pure; session.rs writes the file.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::attack::Outcome;
-use crate::game::{GroupId, Side, UnitId};
+use crate::encounter::{GroupId, Side, UnitId};
 
 /// A unit as the stats name it. `name` is the explorer's character name or the enemy card's
-/// name, so stats from many games add up by kind.
+/// name, so stats from many encounters add up by kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Who {
     pub id: UnitId,
@@ -23,10 +23,10 @@ pub enum Ending {
     Defeat,
 }
 
-/// One thing that happened in a game, in the order it happened.
+/// One thing that happened in an encounter, in the order it happened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    /// A unit on the board when the game starts. `group` is `None` for an explorer.
+    /// A unit on the board when the encounter starts. `group` is `None` for an explorer.
     Placed {
         unit: Who,
         side: Side,
@@ -146,7 +146,7 @@ pub struct KindTally {
     pub destiny_dice_spent: u32,
 }
 
-/// One round's counts, or the whole game's.
+/// One round's counts, or the whole encounter's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tally {
     pub destiny_dice_rolled: u32,
@@ -162,7 +162,7 @@ pub struct Summary {
     pub total: Tally,
 }
 
-/// A finished game as its end screen shows it, kept in the game's ended phase so every
+/// A finished encounter as its end screen shows it, kept in the encounter's ended phase so every
 /// window at the table has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Finished {
@@ -173,7 +173,7 @@ pub struct Finished {
     pub summary: Summary,
 }
 
-/// The stats file for one finished game. The summary is for reading; the events are kept so
+/// The stats file for one finished encounter. The summary is for reading; the events are kept so
 /// questions nobody has asked yet can still be answered from old files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -375,7 +375,7 @@ impl Finished {
 }
 
 impl Report {
-    /// The report for a game whose events end with `Ended`, else `None`.
+    /// The report for an encounter whose events end with `Ended`, else `None`.
     pub fn new(version: &str, events: Vec<Event>) -> Option<Report> {
         let outcome = events.iter().find_map(|e| match e {
             Event::Ended { outcome } => Some(*outcome),
@@ -418,7 +418,7 @@ mod tests {
         who(id, "Spindle Drone")
     }
 
-    fn scripted_game() -> Vec<Event> {
+    fn scripted_encounter() -> Vec<Event> {
         vec![
             Event::Placed {
                 unit: janus(),
@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn each_round_counts_only_its_own_events_per_unit_kind() {
-        let summary = summarize(&scripted_game());
+        let summary = summarize(&scripted_encounter());
         assert_eq!(summary.rounds.len(), 2);
         let (first, second) = (&summary.rounds[0], &summary.rounds[1]);
 
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn the_total_is_the_sum_of_the_rounds() {
-        let summary = summarize(&scripted_game());
+        let summary = summarize(&scripted_encounter());
         let janus = &summary.total.units["Janus Draik"];
         assert_eq!(janus.activations, 2);
         assert_eq!(janus.action_dice_rolled, 7);
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_report_names_the_party_one_card_per_group_and_the_outcome() {
-        let report = Report::new("0.1.0", scripted_game()).unwrap();
+        let report = Report::new("0.1.0", scripted_encounter()).unwrap();
         assert_eq!(report.outcome, Ending::Defeat);
         assert_eq!(report.rounds_played, 2);
         assert_eq!(report.party, ["Janus Draik"]);
@@ -627,8 +627,8 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_game_names_each_enemy_card_once_in_group_order() {
-        let mut events = scripted_game();
+    fn a_finished_encounter_names_each_enemy_card_once_in_group_order() {
+        let mut events = scripted_encounter();
         for (id, group, name) in [(4, 2, "Ur-Ghul"), (5, 3, "Spindle Drone")] {
             events.insert(
                 3,
@@ -649,8 +649,8 @@ mod tests {
     }
 
     #[test]
-    fn a_game_still_going_has_no_report() {
-        let mut events = scripted_game();
+    fn an_encounter_still_going_has_no_report() {
+        let mut events = scripted_encounter();
         events.pop();
         assert_eq!(Report::new("0.1.0", events), None);
     }

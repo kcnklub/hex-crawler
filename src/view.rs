@@ -7,7 +7,7 @@ use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
 use crate::board::{Board, Terrain};
-use crate::game::{Game, HEX_SHARES, Side, Size, UnitId, stats};
+use crate::encounter::{Encounter, HEX_SHARES, Side, Size, UnitId, stats};
 use crate::hex::{Edge, Hex};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
@@ -99,9 +99,10 @@ pub fn screen_right(f: Vec3) -> Vec3 {
     vec3(f.z, 0.0, -f.x)
 }
 
-pub fn is_explorer(game: &Game, id: UnitId) -> bool {
-    game.unit(id)
-        .is_some_and(|u| stats(u.kind).side() == crate::game::Side::Explorers)
+pub fn is_explorer(encounter: &Encounter, id: UnitId) -> bool {
+    encounter
+        .unit(id)
+        .is_some_and(|u| stats(u.kind).side() == crate::encounter::Side::Explorers)
 }
 
 /// Hit distance for one unit's card.
@@ -117,9 +118,9 @@ fn ray_unit(ray: &Ray, p: &Placement, eye: Vec3) -> Option<f32> {
     (t >= 0.0 && side <= p.radius && q.y >= 0.0 && q.y <= card_height(p.radius)).then_some(t)
 }
 
-pub fn placements(game: &Game) -> Vec<Placement> {
+pub fn placements(encounter: &Encounter) -> Vec<Placement> {
     let mut out = Vec::new();
-    for (hex, stack) in game.stacks() {
+    for (hex, stack) in encounter.stacks() {
         let sizes: Vec<Size> = stack.iter().map(|u| stats(u.kind).size).collect();
         for (slot, (u, (x, radius))) in stack.iter().zip(row(&sizes)).enumerate() {
             out.push(Placement {
@@ -414,8 +415,8 @@ pub struct TurnCamera {
 
 impl TurnCamera {
     /// Sets a new goal when the turn passes to another unit or the active enemy moves.
-    pub fn watch(&mut self, game: &Game) {
-        let Some(unit) = game.active_unit().and_then(|id| game.unit(id)) else {
+    pub fn watch(&mut self, encounter: &Encounter) {
+        let Some(unit) = encounter.active_unit().and_then(|id| encounter.unit(id)) else {
             return;
         };
         let enemy_hex = (stats(unit.kind).side() == Side::Enemies).then_some(unit.pos);
@@ -517,16 +518,18 @@ impl View {
         ray_ground(&ray).map(|t| ray.origin + ray.dir * t)
     }
 
-    pub fn pick(&self, px: Vec2, game: &Game) -> Option<Pick> {
+    pub fn pick(&self, px: Vec2, encounter: &Encounter) -> Option<Pick> {
         let ray = self.ray_at(px);
-        let card_hit = placements(game)
+        let card_hit = placements(encounter)
             .into_iter()
             .filter_map(|p| ray_unit(&ray, &p, self.eye).map(|t| (t, p.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let ground_hit = ray_ground(&ray).map(|t| hex_at(ray.origin + ray.dir * t));
         match (card_hit, ground_hit) {
             (Some((_, id)), _) => Some(Pick::Unit(id)),
-            (None, Some(h)) if game.board.terrain(h) == Some(Terrain::Open) => Some(Pick::Hex(h)),
+            (None, Some(h)) if encounter.board.terrain(h) == Some(Terrain::Open) => {
+                Some(Pick::Hex(h))
+            }
             _ => None,
         }
     }
@@ -545,7 +548,7 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::board::Cell;
-    use crate::game::{Kind, Phase, Unit, fits};
+    use crate::encounter::{Kind, Phase, Unit, fits};
     use crate::map;
     use crate::rng::doubles::{Lcg, Zero};
 
@@ -592,10 +595,10 @@ mod tests {
         v
     }
 
-    /// The dungeon with no units. `Game::with_units` recurses forever on an empty unit list,
+    /// The dungeon with no units. `Encounter::with_units` recurses forever on an empty unit list,
     /// so build with two units and drop them.
-    fn bare_game() -> Game {
-        let mut g = game_with(vec![
+    fn bare_encounter() -> Encounter {
+        let mut g = encounter_with(vec![
             Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
         ]);
@@ -603,13 +606,13 @@ mod tests {
         g
     }
 
-    fn game_with(units: Vec<Unit>) -> Game {
-        Game::with_units(Board::dungeon(), units, &mut Zero)
+    fn encounter_with(units: Vec<Unit>) -> Encounter {
+        Encounter::with_units(Board::dungeon(), units, &mut Zero)
     }
 
     /// Gives unit `id` the turn.
-    fn activate(game: &mut Game, id: UnitId) {
-        game.phase = match stats(game.unit(id).unwrap().kind).side() {
+    fn activate(encounter: &mut Encounter, id: UnitId) {
+        encounter.phase = match stats(encounter.unit(id).unwrap().kind).side() {
             Side::Explorers => Phase::ExplorerActivation {
                 unit: id,
                 dice: vec![],
@@ -634,8 +637,8 @@ mod tests {
 
     #[test]
     fn glide_reaches_the_goal_and_keeps_angle_and_zoom() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         let start = OrbitCamera::posed(1.0, 0.7, 2.0);
         let mut cam = start;
         let at = world_of(Hex::from_offset(3, 2));
@@ -651,36 +654,36 @@ mod tests {
 
     #[test]
     fn turn_camera_goes_to_each_unit_whose_turn_starts() {
-        let mut game = game_with(vec![
+        let mut encounter = encounter_with(vec![
             Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
         ]);
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         let (mut turns, mut cam) = (TurnCamera::default(), OrbitCamera::default());
         for id in [1, 2] {
-            activate(&mut game, id);
-            turns.watch(&game);
+            activate(&mut encounter, id);
+            turns.watch(&encounter);
             settle(&mut turns, &mut cam, &f);
-            let at = world_of(game.unit(id).unwrap().pos);
+            let at = world_of(encounter.unit(id).unwrap().pos);
             assert!(cam.target(&f).distance(at) < 1e-4, "unit {id}");
         }
     }
 
     #[test]
     fn turn_camera_follows_an_enemy_move_but_not_an_explorer_move() {
-        let mut game = game_with(vec![
+        let mut encounter = encounter_with(vec![
             Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
         ]);
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         let (mut turns, mut cam) = (TurnCamera::default(), OrbitCamera::default());
         for (id, to) in [(1, Hex::from_offset(2, 1)), (2, Hex::from_offset(10, 1))] {
-            activate(&mut game, id);
-            turns.watch(&game);
+            activate(&mut encounter, id);
+            turns.watch(&encounter);
             settle(&mut turns, &mut cam, &f);
-            let start = world_of(game.unit(id).unwrap().pos);
-            game.units.iter_mut().find(|u| u.id == id).unwrap().pos = to;
-            turns.watch(&game);
+            let start = world_of(encounter.unit(id).unwrap().pos);
+            encounter.units.iter_mut().find(|u| u.id == id).unwrap().pos = to;
+            turns.watch(&encounter);
             settle(&mut turns, &mut cam, &f);
             let expected = if id == 1 { start } else { world_of(to) };
             assert!(cam.target(&f).distance(expected) < 1e-4, "unit {id}");
@@ -689,13 +692,13 @@ mod tests {
 
     #[test]
     fn stopping_leaves_the_camera_where_the_player_put_it() {
-        let game = game_with(vec![
+        let encounter = encounter_with(vec![
             Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1)),
             Unit::new(2, Kind::DRONE, Hex::from_offset(12, 1)),
         ]);
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         let (mut turns, mut cam) = (TurnCamera::default(), OrbitCamera::default());
-        turns.watch(&game);
+        turns.watch(&encounter);
         turns.stop();
         settle(&mut turns, &mut cam, &f);
         assert_eq!(cam, OrbitCamera::default());
@@ -739,14 +742,14 @@ mod tests {
 
     #[test]
     fn every_visible_hex_centre_and_offset_click_round_trips_at_every_angle_and_size() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         let mut checked = 0;
         for (w, h) in SCREENS {
             let c = canvas(w, h);
             for cam in cameras() {
                 let view = cam.view(&f, c);
-                for (hx, _) in game.board.cells() {
+                for (hx, _) in encounter.board.cells() {
                     let centre = world_of(hx);
                     // A point well inside the tile but off-centre (0.6 of the radius, any corner).
                     for p in [centre, hex_corner(centre, 1, 0.6 * HEX_R)] {
@@ -754,7 +757,7 @@ mod tests {
                             continue;
                         };
                         assert_eq!(
-                            view.pick(px, &game),
+                            view.pick(px, &encounter),
                             Some(Pick::Hex(hx)),
                             "{cam:?} {w}x{h} {hx:?}"
                         );
@@ -768,8 +771,8 @@ mod tests {
 
     #[test]
     fn zoomed_in_close_parts_of_the_floor_are_behind_the_eye_and_do_not_project() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         let c = canvas(1280.0, 800.0);
         let cam = OrbitCamera {
             pitch: PITCH_RANGE.0,
@@ -777,7 +780,7 @@ mod tests {
             ..OrbitCamera::default()
         };
         let view = cam.view(&f, c);
-        let behind = game
+        let behind = encounter
             .board
             .cells()
             .filter(|&(h, _)| view.project(world_of(h)).is_none())
@@ -792,8 +795,8 @@ mod tests {
 
     #[test]
     fn max_zoom_shows_a_tile_about_four_times_larger_than_the_framed_view() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         for (w, h) in SCREENS {
             let c = canvas(w, h);
             let tile_px = |cam: OrbitCamera| {
@@ -803,7 +806,7 @@ mod tests {
                 let b = view.project(centre + vec3(HEX_R, 0.0, 0.0)).unwrap();
                 a.distance(b)
             };
-            let framed = OrbitCamera::framed(&f, &game.board, c);
+            let framed = OrbitCamera::framed(&f, &encounter.board, c);
             let mut close = framed;
             for _ in 0..100 {
                 close.apply(
@@ -837,36 +840,36 @@ mod tests {
         // Explorer at the south edge of the west room; hex behind it (further from the camera,
         // lower z) is a floor hex the card hides at a low pitch.
         let front = Hex::from_offset(2, 3);
-        let game = game_with(vec![Unit::new(1, Kind::Explorer, front)]);
-        let f = Framing::of(&game.board);
+        let encounter = encounter_with(vec![Unit::new(1, Kind::Explorer, front)]);
+        let f = Framing::of(&encounter.board);
         let cam = OrbitCamera {
             pitch: PITCH_RANGE.0 + 0.1,
             ..OrbitCamera::default()
         };
         let view = cam.view(&f, canvas(1280.0, 800.0));
-        let aim = card_px(&view, &placements(&game)[0]);
+        let aim = card_px(&view, &placements(&encounter)[0]);
         let ground = hex_at(view.floor_point(aim).unwrap());
         assert_ne!(
             ground, front,
             "the bare ground at that pixel is a different hex"
         );
-        assert_eq!(game.board.terrain(ground), Some(Terrain::Open));
-        assert_eq!(view.pick(aim, &game), Some(Pick::Unit(1)));
+        assert_eq!(encounter.board.terrain(ground), Some(Terrain::Open));
+        assert_eq!(view.pick(aim, &encounter), Some(Pick::Unit(1)));
     }
 
     #[test]
     fn ground_beside_the_cards_on_an_occupied_tile_picks_the_hex() {
         let h = Hex::from_offset(2, 2);
-        let game = game_with(vec![
+        let encounter = encounter_with(vec![
             Unit::new(7, Kind::DRONE, h),
             Unit::new(8, Kind::DRONE, h),
         ]);
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
         let corner = view
             .project(hex_corner(world_of(h), 3, 0.85 * HEX_R))
             .unwrap();
-        assert_eq!(view.pick(corner, &game), Some(Pick::Hex(h)));
+        assert_eq!(view.pick(corner, &encounter), Some(Pick::Hex(h)));
     }
 
     #[test]
@@ -904,14 +907,14 @@ mod tests {
     #[test]
     fn each_card_on_a_full_tile_is_pickable() {
         let h = Hex::from_offset(2, 2);
-        let game = game_with(
+        let encounter = encounter_with(
             (5..8)
                 .map(|id| Unit::new(id, Kind::DRONE, h))
                 .chain([Unit::new(1, Kind::Explorer, Hex::from_offset(1, 1))])
                 .collect(),
         );
-        let f = Framing::of(&game.board);
-        let on_h: Vec<Placement> = placements(&game)
+        let f = Framing::of(&encounter.board);
+        let on_h: Vec<Placement> = placements(&encounter)
             .into_iter()
             .filter(|p| p.hex == h)
             .collect();
@@ -926,7 +929,7 @@ mod tests {
             let view = cam.view(&f, canvas(1280.0, 800.0));
             for p in &on_h {
                 assert_eq!(
-                    view.pick(card_px(&view, p), &game),
+                    view.pick(card_px(&view, p), &encounter),
                     Some(Pick::Unit(p.id)),
                     "{cam:?}"
                 );
@@ -936,25 +939,25 @@ mod tests {
 
     #[test]
     fn void_and_below_horizon_clicks_pick_nothing() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         let cam = OrbitCamera {
             pitch: PITCH_RANGE.0,
             ..OrbitCamera::default()
         };
         let view = cam.view(&f, canvas(1280.0, 800.0));
-        assert_eq!(view.pick(vec2(5.0, 5.0), &game), None, "sky");
+        assert_eq!(view.pick(vec2(5.0, 5.0), &encounter), None, "sky");
         let far = view.project(world_of(Hex::from_offset(22, 6))).unwrap();
-        assert_eq!(view.pick(far, &game), None, "beyond the floor");
+        assert_eq!(view.pick(far, &encounter), None, "beyond the floor");
     }
 
     #[test]
     fn clicking_a_blocked_hex_picks_nothing_and_its_open_neighbour_still_picks() {
         let blocked = Hex::from_offset(2, 2);
         let open = Hex::from_offset(3, 2);
-        let mut game = bare_game();
-        game.board = Board::new(
-            game.board.cells().map(|(h, c)| {
+        let mut encounter = bare_encounter();
+        encounter.board = Board::new(
+            encounter.board.cells().map(|(h, c)| {
                 let terrain = if h == blocked {
                     Terrain::Blocked
                 } else {
@@ -964,22 +967,22 @@ mod tests {
             }),
             [],
         );
-        let f = Framing::of(&game.board);
+        let f = Framing::of(&encounter.board);
         let view = OrbitCamera::default().view(&f, canvas(1280.0, 800.0));
         assert_eq!(
-            view.pick(view.project(world_of(blocked)).unwrap(), &game),
+            view.pick(view.project(world_of(blocked)).unwrap(), &encounter),
             None
         );
         assert_eq!(
-            view.pick(view.project(world_of(open)).unwrap(), &game),
+            view.pick(view.project(world_of(open)).unwrap(), &encounter),
             Some(Pick::Hex(open))
         );
     }
 
     #[test]
     fn orbit_target_lands_on_stage_centre() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         for (w, h) in SCREENS {
             let c = canvas(w, h);
             for cam in cameras() {
@@ -996,8 +999,8 @@ mod tests {
 
     #[test]
     fn whole_board_is_inside_the_stage_at_zoom_one_from_any_angle() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         for (w, h) in SCREENS {
             let c = canvas(w, h);
             for cam in cameras() {
@@ -1007,7 +1010,7 @@ mod tests {
                     ..cam
                 }
                 .view(&f, c);
-                for (hx, _) in game.board.cells() {
+                for (hx, _) in encounter.board.cells() {
                     for k in 0..6 {
                         let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
                         assert!(
@@ -1023,14 +1026,14 @@ mod tests {
 
     #[test]
     fn framed_camera_fits_the_floor_tightly_at_every_window_size() {
-        let game = bare_game();
-        let f = Framing::of(&game.board);
+        let encounter = bare_encounter();
+        let f = Framing::of(&encounter.board);
         for (w, h) in SCREENS {
             let c = canvas(w, h);
-            let cam = OrbitCamera::framed(&f, &game.board, c);
+            let cam = OrbitCamera::framed(&f, &encounter.board, c);
             let view = cam.view(&f, c);
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-            for (hx, _) in game.board.cells() {
+            for (hx, _) in encounter.board.cells() {
                 for k in 0..6 {
                     let p = view.project(hex_corner(world_of(hx), k, HEX_R)).unwrap();
                     assert!(c.stage.contains(p), "{w}x{h} {p:?} not in {:?}", c.stage);

@@ -1,4 +1,4 @@
-//! The rules and state of one game: units, rounds and turn order, the Destiny dice rolled each
+//! The rules and state of one encounter: units, rounds and turn order, the Destiny dice rolled each
 //! round, explorer activations with action dice, abilities and attacks, explorers' defence
 //! rolls, wounds, how many units fit on a hex, victory and defeat. Also the real-time delay
 //! before each enemy acts; enemy_turn.rs decides what it does. Each thing that happens is also
@@ -265,7 +265,7 @@ const ENEMY_HOLD: f32 = 1.0;
 pub const DESTINY_DICE: usize = 5;
 pub const MAX_DESTINY_PER_TURN: usize = 2;
 
-/// Dead units are removed from `Game::units`; nothing else holds a `Unit`.
+/// Dead units are removed from `Encounter::units`; nothing else holds a `Unit`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unit {
     pub id: UnitId,
@@ -437,8 +437,8 @@ pub enum Phase {
         #[serde(skip)]
         acted: bool,
     },
-    /// The game has ended. It carries the finished game's stats, so a joiner, who never sees
-    /// the events, gets them with the table.
+    /// The encounter has ended. It carries the finished encounter's stats, so a joiner, who never
+    /// sees the events, gets them with the table.
     Over(Finished),
 }
 
@@ -528,7 +528,7 @@ pub enum Throw {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Game {
+pub struct Encounter {
     pub board: Board,
     pub units: Vec<Unit>,
     pub round: Round,
@@ -540,13 +540,13 @@ pub struct Game {
     /// until it is 0. Host only, like the enemy timer.
     #[serde(skip)]
     dice_showing: f32,
-    /// Only the host plays the game and saves its stats, so joiners' snapshots leave it out.
+    /// Only the host plays the encounter and saves its stats, so joiners' snapshots leave it out.
     #[serde(skip)]
     pub events: Vec<Event>,
 }
 
-impl Game {
-    pub fn new(party: Party, rng: &mut impl Rng) -> Game {
+impl Encounter {
+    pub fn new(party: Party, rng: &mut impl Rng) -> Encounter {
         let board = map::generate(rng);
         let count = MIN_GROUPS + rng.below((MAX_GROUPS - MIN_GROUPS + 1) as u32) as usize;
         let party: Vec<Kind> = party.deal(rng).into_iter().map(Kind::Character).collect();
@@ -578,10 +578,10 @@ impl Game {
             .zip(1..)
             .map(|(u, id)| Unit { id, ..u })
             .collect();
-        Game::with_units(board, units, rng)
+        Encounter::with_units(board, units, rng)
     }
 
-    pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Game {
+    pub fn with_units(board: Board, units: Vec<Unit>, rng: &mut impl Rng) -> Encounter {
         for u in &units {
             let others: Vec<&Unit> = units
                 .iter()
@@ -596,7 +596,7 @@ impl Game {
                 u.pos
             );
         }
-        let mut game = Game {
+        let mut encounter = Encounter {
             board,
             units,
             round: Round {
@@ -612,20 +612,20 @@ impl Game {
             dice_showing: 0.0,
             events: Vec::new(),
         };
-        for u in &game.units {
-            game.events.push(Event::Placed {
-                unit: game.who(u.id),
+        for u in &encounter.units {
+            encounter.events.push(Event::Placed {
+                unit: encounter.who(u.id),
                 side: stats(u.kind).side(),
                 group: u.group,
             });
         }
-        game.start_round(rng);
-        game
+        encounter.start_round(rng);
+        encounter
     }
 
-    /// The game as the board shows it while the dice of every strike after the first `landed`
+    /// The encounter as the board shows it while the dice of every strike after the first `landed`
     /// are still rolling. `None` when every strike has landed.
-    pub fn as_shown(&self, landed: usize) -> Option<Game> {
+    pub fn as_shown(&self, landed: usize) -> Option<Encounter> {
         let rolling = self.strikes.get(landed..).filter(|s| !s.is_empty())?;
         let first = &rolling[0].before;
         let mut shown = self.clone();
@@ -1484,14 +1484,14 @@ mod tests {
     use crate::hex::connected;
     use crate::rng::doubles::{Lcg, Script};
 
-    /// A game on a straight corridor where explorer 1 is active with the given dice.
-    fn explorer_turn(units: Vec<Unit>, faces: [u8; 4]) -> Game {
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.begin_activation(
+    /// An encounter on a straight corridor where explorer 1 is active with the given dice.
+    fn explorer_turn(units: Vec<Unit>, faces: [u8; 4]) -> Encounter {
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        encounter.begin_activation(
             1,
             &mut Script(faces.iter().map(|&f| f as u32 - 1).collect()),
         );
-        game
+        encounter
     }
 
     const MOVE_SLOT: usize = 0;
@@ -1499,59 +1499,64 @@ mod tests {
     const HEAL_SLOT: usize = 2;
     const HEAVY_ATTACK_SLOT: usize = 2;
 
-    fn move_to(game: &mut Game, dest: Hex) -> Result<(), ActionError> {
+    fn move_to(encounter: &mut Encounter, dest: Hex) -> Result<(), ActionError> {
         let chosen = AbilityUse {
             ability: MOVE_SLOT,
             target: Target::Hex(dest),
         };
-        game.use_ability(chosen, &mut Script(vec![]))
+        encounter.use_ability(chosen, &mut Script(vec![]))
     }
 
-    fn attack(game: &mut Game, target: UnitId, rng: &mut Script) -> Result<(), ActionError> {
+    fn attack(
+        encounter: &mut Encounter,
+        target: UnitId,
+        rng: &mut Script,
+    ) -> Result<(), ActionError> {
         let chosen = AbilityUse {
             ability: ATTACK_SLOT,
             target: Target::Unit(target),
         };
-        game.use_ability(chosen, rng)
+        encounter.use_ability(chosen, rng)
     }
 
     /// The targets the selected die offers to the ability in `slot`.
-    fn targets(game: &Game, slot: usize) -> Vec<Target> {
-        game.uses()
+    fn targets(encounter: &Encounter, slot: usize) -> Vec<Target> {
+        encounter
+            .uses()
             .into_iter()
             .filter(|u| u.ability == slot)
             .map(|u| u.target)
             .collect()
     }
 
-    fn spent_count(game: &Game) -> usize {
-        match &game.phase {
+    fn spent_count(encounter: &Encounter) -> usize {
+        match &encounter.phase {
             Phase::ExplorerActivation { dice, .. } => dice.iter().filter(|d| d.spent).count(),
             _ => panic!("not an explorer activation"),
         }
     }
 
     #[test]
-    fn new_game_places_four_explorers_and_two_to_four_groups_of_four_of_one_enemy_kind() {
-        let games = (0..50)
-            .map(|s| Game::new(Party::Random, &mut Lcg(s)))
-            .chain([Game::new(Party::Random, &mut Script(vec![]))]);
+    fn new_encounter_places_four_explorers_and_two_to_four_groups_of_four_of_one_enemy_kind() {
+        let encounters = (0..50)
+            .map(|s| Encounter::new(Party::Random, &mut Lcg(s)))
+            .chain([Encounter::new(Party::Random, &mut Script(vec![]))]);
         let (mut seen, mut kinds) = (HashSet::new(), HashSet::new());
-        for game in games {
-            let enemies: Vec<&Unit> = game
+        for encounter in encounters {
+            let enemies: Vec<&Unit> = encounter
                 .units
                 .iter()
                 .filter(|u| stats(u.kind).card().is_some())
                 .collect();
             let n = enemies.len() / 4;
             assert_eq!(
-                (game.units.len() - enemies.len(), enemies.len() % 4),
+                (encounter.units.len() - enemies.len(), enemies.len() % 4),
                 (4, 0)
             );
             let groups: HashSet<Option<GroupId>> = enemies.iter().map(|u| u.group).collect();
             assert_eq!(groups, (1..=n as GroupId).map(Some).collect());
             for g in 1..=n as GroupId {
-                let members = game.members(Turn::Group(g));
+                let members = encounter.members(Turn::Group(g));
                 assert!(
                     members.iter().all(|u| u.kind == members[0].kind),
                     "group {g} is all one kind"
@@ -1559,19 +1564,20 @@ mod tests {
                 kinds.insert(stats(members[0].kind).name);
                 assert!(connected(&members.iter().map(|u| u.pos).collect()));
             }
-            let spots: HashSet<Hex> = game.units.iter().map(|u| u.pos).collect();
-            assert_eq!(spots.len(), game.units.len());
+            let spots: HashSet<Hex> = encounter.units.iter().map(|u| u.pos).collect();
+            assert_eq!(spots.len(), encounter.units.len());
             assert!(
                 spots
                     .iter()
-                    .all(|&p| game.board.terrain(p) == Some(Terrain::Open))
+                    .all(|&p| encounter.board.terrain(p) == Some(Terrain::Open))
             );
             assert!(
-                game.units
+                encounter
+                    .units
                     .iter()
                     .all(|u| stats(u.kind).card().is_some() || u.group.is_none())
             );
-            assert_eq!(game.round.order.len(), 4 + n);
+            assert_eq!(encounter.round.order.len(), 4 + n);
             seen.insert(n);
         }
         assert_eq!(seen, HashSet::from([2, 3, 4]));
@@ -1582,8 +1588,8 @@ mod tests {
     }
 
     fn activation_roll(kind: Kind) -> Vec<u8> {
-        let game = explorer_turn(vec![Unit::new(1, kind, h(0))], [1, 3, 5, 6]);
-        let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+        let encounter = explorer_turn(vec![Unit::new(1, kind, h(0))], [1, 3, 5, 6]);
+        let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
             panic!()
         };
         dice.iter().map(|d| d.value).collect()
@@ -1610,67 +1616,70 @@ mod tests {
 
     #[test]
     fn move_spends_exactly_one_die_and_relocates() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(10)),
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(DieRef::Own(0));
-        assert_eq!(move_to(&mut game, h(3)), Ok(()));
-        assert_eq!(game.unit(1).unwrap().pos, h(3));
-        assert_eq!(spent_count(&game), 1);
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(move_to(&mut encounter, h(3)), Ok(()));
+        assert_eq!(encounter.unit(1).unwrap().pos, h(3));
+        assert_eq!(spent_count(&encounter), 1);
     }
 
     #[test]
     fn move_beyond_range_is_rejected_and_costs_nothing() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(10)),
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(DieRef::Own(0));
-        assert_eq!(move_to(&mut game, h(4)), Err(ActionError::NotATarget));
-        assert_eq!(game.unit(1).unwrap().pos, h(0));
-        assert_eq!(spent_count(&game), 0);
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(move_to(&mut encounter, h(4)), Err(ActionError::NotATarget));
+        assert_eq!(encounter.unit(1).unwrap().pos, h(0));
+        assert_eq!(spent_count(&encounter), 0);
     }
 
     #[test]
     fn spent_die_cannot_be_reused() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(10)),
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(DieRef::Own(0));
-        move_to(&mut game, h(1)).unwrap();
-        game.select_die(DieRef::Own(0));
-        assert_eq!(move_to(&mut game, h(2)), Err(ActionError::NoDieSelected));
+        encounter.select_die(DieRef::Own(0));
+        move_to(&mut encounter, h(1)).unwrap();
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(
+            move_to(&mut encounter, h(2)),
+            Err(ActionError::NoDieSelected)
+        );
     }
 
     #[test]
     fn attack_rejects_die_below_three() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
             ],
             [2, 3, 4, 5],
         );
-        game.select_die(DieRef::Own(0));
+        encounter.select_die(DieRef::Own(0));
         assert_eq!(
-            attack(&mut game, 2, &mut Script(vec![])),
+            attack(&mut encounter, 2, &mut Script(vec![])),
             Err(ActionError::DieCannotPay)
         );
-        assert_eq!(enemy_wounds(&game, 2), 0);
+        assert_eq!(enemy_wounds(&encounter, 2), 0);
     }
 
-    fn drone_at(q: i32) -> Game {
+    fn drone_at(q: i32) -> Encounter {
         explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
@@ -1685,8 +1694,8 @@ mod tests {
     }
 
     /// The units the attack can be used on.
-    fn target_ids(game: &Game) -> Vec<UnitId> {
-        targets(game, ATTACK_SLOT)
+    fn target_ids(encounter: &Encounter) -> Vec<UnitId> {
+        targets(encounter, ATTACK_SLOT)
             .into_iter()
             .map(|t| match t {
                 Target::Unit(id) => id,
@@ -1697,29 +1706,33 @@ mod tests {
 
     #[test]
     fn attack_reaches_a_drone_two_hexes_away() {
-        let mut game = drone_at(2);
-        game.select_die(DieRef::Own(0));
-        assert_eq!(target_ids(&game), [2]);
-        assert_eq!(attack(&mut game, 2, &mut roll(3)), Ok(()));
-        assert_eq!(spent_count(&game), 1);
+        let mut encounter = drone_at(2);
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(target_ids(&encounter), [2]);
+        assert_eq!(attack(&mut encounter, 2, &mut roll(3)), Ok(()));
+        assert_eq!(spent_count(&encounter), 1);
     }
 
     #[test]
     fn the_next_enemy_waits_until_the_explorers_dice_have_shown() {
-        let mut game = drone_at(2);
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(3)).unwrap();
-        let dice = roll_banner::play_seconds(&game.strikes[0]);
-        game.end_activation(&mut Script(vec![]));
-        assert_eq!(game.active_unit(), Some(2));
-        let waiting =
-            |game: &Game| matches!(game.phase, Phase::EnemyActivation { acted: false, .. });
-        game.update(dice, &mut Script(vec![]));
-        assert!(waiting(&game), "its delay starts once the dice are gone");
-        game.update(ENEMY_DELAY - 0.1, &mut Script(vec![]));
-        assert!(waiting(&game));
-        game.update(0.2, &mut Script(vec![d20(16), d6(1), d6(1)]));
-        assert!(!waiting(&game), "then it acts after its own delay");
+        let mut encounter = drone_at(2);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(3)).unwrap();
+        let dice = roll_banner::play_seconds(&encounter.strikes[0]);
+        encounter.end_activation(&mut Script(vec![]));
+        assert_eq!(encounter.active_unit(), Some(2));
+        let waiting = |encounter: &Encounter| {
+            matches!(encounter.phase, Phase::EnemyActivation { acted: false, .. })
+        };
+        encounter.update(dice, &mut Script(vec![]));
+        assert!(
+            waiting(&encounter),
+            "its delay starts once the dice are gone"
+        );
+        encounter.update(ENEMY_DELAY - 0.1, &mut Script(vec![]));
+        assert!(waiting(&encounter));
+        encounter.update(0.2, &mut Script(vec![d20(16), d6(1), d6(1)]));
+        assert!(!waiting(&encounter), "then it acts after its own delay");
     }
 
     #[test]
@@ -1727,13 +1740,16 @@ mod tests {
         let Reach::Hexes(max) = EXPLORER_ATTACK.table.max_distance() else {
             panic!("the explorer attack has a farthest hex");
         };
-        let mut game = drone_at(max as i32 + 1);
-        game.select_die(DieRef::Own(0));
+        let mut encounter = drone_at(max as i32 + 1);
+        encounter.select_die(DieRef::Own(0));
         assert_eq!(
-            attack(&mut game, 2, &mut roll(6)),
+            attack(&mut encounter, 2, &mut roll(6)),
             Err(ActionError::NotATarget)
         );
-        assert_eq!((enemy_wounds(&game, 2), spent_count(&game)), (0, 0));
+        assert_eq!(
+            (enemy_wounds(&encounter, 2), spent_count(&encounter)),
+            (0, 0)
+        );
     }
 
     #[test]
@@ -1750,75 +1766,83 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(4)),
         ];
-        let mut game = Game::with_units(Board::new(cells, []), units, &mut Script(vec![]));
-        game.begin_activation(1, &mut Script(vec![2, 2, 2, 2]));
-        game.select_die(DieRef::Own(0));
-        assert!(target_ids(&game).is_empty());
+        let mut encounter =
+            Encounter::with_units(Board::new(cells, []), units, &mut Script(vec![]));
+        encounter.begin_activation(1, &mut Script(vec![2, 2, 2, 2]));
+        encounter.select_die(DieRef::Own(0));
+        assert!(target_ids(&encounter).is_empty());
         let mut attack_roll = roll(6);
         assert_eq!(
-            attack(&mut game, 2, &mut attack_roll),
+            attack(&mut encounter, 2, &mut attack_roll),
             Err(ActionError::NotATarget)
         );
-        assert_eq!((enemy_wounds(&game, 2), spent_count(&game)), (0, 0));
+        assert_eq!(
+            (enemy_wounds(&encounter, 2), spent_count(&encounter)),
+            (0, 0)
+        );
         assert_eq!(attack_roll.0, [5], "no attack roll drawn");
     }
 
     #[test]
     fn a_six_on_the_action_die_pays_for_an_adjacent_attack_that_hits_on_5() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
             ],
             [6, 3, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&game, 2), 1);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&encounter, 2), 1);
     }
 
     #[test]
     fn crit_deals_three_and_destroys_a_drone() {
-        let mut game = drone_at(1);
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(9)).unwrap();
-        assert!(game.unit(2).is_none());
-        assert_eq!(game.outcome(), Some(Ending::Victory));
+        let mut encounter = drone_at(1);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(9)).unwrap();
+        assert!(encounter.unit(2).is_none());
+        assert_eq!(encounter.outcome(), Some(Ending::Victory));
         assert!(
-            game.log
+            encounter
+                .log
                 .iter()
                 .any(|l| l == "Explorer 1 crits Spindle Drone 2 (rolled 9)"),
             "{:?}",
-            game.log
+            encounter.log
         );
         assert!(
-            game.log.iter().any(|l| l == "Spindle Drone 2 is destroyed"),
+            encounter
+                .log
+                .iter()
+                .any(|l| l == "Spindle Drone 2 is destroyed"),
             "{:?}",
-            game.log
+            encounter.log
         );
     }
 
     #[test]
     fn the_board_shows_a_hit_only_once_its_dice_have_landed() {
-        let mut game = drone_at(3);
-        game.select_die(DieRef::Own(0));
-        let lines_before = game.log.clone();
-        attack(&mut game, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&game, 2), 1);
-        let shown = game.as_shown(0).expect("a strike still rolling");
+        let mut encounter = drone_at(3);
+        encounter.select_die(DieRef::Own(0));
+        let lines_before = encounter.log.clone();
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&encounter, 2), 1);
+        let shown = encounter.as_shown(0).expect("a strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
         assert_eq!(shown.log, lines_before, "no line about the hit yet");
-        assert!(game.as_shown(game.strikes.len()).is_none());
+        assert!(encounter.as_shown(encounter.strikes.len()).is_none());
     }
 
     #[test]
     fn the_board_shows_a_kill_and_victory_only_once_its_dice_have_landed() {
-        let mut game = drone_at(1);
-        game.select_die(DieRef::Own(0));
-        let lines_before = game.log.clone();
-        attack(&mut game, 2, &mut roll(9)).unwrap();
-        assert_eq!(game.outcome(), Some(Ending::Victory));
-        let shown = game.as_shown(0).expect("a strike still rolling");
+        let mut encounter = drone_at(1);
+        encounter.select_die(DieRef::Own(0));
+        let lines_before = encounter.log.clone();
+        attack(&mut encounter, 2, &mut roll(9)).unwrap();
+        assert_eq!(encounter.outcome(), Some(Ending::Victory));
+        let shown = encounter.as_shown(0).expect("a strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
         assert_eq!(
             shown.units.iter().map(|u| u.id).collect::<Vec<_>>(),
@@ -1830,55 +1854,60 @@ mod tests {
             shown.phase,
             Phase::ExplorerActivation { unit: 1, .. }
         ));
-        assert!(game.as_shown(game.strikes.len()).is_none());
+        assert!(encounter.as_shown(encounter.strikes.len()).is_none());
     }
 
     #[test]
     fn each_strike_shows_once_its_own_dice_have_landed() {
-        let mut game = drone_at(3);
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(5)).unwrap();
-        let after_first = game.log.clone();
-        game.select_die(DieRef::Own(1));
-        attack(&mut game, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&game, 2), 2);
-        let shown = game.as_shown(1).expect("the second strike still rolling");
+        let mut encounter = drone_at(3);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        let after_first = encounter.log.clone();
+        encounter.select_die(DieRef::Own(1));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&encounter, 2), 2);
+        let shown = encounter
+            .as_shown(1)
+            .expect("the second strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(1));
         assert_eq!(shown.log, after_first);
-        let shown = game.as_shown(0).expect("both strikes still rolling");
+        let shown = encounter.as_shown(0).expect("both strikes still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
     }
 
     #[test]
     fn long_attack_can_miss_and_still_spends_the_die() {
-        let mut game = drone_at(4);
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(4)).unwrap();
-        assert_eq!((enemy_wounds(&game, 2), spent_count(&game)), (0, 1));
+        let mut encounter = drone_at(4);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(4)).unwrap();
         assert_eq!(
-            game.log.last().unwrap(),
+            (enemy_wounds(&encounter, 2), spent_count(&encounter)),
+            (0, 1)
+        );
+        assert_eq!(
+            encounter.log.last().unwrap(),
             "Explorer 1 misses Spindle Drone 2 (rolled 4)"
         );
     }
 
     #[test]
     fn attack_log_names_attacker_outcome_target_and_roll() {
-        let mut game = drone_at(3);
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&game, 2), 1);
+        let mut encounter = drone_at(3);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&encounter, 2), 1);
         assert_eq!(
-            game.log.last().unwrap(),
+            encounter.log.last().unwrap(),
             "Explorer 1 hits Spindle Drone 2 (rolled 5)"
         );
     }
 
     #[test]
     fn a_die_offers_every_ability_it_pays_for_at_once() {
-        let mut game = drone_at(2);
-        game.select_die(DieRef::Own(0));
+        let mut encounter = drone_at(2);
+        encounter.select_die(DieRef::Own(0));
         assert_eq!(
-            game.uses(),
+            encounter.uses(),
             [
                 AbilityUse {
                     ability: MOVE_SLOT,
@@ -1900,14 +1929,14 @@ mod tests {
                 Unit::new(1, Kind::TestExplorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
             ];
-            let mut game = explorer_turn(units, [3, 3, 3, 3]);
-            game.select_die(DieRef::Own(0));
+            let mut encounter = explorer_turn(units, [3, 3, 3, 3]);
+            encounter.select_die(DieRef::Own(0));
             let chosen = AbilityUse {
                 ability: slot,
                 target: Target::Unit(2),
             };
-            game.use_ability(chosen, &mut roll(5)).unwrap();
-            enemy_wounds(&game, 2)
+            encounter.use_ability(chosen, &mut roll(5)).unwrap();
+            enemy_wounds(&encounter, 2)
         };
         assert_eq!(damage_dealt(ATTACK_SLOT), 1);
         assert_eq!(damage_dealt(HEAVY_ATTACK_SLOT), 2);
@@ -1915,37 +1944,40 @@ mod tests {
 
     #[test]
     fn a_rejected_use_spends_nothing_and_rolls_nothing() {
-        let mut game = drone_at(2);
+        let mut encounter = drone_at(2);
         let mut attack_roll = roll(6);
         let on = |ability: usize, target: Target| AbilityUse { ability, target };
         assert_eq!(
-            game.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
+            encounter.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
             Err(ActionError::NoDieSelected)
         );
-        game.select_die(DieRef::Own(0));
+        encounter.select_die(DieRef::Own(0));
         for (rejected, why) in [
             (on(MOVE_SLOT, Target::Unit(2)), "move takes a hex"),
             (on(ATTACK_SLOT, Target::Hex(h(1))), "attack takes a unit"),
             (on(HEAVY_ATTACK_SLOT, Target::Unit(2)), "past the loadout"),
         ] {
             assert_eq!(
-                game.use_ability(rejected, &mut attack_roll),
+                encounter.use_ability(rejected, &mut attack_roll),
                 Err(ActionError::NotATarget),
                 "{why}"
             );
         }
-        assert_eq!((enemy_wounds(&game, 2), spent_count(&game)), (0, 0));
-        assert_eq!(attack_roll.0, [5], "no attack roll drawn");
-        game.end_activation(&mut Script(vec![]));
         assert_eq!(
-            game.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
+            (enemy_wounds(&encounter, 2), spent_count(&encounter)),
+            (0, 0)
+        );
+        assert_eq!(attack_roll.0, [5], "no attack roll drawn");
+        encounter.end_activation(&mut Script(vec![]));
+        assert_eq!(
+            encounter.use_ability(on(ATTACK_SLOT, Target::Unit(2)), &mut attack_roll),
             Err(ActionError::NotExplorerTurn)
         );
         assert_eq!(attack_roll.0, [5], "no attack roll drawn");
     }
 
     fn heal_with(
-        game: &mut Game,
+        encounter: &mut Encounter,
         slot: usize,
         target: UnitId,
         rng: &mut Script,
@@ -1954,55 +1986,68 @@ mod tests {
             ability: slot,
             target: Target::Unit(target),
         };
-        game.use_ability(chosen, rng)
+        encounter.use_ability(chosen, rng)
     }
 
-    fn heal(game: &mut Game, target: UnitId, rng: &mut Script) -> Result<(), ActionError> {
-        heal_with(game, HEAL_SLOT, target, rng)
+    fn heal(
+        encounter: &mut Encounter,
+        target: UnitId,
+        rng: &mut Script,
+    ) -> Result<(), ActionError> {
+        heal_with(encounter, HEAL_SLOT, target, rng)
     }
 
     #[test]
     fn any_die_offers_a_heal_on_yourself_when_wounded() {
-        let mut game = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 2, 6, 6]);
+        let mut encounter = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 2, 6, 6]);
         for die in 0..3 {
-            game.select_die(DieRef::Own(die));
-            assert_eq!(targets(&game, HEAL_SLOT), [Target::Unit(1)], "die {die}");
+            encounter.select_die(DieRef::Own(die));
+            assert_eq!(
+                targets(&encounter, HEAL_SLOT),
+                [Target::Unit(1)],
+                "die {die}"
+            );
         }
     }
 
     #[test]
     fn healing_yourself_spends_the_selected_die_and_removes_normal_wounds_only() {
-        let mut game = explorer_turn(vec![hurt(1, Kind::Explorer, h(0), (1, 1))], [3, 4, 6, 6]);
-        let spent = |game: &Game| -> Vec<bool> {
-            match &game.phase {
+        let mut encounter =
+            explorer_turn(vec![hurt(1, Kind::Explorer, h(0), (1, 1))], [3, 4, 6, 6]);
+        let spent = |encounter: &Encounter| -> Vec<bool> {
+            match &encounter.phase {
                 Phase::ExplorerActivation { dice, .. } => dice.iter().map(|d| d.spent).collect(),
                 _ => panic!("not an explorer activation"),
             }
         };
-        assert_eq!(spent(&game), [false, false], "two wounds leave two dice");
-        game.select_die(DieRef::Own(1));
-        heal(&mut game, 1, &mut Script(vec![])).unwrap();
-        assert_eq!(wounds(&game, 1), (0, 1));
         assert_eq!(
-            game.log.last().unwrap(),
+            spent(&encounter),
+            [false, false],
+            "two wounds leave two dice"
+        );
+        encounter.select_die(DieRef::Own(1));
+        heal(&mut encounter, 1, &mut Script(vec![])).unwrap();
+        assert_eq!(wounds(&encounter, 1), (0, 1));
+        assert_eq!(
+            encounter.log.last().unwrap(),
             "Explorer 1 heals 1 wound on Explorer 1"
         );
-        assert_eq!(spent(&game), [false, true]);
-        game.select_die(DieRef::Own(0));
+        assert_eq!(spent(&encounter), [false, true]);
+        encounter.select_die(DieRef::Own(0));
         assert!(
-            targets(&game, HEAL_SLOT).is_empty(),
+            targets(&encounter, HEAL_SLOT).is_empty(),
             "a grievous wound is never offered the normal heal"
         );
         assert_eq!(
-            heal(&mut game, 1, &mut Script(vec![])),
+            heal(&mut encounter, 1, &mut Script(vec![])),
             Err(ActionError::NotATarget)
         );
-        assert_eq!(spent_count(&game), 1);
+        assert_eq!(spent_count(&encounter), 1);
     }
 
     #[test]
     fn a_wounded_friend_is_never_offered_a_heal_even_on_your_hex() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 wounded(2, Kind::Explorer, h(0)),
@@ -2010,24 +2055,24 @@ mod tests {
             ],
             [6, 6, 6, 6],
         );
-        game.select_die(DieRef::Own(0));
-        assert!(targets(&game, HEAL_SLOT).is_empty());
+        encounter.select_die(DieRef::Own(0));
+        assert!(targets(&encounter, HEAL_SLOT).is_empty());
         for friend in [2, 3] {
             assert_eq!(
-                heal(&mut game, friend, &mut Script(vec![])),
+                heal(&mut encounter, friend, &mut Script(vec![])),
                 Err(ActionError::NotATarget),
                 "friend {friend}"
             );
         }
-        assert_eq!(spent_count(&game), 0);
+        assert_eq!(spent_count(&encounter), 0);
     }
 
     #[test]
     fn heal_rolls_nothing() {
-        let mut game = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 1, 1, 1]);
-        game.select_die(DieRef::Own(0));
+        let mut encounter = explorer_turn(vec![wounded(1, Kind::Explorer, h(0))], [1, 1, 1, 1]);
+        encounter.select_die(DieRef::Own(0));
         let mut rng = Script(vec![5, 5]);
-        heal(&mut game, 1, &mut rng).unwrap();
+        heal(&mut encounter, 1, &mut rng).unwrap();
         assert_eq!(rng.0, [5, 5]);
     }
 
@@ -2035,7 +2080,7 @@ mod tests {
 
     #[test]
     fn heal_friends_heals_the_user_and_explorers_within_reach_only() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 wounded(1, Kind::TestExplorer, h(1)),
                 wounded(2, Kind::Explorer, h(2)),
@@ -2044,15 +2089,15 @@ mod tests {
             ],
             [6, 1, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        heal_with(&mut game, HEAL_FRIENDS_SLOT, 1, &mut Script(vec![])).unwrap();
+        encounter.select_die(DieRef::Own(0));
+        heal_with(&mut encounter, HEAL_FRIENDS_SLOT, 1, &mut Script(vec![])).unwrap();
         assert_eq!(
-            [1, 2, 3].map(|id| wounds(&game, id)),
+            [1, 2, 3].map(|id| wounds(&encounter, id)),
             [(0, 0), (0, 0), (1, 0)]
         );
-        assert_eq!(enemy_wounds(&game, 4), 2, "an enemy is never healed");
+        assert_eq!(enemy_wounds(&encounter, 4), 2, "an enemy is never healed");
         assert_eq!(
-            game.log[game.log.len() - 2..],
+            encounter.log[encounter.log.len() - 2..],
             [
                 "Test Explorer 1 heals 1 wound on Test Explorer 1",
                 "Test Explorer 1 heals 1 wound on Explorer 2",
@@ -2063,9 +2108,9 @@ mod tests {
     #[test]
     fn heal_friends_is_offered_on_yourself_only_while_someone_in_reach_is_wounded() {
         let offered = |units: Vec<Unit>| {
-            let mut game = explorer_turn(units, [6, 1, 1, 1]);
-            game.select_die(DieRef::Own(0));
-            targets(&game, HEAL_FRIENDS_SLOT)
+            let mut encounter = explorer_turn(units, [6, 1, 1, 1]);
+            encounter.select_die(DieRef::Own(0));
+            targets(&encounter, HEAL_FRIENDS_SLOT)
         };
         let user = || Unit::new(1, Kind::TestExplorer, h(1));
         assert_eq!(
@@ -2082,22 +2127,22 @@ mod tests {
 
     #[test]
     fn heal_friends_is_not_offered_for_a_friend_with_only_grievous_wounds() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::TestExplorer, h(1)),
                 hurt(2, Kind::Explorer, h(0), (0, 2)),
             ],
             [6, 1, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        assert!(targets(&game, HEAL_FRIENDS_SLOT).is_empty());
+        encounter.select_die(DieRef::Own(0));
+        assert!(targets(&encounter, HEAL_FRIENDS_SLOT).is_empty());
     }
 
     #[test]
     fn each_wound_of_either_kind_costs_a_die_at_the_next_activation() {
         let rolled = |unit: Unit| {
-            let game = explorer_turn(vec![unit], [1, 3, 5, 6]);
-            let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+            let encounter = explorer_turn(vec![unit], [1, 3, 5, 6]);
+            let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
                 panic!()
             };
             dice.iter().map(|d| d.value).collect::<Vec<_>>()
@@ -2110,7 +2155,7 @@ mod tests {
 
     #[test]
     fn an_explorer_with_every_wound_taken_activates_with_no_dice_and_ends_their_turn() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 out_of_wounds(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::Explorer, h(1)),
@@ -2119,13 +2164,13 @@ mod tests {
             [6, 6, 6, 6],
         );
         assert!(matches!(
-            &game.phase,
+            &encounter.phase,
             Phase::ExplorerActivation { unit: 1, dice, .. } if dice.is_empty()
         ));
-        assert!(logged(&game, "Explorer 1 has no dice to roll"));
-        assert!(game.unit(1).is_some(), "still on the board");
-        game.end_activation(&mut Script(vec![6; 4]));
-        assert_ne!(game.active_unit(), Some(1));
+        assert!(logged(&encounter, "Explorer 1 has no dice to roll"));
+        assert!(encounter.unit(1).is_some(), "still on the board");
+        encounter.end_activation(&mut Script(vec![6; 4]));
+        assert_ne!(encounter.active_unit(), Some(1));
     }
 
     #[test]
@@ -2145,7 +2190,7 @@ mod tests {
 
     #[test]
     fn shown_explorer_is_the_acting_one_else_the_lowest_id_one_alive() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::Explorer, h(1)),
@@ -2154,14 +2199,14 @@ mod tests {
             ],
             [1, 1, 1, 1],
         );
-        game.begin_activation(3, &mut Script(vec![]));
-        assert_eq!(game.shown_explorer().map(|u| u.id), Some(3));
-        game.begin_activation(4, &mut Script(vec![]));
-        assert_eq!(game.shown_explorer().map(|u| u.id), Some(1));
-        game.units.retain(|u| u.id != 1);
-        assert_eq!(game.shown_explorer().map(|u| u.id), Some(2));
-        game.units.retain(|u| u.id == 4);
-        assert_eq!(game.shown_explorer().map(|u| u.id), None);
+        encounter.begin_activation(3, &mut Script(vec![]));
+        assert_eq!(encounter.shown_explorer().map(|u| u.id), Some(3));
+        encounter.begin_activation(4, &mut Script(vec![]));
+        assert_eq!(encounter.shown_explorer().map(|u| u.id), Some(1));
+        encounter.units.retain(|u| u.id != 1);
+        assert_eq!(encounter.shown_explorer().map(|u| u.id), Some(2));
+        encounter.units.retain(|u| u.id == 4);
+        assert_eq!(encounter.shown_explorer().map(|u| u.id), None);
     }
 
     #[test]
@@ -2173,12 +2218,12 @@ mod tests {
                 _ => Unit::new(id, Kind::DRONE, h(id as i32)).in_group(2),
             })
             .collect();
-        let game = Game::with_units(
+        let encounter = Encounter::with_units(
             line_board(12),
             units,
             &mut Script(vec![3, 1, 4, 1, 5, 9, 2, 6]),
         );
-        let order = &game.round.order;
+        let order = &encounter.round.order;
         let want = (1..=4)
             .map(Turn::Unit)
             .chain([Turn::Group(1), Turn::Group(2)]);
@@ -2186,85 +2231,98 @@ mod tests {
         assert!(want.into_iter().all(|s| order.contains(&s)), "{order:?}");
     }
 
-    fn start_game_with_group_first(units: Vec<Unit>) -> Game {
-        let game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        assert_eq!(game.round.order[0], Turn::Group(1));
-        game
+    fn start_encounter_with_group_first(units: Vec<Unit>) -> Encounter {
+        let encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        assert_eq!(encounter.round.order[0], Turn::Group(1));
+        encounter
     }
 
     #[test]
     fn group_turn_runs_each_member_with_its_own_delay() {
-        let mut game = start_game_with_group_first(vec![
+        let mut encounter = start_encounter_with_group_first(vec![
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(8)).in_group(1),
             Unit::new(3, Kind::DRONE, h(10)).in_group(1),
         ]);
         assert_eq!(
-            game.phase,
+            encounter.phase,
             Phase::EnemyActivation {
                 unit: 2,
                 timer: ENEMY_DELAY,
                 acted: false,
             }
         );
-        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16), d6(1)]));
-        assert_eq!(game.unit(2).unwrap().pos, h(6));
+        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16), d6(1)]));
+        assert_eq!(encounter.unit(2).unwrap().pos, h(6));
         assert_eq!(
-            game.active_unit(),
+            encounter.active_unit(),
             Some(2),
             "it stays active while the camera shows it"
         );
-        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
-        assert_eq!(game.active_unit(), Some(2), "it waits while its dice show");
-        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        encounter.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
         assert_eq!(
-            game.unit(3).unwrap().pos,
+            encounter.active_unit(),
+            Some(2),
+            "it waits while its dice show"
+        );
+        encounter.update(
+            encounter.dice_showing + ENEMY_HOLD + 0.1,
+            &mut Script(vec![]),
+        );
+        assert_eq!(
+            encounter.unit(3).unwrap().pos,
             h(10),
             "the next member waits out its own delay"
         );
         assert_eq!(
-            game.phase,
+            encounter.phase,
             Phase::EnemyActivation {
                 unit: 3,
                 timer: ENEMY_DELAY,
                 acted: false,
             }
         );
-        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16)]));
-        assert_eq!(game.unit(3).unwrap().pos, h(8));
-        game.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
-        assert_eq!(game.active_unit(), Some(1));
+        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16)]));
+        assert_eq!(encounter.unit(3).unwrap().pos, h(8));
+        encounter.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        assert_eq!(encounter.active_unit(), Some(1));
     }
 
     #[test]
     fn dead_group_member_is_skipped() {
-        let mut game = start_game_with_group_first(vec![
+        let mut encounter = start_encounter_with_group_first(vec![
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(6)).in_group(1),
             Unit::new(3, Kind::DRONE, h(8)).in_group(1),
             Unit::new(4, Kind::DRONE, h(10)).in_group(1),
         ]);
-        game.wound_enemy(3, 3, 1);
-        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
-        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
-        assert_eq!(game.active_unit(), Some(4));
+        encounter.wound_enemy(3, 3, 1);
+        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        encounter.update(
+            encounter.dice_showing + ENEMY_HOLD + 0.1,
+            &mut Script(vec![]),
+        );
+        assert_eq!(encounter.active_unit(), Some(4));
     }
 
     #[test]
     fn defeat_mid_group_leaves_later_members_unmoved() {
-        let mut game = start_game_with_group_first(vec![
+        let mut encounter = start_encounter_with_group_first(vec![
             out_of_wounds(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)).in_group(1),
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
-        game.update(
+        encounter.update(
             ENEMY_DELAY + 0.1,
             &mut Script(vec![d20(10), d6(5), defence(1)]),
         );
-        game.update(game.dice_showing + ENEMY_HOLD + 0.1, &mut Script(vec![]));
-        assert_eq!(game.outcome(), Some(Ending::Defeat));
-        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
-        assert_eq!(game.unit(3).unwrap().pos, h(5));
+        encounter.update(
+            encounter.dice_showing + ENEMY_HOLD + 0.1,
+            &mut Script(vec![]),
+        );
+        assert_eq!(encounter.outcome(), Some(Ending::Defeat));
+        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
+        assert_eq!(encounter.unit(3).unwrap().pos, h(5));
     }
 
     #[test]
@@ -2277,20 +2335,20 @@ mod tests {
         let keep_shuffle_order = [2, 1];
         let no_destiny_dice = [0; DESTINY_DICE];
         let roll_a_3 = [2];
-        let mut game = Game::with_units(
+        let mut encounter = Encounter::with_units(
             line_board(12),
             units,
             &mut Script([&keep_shuffle_order[..], &no_destiny_dice, &roll_a_3].concat()),
         );
         assert_eq!(
-            game.round.order,
+            encounter.round.order,
             [Turn::Unit(1), Turn::Group(1), Turn::Unit(3)]
         );
-        game.select_die(DieRef::Own(0));
-        attack(&mut game, 2, &mut roll(9)).unwrap();
-        assert!(game.unit(2).is_none());
-        game.end_activation(&mut Script(vec![]));
-        assert_eq!(game.active_unit(), Some(3));
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(9)).unwrap();
+        assert!(encounter.unit(2).is_none());
+        encounter.end_activation(&mut Script(vec![]));
+        assert_eq!(encounter.active_unit(), Some(3));
     }
 
     #[test]
@@ -2299,11 +2357,11 @@ mod tests {
             .into_iter()
             .chain((2..=6).map(|id| Unit::new(id, Kind::DRONE, h(id as i32 + 4))))
             .collect();
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
         for id in 2..=6 {
-            game.wound_enemy(id, stats(Kind::DRONE).max_wounds(), 1);
+            encounter.wound_enemy(id, stats(Kind::DRONE).max_wounds(), 1);
         }
-        let rises: Vec<&str> = game
+        let rises: Vec<&str> = encounter
             .log
             .iter()
             .filter(|l| l.text.starts_with("Threat level"))
@@ -2317,7 +2375,7 @@ mod tests {
                 "Threat level rises to 3"
             ]
         );
-        assert_eq!(game.threat.level(), 3);
+        assert_eq!(encounter.threat.level(), 3);
     }
 
     #[test]
@@ -2327,11 +2385,11 @@ mod tests {
             Unit::new(2, Kind::Explorer, h(1)),
             Unit::new(3, Kind::DRONE, h(5)),
         ];
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.units[0] = out_of_wounds(1, Kind::Explorer, h(0));
-        game.wound(1, Wound::Normal, 3);
-        assert!(game.unit(1).is_none());
-        assert_eq!(game.threat.level(), 0);
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        encounter.units[0] = out_of_wounds(1, Kind::Explorer, h(0));
+        encounter.wound(1, Wound::Normal, 3);
+        assert!(encounter.unit(1).is_none());
+        assert_eq!(encounter.threat.level(), 0);
     }
 
     #[test]
@@ -2340,21 +2398,30 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
+        let mut encounter = table(line_board(12), units);
         acts(
-            &mut game,
+            &mut encounter,
             2,
             vec![d20(10), d6(5), defence(5), d6(6), defence(6)],
         );
-        assert!(logged(&game, "Spindle Drone 2 hits Explorer 1 (rolled 5)"));
-        assert!(logged(&game, "Explorer 1 defends (rolled 5): blocks it"));
-        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 6)"));
         assert!(logged(
-            &game,
+            &encounter,
+            "Spindle Drone 2 hits Explorer 1 (rolled 5)"
+        ));
+        assert!(logged(
+            &encounter,
+            "Explorer 1 defends (rolled 5): blocks it"
+        ));
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 2 crits Explorer 1 (rolled 6)"
+        ));
+        assert!(logged(
+            &encounter,
             "Explorer 1 defends (rolled 6): turns the crit into a wound"
         ));
-        assert_eq!(wounds(&game, 1), (1, 0));
-        let defences: Vec<_> = game
+        assert_eq!(wounds(&encounter, 1), (1, 0));
+        let defences: Vec<_> = encounter
             .strikes
             .iter()
             .flat_map(|s| &s.throws)
@@ -2378,7 +2445,7 @@ mod tests {
         );
     }
 
-    fn explorer_attacking_cultists_at(cultists: &[i32]) -> Game {
+    fn explorer_attacking_cultists_at(cultists: &[i32]) -> Encounter {
         let units = std::iter::once(Unit::new(1, Kind::Explorer, h(0)))
             .chain(
                 cultists
@@ -2387,53 +2454,53 @@ mod tests {
                     .map(|(&q, id)| Unit::new(id, Kind::NEGAVOLT, h(q))),
             )
             .collect();
-        let mut game = explorer_turn(units, [3, 3, 4, 5]);
-        game.select_die(DieRef::Own(0));
-        game
+        let mut encounter = explorer_turn(units, [3, 3, 4, 5]);
+        encounter.select_die(DieRef::Own(0));
+        encounter
     }
 
-    fn attack_with(game: &mut Game, target: UnitId, draws: Vec<u32>) {
+    fn attack_with(encounter: &mut Encounter, target: UnitId, draws: Vec<u32>) {
         let mut rng = Script(draws);
-        attack(game, target, &mut rng).unwrap();
+        attack(encounter, target, &mut rng).unwrap();
         assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
     }
 
     #[test]
     fn a_lone_negavolt_cultist_negates_a_hit_on_a_save_of_20_only() {
-        let mut game = explorer_attacking_cultists_at(&[1]);
-        attack_with(&mut game, 2, vec![d6(5), d20(20)]);
+        let mut encounter = explorer_attacking_cultists_at(&[1]);
+        attack_with(&mut encounter, 2, vec![d6(5), d20(20)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 rolls 20 + 0 against the wound: negated"
         ));
-        assert_eq!(enemy_wounds(&game, 2), 0);
+        assert_eq!(enemy_wounds(&encounter, 2), 0);
 
-        let mut game = explorer_attacking_cultists_at(&[1]);
-        attack_with(&mut game, 2, vec![d6(5), d20(19)]);
+        let mut encounter = explorer_attacking_cultists_at(&[1]);
+        attack_with(&mut encounter, 2, vec![d6(5), d20(19)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
         ));
-        assert_eq!(enemy_wounds(&game, 2), 1);
+        assert_eq!(enemy_wounds(&encounter, 2), 1);
     }
 
     #[test]
     fn each_other_negavolt_cultist_next_to_the_target_adds_2_to_its_save() {
-        let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
-        attack_with(&mut game, 2, vec![d6(5), d20(16)]);
+        let mut encounter = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
+        attack_with(&mut encounter, 2, vec![d6(5), d20(16)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 rolls 16 + 4 against the wound: negated"
         ));
-        assert_eq!(enemy_wounds(&game, 2), 0);
+        assert_eq!(enemy_wounds(&encounter, 2), 0);
     }
 
     #[test]
     fn a_strike_records_its_dice_in_the_order_they_were_rolled() {
-        let mut game = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
-        attack_with(&mut game, 2, vec![d6(5), d20(16)]);
-        let [strike] = &game.strikes[..] else {
-            panic!("one strike, not {:?}", game.strikes)
+        let mut encounter = explorer_attacking_cultists_at(&[2, 1, 3, 4]);
+        attack_with(&mut encounter, 2, vec![d6(5), d20(16)]);
+        let [strike] = &encounter.strikes[..] else {
+            panic!("one strike, not {:?}", encounter.strikes)
         };
         assert_eq!(
             (strike.attacker.as_str(), strike.victim.as_str(), strike.die),
@@ -2457,55 +2524,55 @@ mod tests {
             ]
         );
         assert_eq!(
-            read_back(&game).strikes,
-            game.strikes,
+            read_back(&encounter).strikes,
+            encounter.strikes,
             "a joiner gets the same dice"
         );
     }
 
     #[test]
     fn a_crit_that_fails_the_save_deals_its_full_damage() {
-        let mut game = explorer_attacking_cultists_at(&[1]);
-        attack_with(&mut game, 2, vec![d6(9), d20(19)]);
+        let mut encounter = explorer_attacking_cultists_at(&[1]);
+        attack_with(&mut encounter, 2, vec![d6(9), d20(19)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Negavolt Cultist 2 rolls 19 + 0 against the wound: suffers it"
         ));
         assert!(
-            game.unit(2).is_none(),
+            encounter.unit(2).is_none(),
             "a crit of 3 destroys a cultist with 2 max wounds"
         );
     }
 
     #[test]
     fn a_miss_on_a_negavolt_cultist_rolls_no_save() {
-        let mut game = explorer_attacking_cultists_at(&[2]);
+        let mut encounter = explorer_attacking_cultists_at(&[2]);
         let mut rng = Script(vec![d6(1), d20(20)]);
-        attack(&mut game, 2, &mut rng).unwrap();
+        attack(&mut encounter, 2, &mut rng).unwrap();
         assert_eq!(rng.0, [d20(20)], "the save die is not drawn");
         assert!(
-            !game
+            !encounter
                 .log
                 .iter()
                 .any(|l| l.text.contains("against the wound"))
         );
-        assert_eq!(enemy_wounds(&game, 2), 0);
+        assert_eq!(enemy_wounds(&encounter, 2), 0);
     }
 
     #[test]
     fn only_a_negavolt_cultist_rolls_against_a_wound() {
         for kind in [Kind::DRONE, Kind::UR_GHUL] {
             let units = vec![Unit::new(1, Kind::Explorer, h(0)), Unit::new(2, kind, h(1))];
-            let mut game = explorer_turn(units, [3, 3, 4, 5]);
-            game.select_die(DieRef::Own(0));
-            attack_with(&mut game, 2, vec![d6(5)]);
+            let mut encounter = explorer_turn(units, [3, 3, 4, 5]);
+            encounter.select_die(DieRef::Own(0));
+            attack_with(&mut encounter, 2, vec![d6(5)]);
             assert!(
-                !game
+                !encounter
                     .log
                     .iter()
                     .any(|l| l.text.contains("against the wound"))
             );
-            assert_eq!(enemy_wounds(&game, 2), 1, "{kind:?} takes the hit");
+            assert_eq!(enemy_wounds(&encounter, 2), 1, "{kind:?} takes the hit");
         }
     }
 
@@ -2516,11 +2583,16 @@ mod tests {
             Unit::new(2, Kind::UR_GHUL, h(5)),
             Unit::new(3, Kind::UR_GHUL, h(6)),
         ];
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.wound_enemy(2, stats(Kind::UR_GHUL).max_wounds(), 1);
-        assert!(logged(&game, "Ur-Ghul 2 is destroyed"));
-        assert_eq!(game.threat.level(), 0);
-        assert!(!game.log.iter().any(|l| l.text.starts_with("Threat level")));
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        encounter.wound_enemy(2, stats(Kind::UR_GHUL).max_wounds(), 1);
+        assert!(logged(&encounter, "Ur-Ghul 2 is destroyed"));
+        assert_eq!(encounter.threat.level(), 0);
+        assert!(
+            !encounter
+                .log
+                .iter()
+                .any(|l| l.text.starts_with("Threat level"))
+        );
     }
 
     #[test]
@@ -2569,7 +2641,7 @@ mod tests {
 
     #[test]
     fn explorer_may_join_one_friend() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::Explorer, h(2)),
@@ -2577,10 +2649,10 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(DieRef::Own(0));
-        assert_eq!(move_to(&mut game, h(2)), Ok(()));
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(move_to(&mut encounter, h(2)), Ok(()));
         assert_eq!(
-            game.stacks()[&h(2)]
+            encounter.stacks()[&h(2)]
                 .iter()
                 .map(|u| u.id)
                 .collect::<Vec<_>>(),
@@ -2590,7 +2662,7 @@ mod tests {
 
     #[test]
     fn explorer_passes_a_full_friend_hex_but_cannot_stop_on_it() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::Explorer, h(2)),
@@ -2599,26 +2671,29 @@ mod tests {
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(DieRef::Own(0));
+        encounter.select_die(DieRef::Own(0));
         assert_eq!(
-            HashSet::from_iter(targets(&game, MOVE_SLOT)),
+            HashSet::from_iter(targets(&encounter, MOVE_SLOT)),
             HashSet::from([Target::Hex(h(1)), Target::Hex(h(3))])
         );
-        assert_eq!(move_to(&mut game, h(2)), Err(ActionError::NotATarget));
-        assert_eq!((game.unit(1).unwrap().pos, spent_count(&game)), (h(0), 0));
+        assert_eq!(move_to(&mut encounter, h(2)), Err(ActionError::NotATarget));
+        assert_eq!(
+            (encounter.unit(1).unwrap().pos, spent_count(&encounter)),
+            (h(0), 0)
+        );
     }
 
     #[test]
     fn explorers_cannot_enter_or_cross_a_drone_hex() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
             ],
             [1, 2, 3, 4],
         );
-        game.select_die(DieRef::Own(0));
-        assert!(game.uses().is_empty());
+        encounter.select_die(DieRef::Own(0));
+        assert!(encounter.uses().is_empty());
     }
 
     #[test]
@@ -2630,11 +2705,11 @@ mod tests {
             Unit::new(4, Kind::DRONE, h(5)),
             Unit::new(5, Kind::DRONE, h(6)),
         ];
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        game.begin_activation(5, &mut Script(vec![]));
-        game.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16)]));
-        assert_eq!(game.unit(5).unwrap().pos, h(4));
-        assert_eq!(game.stacks()[&h(5)].len(), 3);
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        encounter.begin_activation(5, &mut Script(vec![]));
+        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16)]));
+        assert_eq!(encounter.unit(5).unwrap().pos, h(4));
+        assert_eq!(encounter.stacks()[&h(5)].len(), 3);
     }
 
     #[test]
@@ -2644,7 +2719,7 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(0)),
         ];
-        Game::with_units(line_board(3), units, &mut Script(vec![]));
+        Encounter::with_units(line_board(3), units, &mut Script(vec![]));
     }
 
     #[test]
@@ -2653,13 +2728,17 @@ mod tests {
         let units = (1..=3)
             .map(|id| Unit::new(id, Kind::Explorer, h(0)))
             .collect();
-        Game::with_units(line_board(3), units, &mut Script(vec![]));
+        Encounter::with_units(line_board(3), units, &mut Script(vec![]));
     }
 
     const JANUS: Kind = Kind::Character(&crate::roster::JANUS_DRAIK);
 
-    fn flurry(game: &mut Game, target: UnitId, rng: &mut Script) -> Result<(), ActionError> {
-        let abilities = game.active_loadout().unwrap().abilities();
+    fn flurry(
+        encounter: &mut Encounter,
+        target: UnitId,
+        rng: &mut Script,
+    ) -> Result<(), ActionError> {
+        let abilities = encounter.active_loadout().unwrap().abilities();
         let ability = abilities
             .iter()
             .position(|a| a.name == "Flurry of Attacks")
@@ -2668,11 +2747,12 @@ mod tests {
             ability,
             target: Target::Unit(target),
         };
-        game.use_ability(chosen, rng)
+        encounter.use_ability(chosen, rng)
     }
 
-    fn attack_lines(game: &Game) -> Vec<&str> {
-        game.log
+    fn attack_lines(encounter: &Encounter) -> Vec<&str> {
+        encounter
+            .log
             .iter()
             .map(|l| l.text.as_str())
             .filter(|l| l.contains(" (rolled ") && l.starts_with("Janus Draik 1 "))
@@ -2682,14 +2762,14 @@ mod tests {
     #[test]
     fn flurry_on_a_4_rolls_twice_and_on_a_6_three_times() {
         for (face, rolls) in [(4, 2), (5, 2), (6, 3)] {
-            let mut game = explorer_turn(
+            let mut encounter = explorer_turn(
                 vec![Unit::new(1, JANUS, h(0)), Unit::new(2, Kind::DRONE, h(1))],
                 [face, 1, 1, 1],
             );
-            game.select_die(DieRef::Own(0));
-            flurry(&mut game, 2, &mut Script(vec![])).unwrap();
+            encounter.select_die(DieRef::Own(0));
+            flurry(&mut encounter, 2, &mut Script(vec![])).unwrap();
             assert_eq!(
-                attack_lines(&game),
+                attack_lines(&encounter),
                 vec!["Janus Draik 1 misses Spindle Drone 2 (rolled 1)"; rolls],
                 "die {face}"
             );
@@ -2698,7 +2778,7 @@ mod tests {
 
     #[test]
     fn flurry_turns_to_another_enemy_in_the_hex_when_its_target_dies() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, JANUS, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
@@ -2707,16 +2787,16 @@ mod tests {
             ],
             [6, 1, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        flurry(&mut game, 2, &mut Script(vec![6, 6, 4])).unwrap();
+        encounter.select_die(DieRef::Own(0));
+        flurry(&mut encounter, 2, &mut Script(vec![6, 6, 4])).unwrap();
         assert_eq!(
-            attack_lines(&game),
+            attack_lines(&encounter),
             [
                 "Janus Draik 1 crits Spindle Drone 2 (rolled 7)",
                 "Janus Draik 1 crits Spindle Drone 3 (rolled 7)",
             ]
         );
-        assert_eq!(enemy_wounds(&game, 4), 0, "a lost attack hits nobody");
+        assert_eq!(enemy_wounds(&encounter, 4), 0, "a lost attack hits nobody");
     }
 
     const SCOPED: Kind = Kind::Character(&Character {
@@ -2742,22 +2822,23 @@ mod tests {
         ..crate::roster::GENERIC
     });
 
-    fn scoped_shot(face: u8, rng: &mut Script) -> Game {
-        let mut game = explorer_turn(
+    fn scoped_shot(face: u8, rng: &mut Script) -> Encounter {
+        let mut encounter = explorer_turn(
             vec![Unit::new(1, SCOPED, h(0)), Unit::new(2, Kind::DRONE, h(2))],
             [face, 1, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
+        encounter.select_die(DieRef::Own(0));
         let shot = AbilityUse {
             ability: 0,
             target: Target::Unit(2),
         };
-        game.use_ability(shot, rng).unwrap();
-        game
+        encounter.use_ability(shot, rng).unwrap();
+        encounter
     }
 
-    fn roll_lines(game: &Game) -> Vec<&str> {
-        game.log
+    fn roll_lines(encounter: &Encounter) -> Vec<&str> {
+        encounter
+            .log
             .iter()
             .map(|l| l.text.as_str())
             .filter(|l| l.contains("rolled "))
@@ -2767,36 +2848,37 @@ mod tests {
     #[test]
     fn a_re_roll_tier_rolls_a_miss_again_and_the_second_roll_stands() {
         let (miss, hit) = (0, 4);
-        let game = scoped_shot(4, &mut Script(vec![miss, hit]));
+        let encounter = scoped_shot(4, &mut Script(vec![miss, hit]));
         assert_eq!(
-            roll_lines(&game),
+            roll_lines(&encounter),
             [
                 "Explorer 1 misses Spindle Drone 2 (rolled 1)",
                 "Explorer 1 hits Spindle Drone 2 (re-rolled 5)",
             ]
         );
-        assert_eq!(enemy_wounds(&game, 2), 1);
+        assert_eq!(enemy_wounds(&encounter, 2), 1);
     }
 
     #[test]
     fn a_tier_without_re_roll_keeps_its_miss_and_draws_one_roll() {
         let (miss, hit) = (0, 3);
         let mut rng = Script(vec![miss, hit]);
-        let game = scoped_shot(3, &mut rng);
+        let encounter = scoped_shot(3, &mut rng);
         assert_eq!(
-            roll_lines(&game),
+            roll_lines(&encounter),
             ["Explorer 1 misses Spindle Drone 2 (rolled 1)"]
         );
-        assert_eq!(enemy_wounds(&game, 2), 0);
+        assert_eq!(enemy_wounds(&encounter, 2), 0);
         assert_eq!(rng.0, [hit], "one attack roll drawn");
     }
 
     const VORNE: Kind = Kind::Character(&crate::roster::PIOUS_VORNE);
     const UR_025: Kind = Kind::Character(&crate::roster::UR_025);
 
-    fn first_use_on(game: &Game, target: UnitId) -> Option<&'static str> {
-        let abilities = game.active_loadout().unwrap().abilities();
-        game.uses()
+    fn first_use_on(encounter: &Encounter, target: UnitId) -> Option<&'static str> {
+        let abilities = encounter.active_loadout().unwrap().abilities();
+        encounter
+            .uses()
             .into_iter()
             .find(|u| u.target == Target::Unit(target))
             .map(|u| abilities[u.ability].name)
@@ -2804,7 +2886,7 @@ mod tests {
 
     #[test]
     fn a_flamer_rolls_against_every_enemy_in_the_target_hex_and_no_other() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, VORNE, h(0)),
                 Unit::new(2, Kind::DRONE, h(2)),
@@ -2814,16 +2896,17 @@ mod tests {
             ],
             [1, 1, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        assert_eq!(first_use_on(&game, 3), Some("Vindictor Flamer"));
-        let flamer = game
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(first_use_on(&encounter, 3), Some("Vindictor Flamer"));
+        let flamer = encounter
             .uses()
             .into_iter()
             .find(|u| u.target == Target::Unit(3))
             .unwrap();
-        game.use_ability(flamer, &mut Script(vec![11, 4, 0]))
+        encounter
+            .use_ability(flamer, &mut Script(vec![11, 4, 0]))
             .unwrap();
-        let rolls: Vec<&str> = game
+        let rolls: Vec<&str> = encounter
             .log
             .iter()
             .map(|l| l.text.as_str())
@@ -2838,7 +2921,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            enemy_wounds(&game, 5),
+            enemy_wounds(&encounter, 5),
             0,
             "an enemy in another hex is untouched"
         );
@@ -2846,7 +2929,7 @@ mod tests {
 
     #[test]
     fn vorne_plainly_uses_cleansing_flames_on_a_6_and_the_chainblade_next_to_an_enemy_on_a_4() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, VORNE, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
@@ -2854,20 +2937,20 @@ mod tests {
             ],
             [6, 4, 3, 1],
         );
-        let plain_clicks = |game: &mut Game, die: usize| {
-            game.select_die(DieRef::Own(die));
-            [first_use_on(game, 2), first_use_on(game, 3)]
+        let plain_clicks = |encounter: &mut Encounter, die: usize| {
+            encounter.select_die(DieRef::Own(die));
+            [first_use_on(encounter, 2), first_use_on(encounter, 3)]
         };
         assert_eq!(
-            plain_clicks(&mut game, 0),
+            plain_clicks(&mut encounter, 0),
             [Some("Vindictor Chainblade"), Some("Cleansing Flames")]
         );
         assert_eq!(
-            plain_clicks(&mut game, 1),
+            plain_clicks(&mut encounter, 1),
             [Some("Vindictor Chainblade"), Some("Vindictor Flamer")]
         );
         assert_eq!(
-            plain_clicks(&mut game, 2),
+            plain_clicks(&mut encounter, 2),
             [Some("Vindictor Flamer"), Some("Vindictor Flamer")]
         );
     }
@@ -2875,7 +2958,7 @@ mod tests {
     #[test]
     fn espern_plainly_uses_the_cane_next_to_an_enemy_on_a_4_and_the_third_eye_beyond() {
         const ESPERN: Kind = Kind::Character(&crate::roster::ESPERN_LOCARNO);
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, ESPERN, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
@@ -2883,37 +2966,38 @@ mod tests {
             ],
             [4, 3, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        assert_eq!(first_use_on(&game, 2), Some("Force-Orb Cane"));
-        assert_eq!(first_use_on(&game, 3), Some("The Third Eye"));
-        game.select_die(DieRef::Own(1));
-        assert_eq!(first_use_on(&game, 2), Some("The Third Eye"));
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(first_use_on(&encounter, 2), Some("Force-Orb Cane"));
+        assert_eq!(first_use_on(&encounter, 3), Some("The Third Eye"));
+        encounter.select_die(DieRef::Own(1));
+        assert_eq!(first_use_on(&encounter, 2), Some("The Third Eye"));
     }
 
     #[test]
     fn ur_025_plainly_moves_1_hex_on_a_4_and_only_rush_reaches_2_hexes() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![Unit::new(1, UR_025, h(0)), Unit::new(2, Kind::DRONE, h(10))],
             [4, 3, 1, 1],
         );
-        let first_use_on_hex = |game: &mut Game, die: usize, hex: Hex| {
-            game.select_die(DieRef::Own(die));
-            let abilities = game.active_loadout().unwrap().abilities();
-            game.uses()
+        let first_use_on_hex = |encounter: &mut Encounter, die: usize, hex: Hex| {
+            encounter.select_die(DieRef::Own(die));
+            let abilities = encounter.active_loadout().unwrap().abilities();
+            encounter
+                .uses()
                 .into_iter()
                 .find(|u| u.target == Target::Hex(hex))
                 .map(|u| abilities[u.ability].name)
         };
-        assert_eq!(first_use_on_hex(&mut game, 0, h(1)), Some("Move"));
-        assert_eq!(first_use_on_hex(&mut game, 0, h(2)), Some("Rush"));
-        assert_eq!(first_use_on_hex(&mut game, 0, h(3)), None);
-        assert_eq!(first_use_on_hex(&mut game, 1, h(2)), None);
+        assert_eq!(first_use_on_hex(&mut encounter, 0, h(1)), Some("Move"));
+        assert_eq!(first_use_on_hex(&mut encounter, 0, h(2)), Some("Rush"));
+        assert_eq!(first_use_on_hex(&mut encounter, 0, h(3)), None);
+        assert_eq!(first_use_on_hex(&mut encounter, 1, h(2)), None);
     }
 
     #[test]
     fn grekh_plainly_uses_the_blade_next_to_an_enemy_on_a_4_and_the_rifle_beyond() {
         const GREKH: Kind = Kind::Character(&crate::roster::DAHYAK_GREKH);
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, GREKH, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
@@ -2921,17 +3005,17 @@ mod tests {
             ],
             [4, 3, 1, 1],
         );
-        game.select_die(DieRef::Own(0));
-        assert_eq!(first_use_on(&game, 2), Some("Pistol and Rifle Blade"));
-        assert_eq!(first_use_on(&game, 3), Some("Kroot Rifle"));
-        game.select_die(DieRef::Own(1));
-        assert_eq!(first_use_on(&game, 2), Some("Kroot Rifle"));
+        encounter.select_die(DieRef::Own(0));
+        assert_eq!(first_use_on(&encounter, 2), Some("Pistol and Rifle Blade"));
+        assert_eq!(first_use_on(&encounter, 3), Some("Kroot Rifle"));
+        encounter.select_die(DieRef::Own(1));
+        assert_eq!(first_use_on(&encounter, 2), Some("Kroot Rifle"));
     }
 
     #[test]
     fn amallyn_plainly_uses_the_blade_next_to_an_enemy_and_the_rifle_beyond() {
         const AMALLYN: Kind = Kind::Character(&crate::roster::AMALLYN_SHADOWGUIDE);
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, AMALLYN, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
@@ -2941,17 +3025,17 @@ mod tests {
             [4, 1, 1, 1],
         );
         for die in [0, 1] {
-            game.select_die(DieRef::Own(die));
-            assert_eq!(first_use_on(&game, 2), Some("Power Blade"));
-            assert_eq!(first_use_on(&game, 3), Some("Long Rifle"));
-            assert_eq!(first_use_on(&game, 4), Some("Long Rifle"));
+            encounter.select_die(DieRef::Own(die));
+            assert_eq!(first_use_on(&encounter, 2), Some("Power Blade"));
+            assert_eq!(first_use_on(&encounter, 3), Some("Long Rifle"));
+            assert_eq!(first_use_on(&encounter, 4), Some("Long Rifle"));
         }
     }
 
     /// Encodes, decodes and encodes again. The copy offers the same uses, in any order: move
     /// targets come out of a hash set.
-    fn set_destiny(game: &mut Game, faces: &[u8]) {
-        game.round.destiny = faces
+    fn set_destiny(encounter: &mut Encounter, faces: &[u8]) {
+        encounter.round.destiny = faces
             .iter()
             .map(|&value| Die {
                 value,
@@ -2960,12 +3044,12 @@ mod tests {
             .collect();
     }
 
-    fn destiny_spent(game: &Game) -> Vec<bool> {
-        game.round.destiny.iter().map(|d| d.spent).collect()
+    fn destiny_spent(encounter: &Encounter) -> Vec<bool> {
+        encounter.round.destiny.iter().map(|d| d.spent).collect()
     }
 
-    fn destiny_faces_of(game: &Game) -> Vec<u8> {
-        game.round.destiny.iter().map(|d| d.value).collect()
+    fn destiny_faces_of(encounter: &Encounter) -> Vec<u8> {
+        encounter.round.destiny.iter().map(|d| d.value).collect()
     }
 
     #[test]
@@ -2981,57 +3065,61 @@ mod tests {
     fn each_round_starts_by_rolling_five_dice_for_the_destiny_pool() {
         let units = vec![Unit::new(1, Kind::Explorer, h(0))];
         let first_roll = [d6(2), d6(2), d6(4), d6(5), d6(6)];
-        let mut game = Game::with_units(line_board(12), units, &mut Script(first_roll.to_vec()));
-        assert_eq!(destiny_faces_of(&game), [4, 5, 6]);
-        assert_eq!(destiny_spent(&game), [false; 3]);
-        assert!(logged(&game, "Destiny dice: 4 5 6"));
+        let mut encounter =
+            Encounter::with_units(line_board(12), units, &mut Script(first_roll.to_vec()));
+        assert_eq!(destiny_faces_of(&encounter), [4, 5, 6]);
+        assert_eq!(destiny_spent(&encounter), [false; 3]);
+        assert!(logged(&encounter, "Destiny dice: 4 5 6"));
 
-        game.select_die(DieRef::Destiny(0));
-        move_to(&mut game, h(1)).unwrap();
-        assert_eq!(destiny_spent(&game), [true, false, false]);
+        encounter.select_die(DieRef::Destiny(0));
+        move_to(&mut encounter, h(1)).unwrap();
+        assert_eq!(destiny_spent(&encounter), [true, false, false]);
 
-        game.start_round(&mut Script(vec![d6(3), d6(3), d6(1), d6(6), d6(6)]));
-        assert_eq!(game.round.number, 2);
+        encounter.start_round(&mut Script(vec![d6(3), d6(3), d6(1), d6(6), d6(6)]));
+        assert_eq!(encounter.round.number, 2);
         assert_eq!(
-            destiny_faces_of(&game),
+            destiny_faces_of(&encounter),
             [1],
             "the old pool does not carry over"
         );
-        assert_eq!(destiny_spent(&game), [false]);
-        assert!(logged(&game, "Destiny dice: 1"));
+        assert_eq!(destiny_spent(&encounter), [false]);
+        assert!(logged(&encounter, "Destiny dice: 1"));
 
-        game.start_round(&mut Script(vec![d6(4); DESTINY_DICE]));
-        assert!(game.round.destiny.is_empty());
-        assert!(logged(&game, "Destiny dice: none"));
+        encounter.start_round(&mut Script(vec![d6(4); DESTINY_DICE]));
+        assert!(encounter.round.destiny.is_empty());
+        assert!(logged(&encounter, "Destiny dice: none"));
     }
 
     #[test]
     fn a_destiny_die_pays_an_ability_by_its_value_and_leaves_own_dice_unspent() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
             ],
             [1, 1, 1, 1],
         );
-        set_destiny(&mut game, &[2, 6]);
-        game.select_die(DieRef::Own(0));
-        assert!(target_ids(&game).is_empty(), "a 1 cannot pay an attack");
-
-        game.select_die(DieRef::Destiny(1));
-        assert_eq!(target_ids(&game), [2]);
-        let mut game = read_back(&game);
-        attack(&mut game, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&game, 2), 1, "a hit");
-        assert_eq!(destiny_spent(&game), [false, true]);
-        assert_eq!(spent_count(&game), 0, "own dice untouched");
+        set_destiny(&mut encounter, &[2, 6]);
+        encounter.select_die(DieRef::Own(0));
         assert!(
-            game.uses().is_empty(),
+            target_ids(&encounter).is_empty(),
+            "a 1 cannot pay an attack"
+        );
+
+        encounter.select_die(DieRef::Destiny(1));
+        assert_eq!(target_ids(&encounter), [2]);
+        let mut encounter = read_back(&encounter);
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        assert_eq!(enemy_wounds(&encounter, 2), 1, "a hit");
+        assert_eq!(destiny_spent(&encounter), [false, true]);
+        assert_eq!(spent_count(&encounter), 0, "own dice untouched");
+        assert!(
+            encounter.uses().is_empty(),
             "the spent die is no longer selected"
         );
-        game.select_die(DieRef::Destiny(1));
+        encounter.select_die(DieRef::Destiny(1));
         assert!(
-            game.uses().is_empty(),
+            encounter.uses().is_empty(),
             "a spent Destiny die cannot be selected"
         );
     }
@@ -3045,43 +3133,46 @@ mod tests {
         ];
         let keep_shuffle_order = [2, 1];
         let destiny = [d6(1), d6(2), d6(3), d6(4), d6(5)];
-        let mut game = Game::with_units(
+        let mut encounter = Encounter::with_units(
             line_board(12),
             units,
             &mut Script([&keep_shuffle_order[..], &destiny].concat()),
         );
-        assert_eq!(game.active_unit(), Some(1));
-        assert_eq!(destiny_faces_of(&game), [1, 2, 3, 4, 5]);
+        assert_eq!(encounter.active_unit(), Some(1));
+        assert_eq!(destiny_faces_of(&encounter), [1, 2, 3, 4, 5]);
 
-        game.select_die(DieRef::Destiny(0));
-        move_to(&mut game, h(1)).unwrap();
-        game.select_die(DieRef::Destiny(1));
-        move_to(&mut game, h(2)).unwrap();
-        game.select_die(DieRef::Destiny(2));
-        assert!(game.uses().is_empty(), "a third Destiny die is refused");
-        game.select_die(DieRef::Own(0));
-        assert!(!game.uses().is_empty(), "own dice still work");
-        assert_eq!(destiny_spent(&game), [true, true, false, false, false]);
-
-        game.end_activation(&mut Script(vec![]));
-        assert_eq!(game.active_unit(), Some(2));
-        game.select_die(DieRef::Destiny(0));
+        encounter.select_die(DieRef::Destiny(0));
+        move_to(&mut encounter, h(1)).unwrap();
+        encounter.select_die(DieRef::Destiny(1));
+        move_to(&mut encounter, h(2)).unwrap();
+        encounter.select_die(DieRef::Destiny(2));
         assert!(
-            game.uses().is_empty(),
+            encounter.uses().is_empty(),
+            "a third Destiny die is refused"
+        );
+        encounter.select_die(DieRef::Own(0));
+        assert!(!encounter.uses().is_empty(), "own dice still work");
+        assert_eq!(destiny_spent(&encounter), [true, true, false, false, false]);
+
+        encounter.end_activation(&mut Script(vec![]));
+        assert_eq!(encounter.active_unit(), Some(2));
+        encounter.select_die(DieRef::Destiny(0));
+        assert!(
+            encounter.uses().is_empty(),
             "a die spent by another explorer stays spent"
         );
         for (die, dest) in [(2, h(6)), (3, h(7))] {
-            game.select_die(DieRef::Destiny(die));
-            move_to(&mut game, dest).unwrap();
+            encounter.select_die(DieRef::Destiny(die));
+            move_to(&mut encounter, dest).unwrap();
         }
-        assert_eq!(destiny_spent(&game), [true, true, true, true, false]);
-        game.select_die(DieRef::Destiny(4));
-        assert!(game.uses().is_empty());
+        assert_eq!(destiny_spent(&encounter), [true, true, true, true, false]);
+        encounter.select_die(DieRef::Destiny(4));
+        assert!(encounter.uses().is_empty());
     }
 
     #[test]
     fn uses_of_offers_an_abilitys_targets_whatever_the_dice_show() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(1)),
@@ -3092,25 +3183,28 @@ mod tests {
             ability: ATTACK_SLOT,
             target: Target::Unit(2),
         };
-        assert_eq!(game.uses_of(ATTACK_SLOT), [attack_on_2]);
-        game.select_die(DieRef::Own(0));
-        assert!(target_ids(&game).is_empty(), "a 1 cannot pay an attack");
-        assert_eq!(game.uses_of(ATTACK_SLOT), [attack_on_2]);
-        assert!(game.uses_of(99).is_empty(), "no such slot");
+        assert_eq!(encounter.uses_of(ATTACK_SLOT), [attack_on_2]);
+        encounter.select_die(DieRef::Own(0));
+        assert!(
+            target_ids(&encounter).is_empty(),
+            "a 1 cannot pay an attack"
+        );
+        assert_eq!(encounter.uses_of(ATTACK_SLOT), [attack_on_2]);
+        assert!(encounter.uses_of(99).is_empty(), "no such slot");
     }
 
     #[test]
     fn dice_paying_lists_unspent_own_dice_then_destiny_dice_up_to_the_destiny_limit() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(11)),
             ],
             [1, 3, 6, 2],
         );
-        set_destiny(&mut game, &[4, 1, 5, 6]);
+        set_destiny(&mut encounter, &[4, 1, 5, 6]);
         assert_eq!(
-            game.dice_paying(ATTACK_SLOT),
+            encounter.dice_paying(ATTACK_SLOT),
             [
                 DieRef::Own(1),
                 DieRef::Own(2),
@@ -3119,41 +3213,42 @@ mod tests {
                 DieRef::Destiny(3),
             ]
         );
-        game.select_die(DieRef::Own(1));
-        move_to(&mut game, h(1)).unwrap();
+        encounter.select_die(DieRef::Own(1));
+        move_to(&mut encounter, h(1)).unwrap();
         for (die, dest) in [(0, h(2)), (2, h(4))] {
-            game.select_die(DieRef::Destiny(die));
-            move_to(&mut game, dest).unwrap();
+            encounter.select_die(DieRef::Destiny(die));
+            move_to(&mut encounter, dest).unwrap();
         }
         assert_eq!(
-            game.dice_paying(ATTACK_SLOT),
+            encounter.dice_paying(ATTACK_SLOT),
             [DieRef::Own(2)],
             "spent dice and Destiny dice past the limit are left out"
         );
         assert_eq!(
-            game.dice_paying(MOVE_SLOT),
+            encounter.dice_paying(MOVE_SLOT),
             [DieRef::Own(0), DieRef::Own(2), DieRef::Own(3)]
         );
     }
 
     #[test]
     fn use_ability_with_spends_the_named_die_and_not_the_selected_one() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(11)),
             ],
             [1, 2, 2, 2],
         );
-        game.select_die(DieRef::Own(0));
+        encounter.select_die(DieRef::Own(0));
         let step = AbilityUse {
             ability: MOVE_SLOT,
             target: Target::Hex(h(1)),
         };
-        game.use_ability_with(DieRef::Own(2), step, &mut Script(vec![]))
+        encounter
+            .use_ability_with(DieRef::Own(2), step, &mut Script(vec![]))
             .unwrap();
-        assert_eq!(game.unit(1).unwrap().pos, h(1));
-        let Phase::ExplorerActivation { dice, .. } = &game.phase else {
+        assert_eq!(encounter.unit(1).unwrap().pos, h(1));
+        let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
             panic!("not an explorer activation")
         };
         assert_eq!(
@@ -3164,30 +3259,30 @@ mod tests {
 
     #[test]
     fn use_ability_with_a_refused_die_spends_nothing_and_keeps_the_selection() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 Unit::new(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(10)),
             ],
             [6, 1, 1, 1],
         );
-        set_destiny(&mut game, &[2, 3, 6]);
+        set_destiny(&mut encounter, &[2, 3, 6]);
         for (die, dest) in [(0, h(2)), (1, h(3))] {
-            game.select_die(DieRef::Destiny(die));
-            move_to(&mut game, dest).unwrap();
+            encounter.select_die(DieRef::Destiny(die));
+            move_to(&mut encounter, dest).unwrap();
         }
         let step = AbilityUse {
             ability: MOVE_SLOT,
             target: Target::Hex(h(4)),
         };
-        game.select_die(DieRef::Own(0));
+        encounter.select_die(DieRef::Own(0));
         assert_eq!(
-            game.use_ability_with(DieRef::Destiny(2), step, &mut Script(vec![])),
+            encounter.use_ability_with(DieRef::Destiny(2), step, &mut Script(vec![])),
             Err(ActionError::DieNotSelectable),
             "a third Destiny die is refused"
         );
         assert_eq!(
-            game.use_ability_with(DieRef::Destiny(0), step, &mut Script(vec![])),
+            encounter.use_ability_with(DieRef::Destiny(0), step, &mut Script(vec![])),
             Err(ActionError::DieNotSelectable),
             "a spent die is refused"
         );
@@ -3196,55 +3291,59 @@ mod tests {
             target: Target::Hex(h(11)),
         };
         assert_eq!(
-            game.use_ability_with(DieRef::Own(1), far, &mut Script(vec![])),
+            encounter.use_ability_with(DieRef::Own(1), far, &mut Script(vec![])),
             Err(ActionError::NotATarget)
         );
-        assert_eq!(game.unit(1).unwrap().pos, h(3));
-        assert_eq!(spent_count(&game), 0, "the selected 6 is not spent");
-        assert_eq!(destiny_spent(&game), [true, true, false]);
-        assert_eq!(game.selected_value(), Some(6), "the 6 is still selected");
+        assert_eq!(encounter.unit(1).unwrap().pos, h(3));
+        assert_eq!(spent_count(&encounter), 0, "the selected 6 is not spent");
+        assert_eq!(destiny_spent(&encounter), [true, true, false]);
+        assert_eq!(
+            encounter.selected_value(),
+            Some(6),
+            "the 6 is still selected"
+        );
     }
 
     #[test]
     fn an_explorer_with_every_wound_taken_can_still_spend_destiny_dice() {
-        let mut game = explorer_turn(
+        let mut encounter = explorer_turn(
             vec![
                 out_of_wounds(1, Kind::Explorer, h(0)),
                 Unit::new(2, Kind::DRONE, h(11)),
             ],
             [6, 6, 6, 6],
         );
-        set_destiny(&mut game, &[3]);
-        game.select_die(DieRef::Destiny(0));
-        move_to(&mut game, h(2)).unwrap();
-        assert_eq!(game.unit(1).unwrap().pos, h(2));
-        assert_eq!(destiny_spent(&game), [true]);
+        set_destiny(&mut encounter, &[3]);
+        encounter.select_die(DieRef::Destiny(0));
+        move_to(&mut encounter, h(2)).unwrap();
+        assert_eq!(encounter.unit(1).unwrap().pos, h(2));
+        assert_eq!(destiny_spent(&encounter), [true]);
     }
 
-    fn read_back(game: &Game) -> Game {
-        let json = serde_json::to_string(game).unwrap();
-        let back: Game = serde_json::from_str(&json).unwrap();
+    fn read_back(encounter: &Encounter) -> Encounter {
+        let json = serde_json::to_string(encounter).unwrap();
+        let back: Encounter = serde_json::from_str(&json).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
-        let (offered, read) = (game.uses(), back.uses());
+        let (offered, read) = (encounter.uses(), back.uses());
         assert_eq!(read.len(), offered.len());
         assert!(offered.iter().all(|u| read.contains(u)));
         back
     }
 
     #[test]
-    fn a_game_reads_back_the_same_at_every_step_of_play() {
+    fn an_encounter_reads_back_the_same_at_every_step_of_play() {
         let (mut saw_explorer, mut saw_enemy) = (false, false);
         for seed in 0..200 {
             let mut rng = Lcg(seed);
-            let mut game = Game::new(Party::Random, &mut rng);
+            let mut encounter = Encounter::new(Party::Random, &mut rng);
             for _ in 0..80 {
-                game = read_back(&game);
-                let uses = game.uses();
-                match &game.phase {
+                encounter = read_back(&encounter);
+                let uses = encounter.uses();
+                match &encounter.phase {
                     Phase::ExplorerActivation { .. } if !uses.is_empty() => {
                         saw_explorer = true;
                         let chosen = *rng.choose(&uses).unwrap();
-                        assert!(game.use_ability(chosen, &mut rng).is_ok());
+                        assert!(encounter.use_ability(chosen, &mut rng).is_ok());
                     }
                     Phase::ExplorerActivation {
                         dice,
@@ -3252,7 +3351,7 @@ mod tests {
                         destiny_spent,
                         ..
                     } => {
-                        let destiny = &game.round.destiny;
+                        let destiny = &encounter.round.destiny;
                         let pickable: Vec<DieRef> = (0..dice.len())
                             .filter(|&i| !dice[i].spent)
                             .map(DieRef::Own)
@@ -3267,13 +3366,13 @@ mod tests {
                             .and_then(|s| pickable.iter().position(|&d| d == s))
                             .map_or(0, |p| p + 1);
                         match pickable.get(after) {
-                            Some(&die) => game.select_die(die),
-                            None => game.end_activation(&mut rng),
+                            Some(&die) => encounter.select_die(die),
+                            None => encounter.end_activation(&mut rng),
                         }
                     }
                     Phase::EnemyActivation { .. } => {
                         saw_enemy = true;
-                        game.update(1.0, &mut rng);
+                        encounter.update(1.0, &mut rng);
                     }
                     Phase::Over(_) => break,
                 }
@@ -3307,29 +3406,29 @@ mod tests {
 
     #[test]
     fn malformed_snapshots_are_errors() {
-        let json = serde_json::to_string(&Game::new(Party::Random, &mut Lcg(5))).unwrap();
-        assert!(serde_json::from_str::<Game>(&json[..json.len() / 2]).is_err());
-        assert!(serde_json::from_str::<Game>("{}").is_err());
+        let json = serde_json::to_string(&Encounter::new(Party::Random, &mut Lcg(5))).unwrap();
+        assert!(serde_json::from_str::<Encounter>(&json[..json.len() / 2]).is_err());
+        assert!(serde_json::from_str::<Encounter>("{}").is_err());
         let unknown = json.replacen(r#""Character":""#, r#""Character":"Z"#, 1);
-        assert!(serde_json::from_str::<Game>(&unknown).is_err());
+        assert!(serde_json::from_str::<Encounter>(&unknown).is_err());
     }
 
     #[test]
-    fn a_game_records_its_rounds_turns_attacks_wounds_and_end_as_events() {
+    fn an_encounter_records_its_rounds_turns_attacks_wounds_and_end_as_events() {
         let units = vec![
             hurt(1, Kind::Explorer, h(0), (2, 1)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = Game::with_units(line_board(12), units, &mut Script(vec![]));
-        let (explorer, drone) = (game.who(1), game.who(2));
-        let drone_turn = |game: &mut Game| {
-            game.update(ENEMY_DELAY, &mut Script(vec![d20(1), d6(5)]));
-            game.update(game.dice_showing + ENEMY_HOLD, &mut Script(vec![]));
+        let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
+        let (explorer, drone) = (encounter.who(1), encounter.who(2));
+        let drone_turn = |encounter: &mut Encounter| {
+            encounter.update(ENEMY_DELAY, &mut Script(vec![d20(1), d6(5)]));
+            encounter.update(encounter.dice_showing + ENEMY_HOLD, &mut Script(vec![]));
         };
-        drone_turn(&mut game);
-        game.end_activation(&mut Script(vec![]));
-        drone_turn(&mut game);
-        assert_eq!(game.outcome(), Some(Ending::Defeat));
+        drone_turn(&mut encounter);
+        encounter.end_activation(&mut Script(vec![]));
+        drone_turn(&mut encounter);
+        assert_eq!(encounter.outcome(), Some(Ending::Defeat));
 
         let hit = Event::Attacked {
             attacker: drone.clone(),
@@ -3357,7 +3456,7 @@ mod tests {
             action: "Fall back".into(),
         };
         assert_eq!(
-            game.events,
+            encounter.events,
             [
                 Event::Placed {
                     unit: explorer.clone(),
@@ -3400,8 +3499,9 @@ mod tests {
     #[test]
     fn the_log_marks_each_round_start_and_each_activation() {
         let units = vec![Unit::new(1, Kind::Explorer, h(0))];
-        let game = Game::with_units(line_board(12), units, &mut crate::rng::doubles::Zero);
-        let kinds: Vec<(LineKind, &str)> = (game.log.iter())
+        let encounter =
+            Encounter::with_units(line_board(12), units, &mut crate::rng::doubles::Zero);
+        let kinds: Vec<(LineKind, &str)> = (encounter.log.iter())
             .map(|l| (l.kind, l.text.as_str()))
             .collect();
         assert_eq!(

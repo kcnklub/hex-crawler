@@ -5,8 +5,8 @@
 use std::cmp::Reverse;
 
 use crate::board::Footing;
+use crate::encounter::{Encounter, LineKind, Side, UnitId, stats};
 use crate::enemy::{Card, Column};
-use crate::game::{Game, LineKind, Side, UnitId, stats};
 use crate::hex::Hex;
 use crate::rng::Rng;
 use crate::stats::Event;
@@ -124,175 +124,195 @@ pub const ONSLAUGHT: Action = Action {
 };
 
 /// The enemy `id` takes its turn: it rolls the d20 and does what its card says.
-pub fn act(game: &mut Game, id: UnitId, rng: &mut impl Rng) {
-    let card = card(game, id);
-    let enemy = game.unit(id).unwrap();
+pub fn act(encounter: &mut Encounter, id: UnitId, rng: &mut impl Rng) {
+    let card = card(encounter, id);
+    let enemy = encounter.unit(id).unwrap();
     let (label, pos) = (enemy.label(), enemy.pos);
     let roll = rng.d20();
-    let column = column(game, card, pos);
+    let column = column(encounter, card, pos);
     let action = card.behaviour(column, roll);
-    game.events.push(Event::EnemyAction {
-        unit: game.who(id),
+    encounter.events.push(Event::EnemyAction {
+        unit: encounter.who(id),
         roll,
         action: action.name.to_string(),
     });
-    game.say_as(
+    encounter.say_as(
         LineKind::Activation,
         format!("{label} rolls {roll} ({}): {}", column.name(), action.name),
     );
-    perform(game, id, action.steps, false, rng);
+    perform(encounter, id, action.steps, false, rng);
 }
 
-fn perform(game: &mut Game, id: UnitId, steps: &[Step], reroll_misses: bool, rng: &mut impl Rng) {
+fn perform(
+    encounter: &mut Encounter,
+    id: UnitId,
+    steps: &[Step],
+    reroll_misses: bool,
+    rng: &mut impl Rng,
+) {
     for &step in steps {
         match step {
-            Step::MoveToward(verb) => move_toward(game, id, verb),
-            Step::Sneak => sneak(game, id),
-            Step::FallBack => fall_back(game, id, reroll_misses, rng),
-            Step::Attack(pick) => attack(game, id, pick, reroll_misses, rng),
+            Step::MoveToward(verb) => move_toward(encounter, id, verb),
+            Step::Sneak => sneak(encounter, id),
+            Step::FallBack => fall_back(encounter, id, reroll_misses, rng),
+            Step::Attack(pick) => attack(encounter, id, pick, reroll_misses, rng),
             Step::Heal { wounds, verb } => {
-                game.heal_enemy(id, wounds);
-                let label = game.unit(id).unwrap().label();
-                game.say(format!("{label} {verb}"));
+                encounter.heal_enemy(id, wounds);
+                let label = encounter.unit(id).unwrap().label();
+                encounter.say(format!("{label} {verb}"));
             }
-            Step::RaiseThreat => game.raise_threat(),
+            Step::RaiseThreat => encounter.raise_threat(),
             Step::Do {
                 action,
                 reroll_misses: reroll,
-            } => perform(game, id, action.steps, reroll_misses || reroll, rng),
+            } => perform(encounter, id, action.steps, reroll_misses || reroll, rng),
             Step::If {
                 when,
                 then,
                 otherwise,
             } => {
-                let steps = if holds(game, id, when) {
+                let steps = if holds(encounter, id, when) {
                     then
                 } else {
                     otherwise
                 };
-                perform(game, id, steps, reroll_misses, rng);
+                perform(encounter, id, steps, reroll_misses, rng);
             }
         }
     }
 }
 
-fn holds(game: &Game, id: UnitId, condition: Condition) -> bool {
+fn holds(encounter: &Encounter, id: UnitId, condition: Condition) -> bool {
     match condition {
-        Condition::Engaged => in_situation(game, Column::Engaged, game.unit(id).unwrap().pos),
-        Condition::ThreatAtMax => game.threat.is_max(),
-        Condition::Wounded => game.unit(id).unwrap().enemy_wounds() > Some(0),
+        Condition::Engaged => {
+            in_situation(encounter, Column::Engaged, encounter.unit(id).unwrap().pos)
+        }
+        Condition::ThreatAtMax => encounter.threat.is_max(),
+        Condition::Wounded => encounter.unit(id).unwrap().enemy_wounds() > Some(0),
     }
 }
 
-fn card(game: &Game, id: UnitId) -> &'static Card {
-    stats(game.unit(id).expect("a living enemy").kind)
+fn card(encounter: &Encounter, id: UnitId) -> &'static Card {
+    stats(encounter.unit(id).expect("a living enemy").kind)
         .card()
         .expect("an enemy")
 }
 
-fn explorer_hexes(game: &Game) -> Vec<Hex> {
-    game.units
+fn explorer_hexes(encounter: &Encounter) -> Vec<Hex> {
+    encounter
+        .units
         .iter()
         .filter(|u| stats(u.kind).side() == Side::Explorers)
         .map(|u| u.pos)
         .collect()
 }
 
-fn seen_by_an_explorer(game: &Game, hex: Hex) -> bool {
-    explorer_hexes(game)
+fn seen_by_an_explorer(encounter: &Encounter, hex: Hex) -> bool {
+    explorer_hexes(encounter)
         .into_iter()
-        .any(|e| game.board.has_line_of_sight(e, hex))
+        .any(|e| encounter.board.has_line_of_sight(e, hex))
 }
 
 /// In cover from `foe` when an edge of the enemy's own hex is cover and the hex across it is
 /// nearer the foe.
-fn in_cover_from(game: &Game, pos: Hex, foe: Hex) -> bool {
+fn in_cover_from(encounter: &Encounter, pos: Hex, foe: Hex) -> bool {
     pos.neighbors()
         .into_iter()
-        .any(|n| game.board.cover_between(pos, n) && n.distance(foe) < pos.distance(foe))
+        .any(|n| encounter.board.cover_between(pos, n) && n.distance(foe) < pos.distance(foe))
 }
 
 /// Whether `column`'s situation holds for an enemy on `pos`.
-fn in_situation(game: &Game, column: Column, pos: Hex) -> bool {
-    let visible: Vec<Hex> = explorer_hexes(game)
+fn in_situation(encounter: &Encounter, column: Column, pos: Hex) -> bool {
+    let visible: Vec<Hex> = explorer_hexes(encounter)
         .into_iter()
-        .filter(|&e| game.board.has_line_of_sight(pos, e))
+        .filter(|&e| encounter.board.has_line_of_sight(pos, e))
         .collect();
     let closest = visible.iter().map(|e| e.distance(pos)).min();
     match column {
         Column::Hidden => visible.is_empty(),
         Column::Engaged => closest == Some(1),
-        Column::InCover => visible.iter().all(|&e| in_cover_from(game, pos, e)),
+        Column::InCover => visible.iter().all(|&e| in_cover_from(encounter, pos, e)),
         Column::Close => matches!(closest, Some(2 | 3)),
         Column::Other => true,
     }
 }
 
 /// The first of the card's columns whose situation holds.
-fn column(game: &Game, card: &Card, pos: Hex) -> Column {
+fn column(encounter: &Encounter, card: &Card, pos: Hex) -> Column {
     card.columns
         .iter()
         .map(|&(c, _)| c)
-        .find(|&c| in_situation(game, c, pos))
+        .find(|&c| in_situation(encounter, c, pos))
         .expect("a card's last column is Other")
 }
 
-fn move_toward(game: &mut Game, id: UnitId, verb: &str) {
-    let pos = game.unit(id).unwrap().pos;
-    let dest = game.board.step_toward(
+fn move_toward(encounter: &mut Encounter, id: UnitId, verb: &str) {
+    let pos = encounter.unit(id).unwrap().pos;
+    let dest = encounter.board.step_toward(
         pos,
-        &explorer_hexes(game),
-        card(game, id).max_move_distance,
-        &game.traffic(id),
+        &explorer_hexes(encounter),
+        card(encounter, id).max_move_distance,
+        &encounter.traffic(id),
     );
-    game.move_unit(id, dest, verb);
+    encounter.move_unit(id, dest, verb);
 }
 
-fn sneak(game: &mut Game, id: UnitId) {
-    let pos = game.unit(id).unwrap().pos;
-    let max_distance = card(game, id).max_move_distance;
-    let traffic = game.traffic(id);
+fn sneak(encounter: &mut Encounter, id: UnitId) {
+    let pos = encounter.unit(id).unwrap().pos;
+    let max_distance = card(encounter, id).max_move_distance;
+    let traffic = encounter.traffic(id);
     let mut unseen_route = traffic.clone();
     unseen_route.extend(
-        game.board
+        encounter
+            .board
             .reachable(pos, max_distance, &traffic)
             .into_iter()
-            .filter(|&h| seen_by_an_explorer(game, h))
+            .filter(|&h| seen_by_an_explorer(encounter, h))
             .map(|h| (h, Footing::Wall)),
     );
-    let dest = game.board.step_toward_by(
+    let dest = encounter.board.step_toward_by(
         pos,
-        &explorer_hexes(game),
+        &explorer_hexes(encounter),
         max_distance,
         &traffic,
         &unseen_route,
     );
-    game.move_unit(id, dest, "sneaks");
+    encounter.move_unit(id, dest, "sneaks");
 }
 
-fn fall_back(game: &mut Game, id: UnitId, reroll_misses: bool, rng: &mut impl Rng) {
-    let pos = game.unit(id).unwrap().pos;
-    let explorers = explorer_hexes(game);
-    let farthest_unseen = game
+fn fall_back(encounter: &mut Encounter, id: UnitId, reroll_misses: bool, rng: &mut impl Rng) {
+    let pos = encounter.unit(id).unwrap().pos;
+    let explorers = explorer_hexes(encounter);
+    let farthest_unseen = encounter
         .board
-        .reachable(pos, 2 * card(game, id).max_move_distance, &game.traffic(id))
+        .reachable(
+            pos,
+            2 * card(encounter, id).max_move_distance,
+            &encounter.traffic(id),
+        )
         .into_iter()
-        .filter(|&h| !seen_by_an_explorer(game, h))
+        .filter(|&h| !seen_by_an_explorer(encounter, h))
         .max_by_key(|&h| {
             let nearest = explorers.iter().map(|&e| e.distance(h)).min();
             (nearest, Reverse(h))
         });
     match farthest_unseen {
-        Some(dest) => game.move_unit(id, dest, "falls back"),
-        None => attack(game, id, Pick::Closest, reroll_misses, rng),
+        Some(dest) => encounter.move_unit(id, dest, "falls back"),
+        None => attack(encounter, id, Pick::Closest, reroll_misses, rng),
     }
 }
 
 /// One attack of the card's `rolls_per_attack` rolls, each at a freshly picked explorer in
 /// reach and sight. It stops early once none is left.
-fn attack(game: &mut Game, id: UnitId, pick: Pick, reroll_misses: bool, rng: &mut impl Rng) {
-    for _ in 0..card(game, id).rolls_per_attack {
-        if !roll_at(game, id, pick, reroll_misses, rng) {
+fn attack(
+    encounter: &mut Encounter,
+    id: UnitId,
+    pick: Pick,
+    reroll_misses: bool,
+    rng: &mut impl Rng,
+) {
+    for _ in 0..card(encounter, id).rolls_per_attack {
+        if !roll_at(encounter, id, pick, reroll_misses, rng) {
             return;
         }
     }
@@ -301,18 +321,18 @@ fn attack(game: &mut Game, id: UnitId, pick: Pick, reroll_misses: bool, rng: &mu
 /// One roll of the card's weapon at the closest or furthest explorer in reach and sight. Ties
 /// go to the lowest id. False when no explorer is in reach and sight.
 fn roll_at(
-    game: &mut Game,
+    encounter: &mut Encounter,
     id: UnitId,
     pick: Pick,
     reroll_misses: bool,
     rng: &mut impl Rng,
 ) -> bool {
-    let weapon = card(game, id).weapon.attack(game.threat);
-    let pos = game.unit(id).unwrap().pos;
-    let in_reach = game
+    let weapon = card(encounter, id).weapon.attack(encounter.threat);
+    let pos = encounter.unit(id).unwrap().pos;
+    let in_reach = encounter
         .attack_targets(id, weapon)
         .into_iter()
-        .map(|t| (game.unit(t).unwrap().pos.distance(pos), t));
+        .map(|t| (encounter.unit(t).unwrap().pos.distance(pos), t));
     let target = if pick == Pick::Furthest {
         in_reach.max_by_key(|&(d, t)| (d, Reverse(t)))
     } else {
@@ -322,7 +342,7 @@ fn roll_at(
         return false;
     };
     let dice = weapon.table.dice_at(distance).expect("a target in reach");
-    game.strike(id, victim, weapon, dice, reroll_misses, rng);
+    encounter.strike(id, victim, weapon, dice, reroll_misses, rng);
     true
 }
 
@@ -330,7 +350,7 @@ fn roll_at(
 #[cfg(test)]
 pub(crate) mod testing {
     use crate::board::{Board, Cell, Terrain};
-    use crate::game::{Game, Health, Kind, Unit, UnitId, Wounds, stats};
+    use crate::encounter::{Encounter, Health, Kind, Unit, UnitId, Wounds, stats};
     use crate::hex::Hex;
     use crate::rng::doubles::Script;
 
@@ -388,14 +408,14 @@ pub(crate) mod testing {
         face - 1
     }
 
-    pub fn table(board: Board, units: Vec<Unit>) -> Game {
-        Game::with_units(board, units, &mut Script(vec![]))
+    pub fn table(board: Board, units: Vec<Unit>) -> Encounter {
+        Encounter::with_units(board, units, &mut Script(vec![]))
     }
 
     /// The enemy `id` takes its turn on exactly these draws.
-    pub fn acts(game: &mut Game, id: UnitId, draws: Vec<u32>) {
+    pub fn acts(encounter: &mut Encounter, id: UnitId, draws: Vec<u32>) {
         let mut rng = Script(draws);
-        super::act(game, id, &mut rng);
+        super::act(encounter, id, &mut rng);
         assert!(rng.0.is_empty(), "left over draws {:?}", rng.0);
     }
 
@@ -425,22 +445,26 @@ pub(crate) mod testing {
     }
 
     /// How many wounds the enemy has taken.
-    pub fn enemy_wounds(game: &Game, id: UnitId) -> usize {
-        game.unit(id).unwrap().enemy_wounds().expect("an enemy")
+    pub fn enemy_wounds(encounter: &Encounter, id: UnitId) -> usize {
+        encounter
+            .unit(id)
+            .unwrap()
+            .enemy_wounds()
+            .expect("an enemy")
     }
 
     /// The explorer's (normal, grievous) wounds.
-    pub fn wounds(game: &Game, id: UnitId) -> (usize, usize) {
-        let w = game.unit(id).unwrap().wounds().expect("an explorer");
+    pub fn wounds(encounter: &Encounter, id: UnitId) -> (usize, usize) {
+        let w = encounter.unit(id).unwrap().wounds().expect("an explorer");
         (w.normal, w.grievous)
     }
 
-    pub fn logged(game: &Game, line: &str) -> bool {
-        game.log.iter().any(|l| l == line)
+    pub fn logged(encounter: &Encounter, line: &str) -> bool {
+        encounter.log.iter().any(|l| l == line)
     }
 
-    pub fn count_logged(game: &Game, line: &str) -> usize {
-        game.log.iter().filter(|l| *l == line).count()
+    pub fn count_logged(encounter: &Encounter, line: &str) -> usize {
+        encounter.log.iter().filter(|l| *l == line).count()
     }
 }
 
@@ -449,7 +473,7 @@ mod tests {
     use super::testing::*;
     use crate::board::{Board, Traffic};
     use crate::drone;
-    use crate::game::{Kind, Unit};
+    use crate::encounter::{Kind, Unit};
     use crate::hex::{Edge, Hex};
 
     #[test]
@@ -459,11 +483,17 @@ mod tests {
             Unit::new(2, Kind::Explorer, h(11)),
             Unit::new(3, Kind::DRONE, h(6)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(16), d6(5), defence(1)]);
-        assert_eq!(game.unit(3).unwrap().pos, h(8));
-        assert!(logged(&game, "Spindle Drone 3 rolls 16 (Other): Advance"));
-        assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((0, 0), (1, 0)));
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 3, vec![d20(16), d6(5), defence(1)]);
+        assert_eq!(encounter.unit(3).unwrap().pos, h(8));
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 3 rolls 16 (Other): Advance"
+        ));
+        assert_eq!(
+            (wounds(&encounter, 1), wounds(&encounter, 2)),
+            ((0, 0), (1, 0))
+        );
     }
 
     #[test]
@@ -473,10 +503,13 @@ mod tests {
             Unit::new(2, Kind::Explorer, Hex::new(1, 0)),
             Unit::new(3, Kind::DRONE, Hex::new(0, -2)),
         ];
-        let mut game = table(hook_board(), units);
-        acts(&mut game, 3, vec![d20(13)]);
-        assert!(logged(&game, "Spindle Drone 3 rolls 13 (Hidden): Advance"));
-        assert_eq!(game.unit(3).unwrap().pos, Hex::new(2, -2));
+        let mut encounter = table(hook_board(), units);
+        acts(&mut encounter, 3, vec![d20(13)]);
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 3 rolls 13 (Hidden): Advance"
+        ));
+        assert_eq!(encounter.unit(3).unwrap().pos, Hex::new(2, -2));
     }
 
     #[test]
@@ -485,10 +518,10 @@ mod tests {
             Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
             Unit::new(2, Kind::DRONE, Hex::new(0, -2)),
         ];
-        let mut game = table(hook_board(), units);
-        acts(&mut game, 2, vec![d20(3)]);
-        assert!(logged(&game, "Spindle Drone 2 rolls 3 (Hidden): Hold"));
-        assert_eq!(game.unit(2).unwrap().pos, Hex::new(0, -2));
+        let mut encounter = table(hook_board(), units);
+        acts(&mut encounter, 2, vec![d20(3)]);
+        assert!(logged(&encounter, "Spindle Drone 2 rolls 3 (Hidden): Hold"));
+        assert_eq!(encounter.unit(2).unwrap().pos, Hex::new(0, -2));
     }
 
     #[test]
@@ -499,26 +532,29 @@ mod tests {
             Unit::new(1, Kind::Explorer, explorer),
             Unit::new(2, Kind::DRONE, start),
         ];
-        let mut game = table(hook_board(), units);
-        let open_step = game.board.step_toward(
+        let mut encounter = table(hook_board(), units);
+        let open_step = encounter.board.step_toward(
             start,
             &[explorer],
             drone::CARD.max_move_distance,
             &Traffic::default(),
         );
         assert!(
-            game.board.has_line_of_sight(explorer, open_step),
+            encounter.board.has_line_of_sight(explorer, open_step),
             "the test needs the open path to end in sight"
         );
-        acts(&mut game, 2, vec![d20(4)]);
-        assert!(logged(&game, "Spindle Drone 2 rolls 4 (Hidden): Sneak"));
-        let end = game.unit(2).unwrap().pos;
-        let walk = game
+        acts(&mut encounter, 2, vec![d20(4)]);
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 2 rolls 4 (Hidden): Sneak"
+        ));
+        let end = encounter.unit(2).unwrap().pos;
+        let walk = encounter
             .board
             .walk_distances(&[explorer], u32::MAX, &Traffic::default());
         assert!(walk[&end] < walk[&start], "{end:?} is no closer");
         assert!(
-            !game.board.has_line_of_sight(explorer, end),
+            !encounter.board.has_line_of_sight(explorer, end),
             "{end:?} is seen"
         );
     }
@@ -529,19 +565,19 @@ mod tests {
             Unit::new(1, Kind::Explorer, Hex::new(6, 0)),
             Unit::new(2, Kind::DRONE, Hex::new(6, -1)),
         ];
-        let mut game = table(hook_board(), units);
-        acts(&mut game, 2, vec![d20(6)]);
+        let mut encounter = table(hook_board(), units);
+        acts(&mut encounter, 2, vec![d20(6)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Spindle Drone 2 rolls 6 (Engaged): Fall back"
         ));
-        let end = game.unit(2).unwrap().pos;
+        let end = encounter.unit(2).unwrap().pos;
         assert!(
-            !game.board.has_line_of_sight(Hex::new(6, 0), end),
+            !encounter.board.has_line_of_sight(Hex::new(6, 0), end),
             "{end:?}"
         );
         assert!(Hex::new(6, -1).distance(end) <= 2 * drone::CARD.max_move_distance);
-        assert_eq!(wounds(&game, 1), (0, 0));
+        assert_eq!(wounds(&encounter, 1), (0, 0));
     }
 
     #[test]
@@ -550,15 +586,18 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 2, vec![d20(1), d6(6), defence(1)]);
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 2, vec![d20(1), d6(6), defence(1)]);
         assert!(logged(
-            &game,
+            &encounter,
             "Spindle Drone 2 rolls 1 (Engaged): Fall back"
         ));
-        assert!(logged(&game, "Spindle Drone 2 crits Explorer 1 (rolled 6)"));
-        assert_eq!(game.unit(2).unwrap().pos, h(1));
-        assert_eq!(wounds(&game, 1), (0, 1));
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 2 crits Explorer 1 (rolled 6)"
+        ));
+        assert_eq!(encounter.unit(2).unwrap().pos, h(1));
+        assert_eq!(wounds(&encounter, 1), (0, 1));
     }
 
     #[test]
@@ -568,9 +607,12 @@ mod tests {
             Unit::new(1, Kind::Explorer, h(0)),
             Unit::new(2, Kind::DRONE, h(5)),
         ];
-        let mut game = table(board, units);
-        acts(&mut game, 2, vec![d20(1), d6(1)]);
-        assert!(logged(&game, "Spindle Drone 2 rolls 1 (In cover): Aim"));
+        let mut encounter = table(board, units);
+        acts(&mut encounter, 2, vec![d20(1), d6(1)]);
+        assert!(logged(
+            &encounter,
+            "Spindle Drone 2 rolls 1 (In cover): Aim"
+        ));
     }
 
     #[test]
@@ -580,18 +622,21 @@ mod tests {
             Unit::new(2, Kind::Explorer, h(3)),
             Unit::new(3, Kind::DRONE, h(1)),
         ];
-        let mut game = table(line_board(12), units);
+        let mut encounter = table(line_board(12), units);
         acts(
-            &mut game,
+            &mut encounter,
             3,
             vec![d20(10), d6(5), defence(1), d6(6), defence(1)],
         );
         assert!(logged(
-            &game,
+            &encounter,
             "Spindle Drone 3 rolls 10 (Engaged): Onslaught"
         ));
-        assert_eq!(game.unit(3).unwrap().pos, h(1));
-        assert_eq!((wounds(&game, 1), wounds(&game, 2)), ((1, 1), (0, 0)));
+        assert_eq!(encounter.unit(3).unwrap().pos, h(1));
+        assert_eq!(
+            (wounds(&encounter, 1), wounds(&encounter, 2)),
+            ((1, 1), (0, 0))
+        );
     }
 
     #[test]
@@ -601,10 +646,10 @@ mod tests {
             Unit::new(2, Kind::DRONE, h(2)),
             Unit::new(3, Kind::DRONE, h(4)),
         ];
-        let mut game = table(line_board(12), units);
-        acts(&mut game, 3, vec![d20(16), d6(6), defence(1)]);
-        assert_eq!(game.unit(3).unwrap().pos, h(2));
-        assert_eq!(game.stacks()[&h(2)].len(), 2);
-        assert_eq!(wounds(&game, 1), (0, 1));
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 3, vec![d20(16), d6(6), defence(1)]);
+        assert_eq!(encounter.unit(3).unwrap().pos, h(2));
+        assert_eq!(encounter.stacks()[&h(2)].len(), 2);
+        assert_eq!(wounds(&encounter, 1), (0, 1));
     }
 }

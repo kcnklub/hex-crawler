@@ -9,7 +9,7 @@ use macroquad::prelude::*;
 use crate::assets;
 use crate::baked::{Glb, mipmapped_texture};
 use crate::board::Terrain;
-use crate::game::Game;
+use crate::encounter::Encounter;
 use crate::hex::Hex;
 use crate::view::{HEX_R, world_of};
 
@@ -174,8 +174,8 @@ impl Lighting {
     /// Switches the 3D pass to the lit material and loads the board's torches into it. With
     /// more than `MAX_LIGHTS` torches it keeps the ones nearest `focus`, so far torches switch on
     /// and off as the camera moves.
-    pub fn begin(&self, game: &Game, focus: Vec3) {
-        let mut lights = place_lights(game);
+    pub fn begin(&self, encounter: &Encounter, focus: Vec3) {
+        let mut lights = place_lights(encounter);
         lights.sort_by(|a, b| {
             let da = a.0.truncate().distance(focus);
             let db = b.0.truncate().distance(focus);
@@ -207,10 +207,10 @@ impl Lighting {
 /// Puts a torch over open hexes in board order, skipping any hex closer than `TORCH_SPACING`
 /// to a torch already placed, then adds the glow lights of every wall. Each light is
 /// (position, with radius in w) and (colour, with brightness in w).
-fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
+fn place_lights(encounter: &Encounter) -> Vec<(Vec4, Vec4)> {
     const TORCH_SPACING: u32 = 3;
     let mut torches: Vec<Hex> = Vec::new();
-    for (h, cell) in game.board.cells() {
+    for (h, cell) in encounter.board.cells() {
         if cell.terrain == Terrain::Open && torches.iter().all(|t| t.distance(h) >= TORCH_SPACING) {
             torches.push(h);
         }
@@ -222,7 +222,7 @@ fn place_lights(game: &Game) -> Vec<(Vec4, Vec4)> {
             (p.extend(3.5 * HEX_R * 1.2), vec4(1.0, 0.62, 0.30, 2.6))
         })
         .collect();
-    lights.extend(crate::walls::wall_lights(game));
+    lights.extend(crate::walls::wall_lights(encounter));
     lights
 }
 

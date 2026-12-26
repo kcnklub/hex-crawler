@@ -1,6 +1,6 @@
 //! How an attack is rolled: hit dice with miss, hit and crit faces, range bands, damage, extra
 //! attacks on high dice, what an explorer's defence roll leaves of an attack, and the rules text
-//! for each. Pure; game.rs chooses targets, checks line of sight and applies damage.
+//! for each. Pure; encounter.rs chooses targets, checks line of sight and applies damage.
 
 use serde::{Deserialize, Serialize};
 

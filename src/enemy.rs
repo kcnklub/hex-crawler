@@ -2,14 +2,14 @@
 
 use crate::attack::{Attack, Reach};
 use crate::drone::{self, Threat};
+use crate::encounter::{Role, Size, Stats};
 use crate::enemy_turn::{Action, Step};
-use crate::game::{Role, Size, Stats};
 use crate::negavolt;
 use crate::rng::Rng;
 use crate::roster::{MAX_LABEL_LEN, Rgb, same_str};
 use crate::ur_ghul;
 
-/// Every enemy card. Each group in a new game is all one of these.
+/// Every enemy card. Each group in a new encounter is all one of these.
 pub const CARDS: Cards = Cards::new(&[drone::CARD, ur_ghul::CARD, negavolt::CARD]);
 
 const ENEMY_COLOR: Rgb = Rgb(230, 89, 77);
