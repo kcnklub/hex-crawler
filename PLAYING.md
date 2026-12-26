@@ -20,7 +20,7 @@ needs the same version of the game.
 3. Once everyone is listed, the host clicks **Start**. Explorers are dealt to the players in
    the order they joined. On someone else's turn you watch; on yours you play.
 
-After a game the host clicks **Play again** or presses **R** for a new one. If a friend's
+After an encounter the host clicks the left button on the banner or presses **R** to go on. If a friend's
 connection drops, the host plays their explorers until they join again under the same name. Esc
 leaves the table. If the host leaves, the table ends for everyone.
 
@@ -35,11 +35,22 @@ full screen.
 - Drag one finger to turn the camera.
 - Pinch two fingers to zoom, and move two fingers together to slide the board.
 - To put back an ability card you chose, tap it again.
-- When a game ends, tap **Play again**.
+- When an encounter ends, tap the left button on the banner to go on.
 
 The browser version shows no on-screen keyboard, so a tablet can't type a name or a room code.
 It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't join
 one.
+
+## Expeditions
+
+Each fight is an encounter, and you play them one after another as an expedition. How many
+encounters can your party clear before it falls?
+
+When you win an encounter, every explorer still standing makes a vitality roll: one d6, and a
+4 or more heals one normal wound. Grievous wounds never heal. Then press R and the party goes
+into a new encounter on a new board, keeping the wounds it has left. An explorer removed
+during an encounter is gone for the rest of the expedition. Losing an encounter ends the
+expedition, and the banner says how many encounters you cleared. Press R to start a new one.
 
 ## Destiny dice
 
@@ -147,10 +158,11 @@ Negavolt Cultist does not raise the threat level.
 
 ## Your stats
 
-When a game ends, the host's copy saves its stats in the `hex-crawler-stats` folder next to the
-game file, one file per game, named by the time it ended, the game's number at that table and
-whether it was a victory or a defeat. `summary.total` near the top counts what each explorer
-and enemy kind did over the whole game; `summary.rounds` counts the same round by round.
+When an encounter ends, the host's copy saves its stats in the `hex-crawler-stats` folder next
+to the game file, one file per encounter, named by the time it ended, the encounter's number at
+that table and whether it was a victory or a defeat. `summary.total` near the top counts what
+each explorer and enemy kind did over the whole encounter; `summary.rounds` counts the same
+round by round.
 
 ## If the game closes by itself
 
