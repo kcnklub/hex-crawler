@@ -24,8 +24,14 @@ use crate::view::{Canvas, Pick, View};
 pub struct HudLayout {
     pub screen: Vec2,
     pub scale: f32,
+    /// Text is never drawn smaller than this. 0 on the desktop.
+    pub min_text: f32,
+    /// The part of the window the board is centred in.
+    pub stage: Rect,
     /// The initiative strip across the top.
     pub top_bar: Rect,
+    pub top_text: TopText,
+    pub turns: TurnStrip,
     /// The player's hand along the bottom: medallion, dice, ability cards, Destiny and End.
     pub hand: Rect,
     /// The active explorer's round portrait; the name and wound track sit under it.
@@ -39,8 +45,9 @@ pub struct HudLayout {
     /// Baseline of the Destiny label, left edge of the tray.
     pub destiny_label: Vec2,
     pub end_button: Rect,
-    /// The row of key caps over the board's bottom right, left of the log tab.
-    pub help: Rect,
+    /// The row of key caps over the board's bottom right, left of the log tab. `None` where
+    /// there is no keyboard; every other key cap goes with it.
+    pub help: Option<Rect>,
     /// The small tab that opens and closes the log drawer.
     pub log_tab: Rect,
     /// The newest log lines float here, over the board's bottom left, bottom row last.
@@ -51,6 +58,34 @@ pub struct HudLayout {
     pub lift: HandLift,
     /// How many dice the pay banner offers; 0 while it is closed.
     pub paying: usize,
+}
+
+/// Where a line of text starts, or ends when it is set from the right, and its font size.
+#[derive(Clone, Copy, Debug)]
+pub struct TextSpot {
+    pub at: Vec2,
+    pub size: f32,
+}
+
+/// Where the top bar's words go.
+#[derive(Clone, Copy, Debug)]
+pub struct TopText {
+    pub round: TextSpot,
+    pub threat: TextSpot,
+    /// The gold line under the round.
+    pub rule_y: f32,
+    /// The right end of the line saying whose turn it is.
+    pub turn: TextSpot,
+}
+
+/// Where the initiative cards sit in the top bar.
+#[derive(Clone, Copy, Debug)]
+pub struct TurnStrip {
+    pub first: Rect,
+    /// From one card's left edge to the next one's.
+    pub step: f32,
+    /// The cards shrink when they would pass this.
+    pub right: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +161,27 @@ impl HudLayout {
             (help.x - 2.0 * m).max(0.0),
             feed_h,
         );
+        let left = 22.0 * s;
+        let top_text = TopText {
+            round: TextSpot {
+                at: vec2(left, 42.0 * s),
+                size: 24.0 * s,
+            },
+            threat: TextSpot {
+                at: vec2(left, 68.0 * s),
+                size: 14.0 * s,
+            },
+            rule_y: 52.0 * s,
+            turn: TextSpot {
+                at: vec2(screen.x - left, 40.0 * s),
+                size: 19.0 * s,
+            },
+        };
+        let turns = TurnStrip {
+            first: Rect::new(150.0 * s, 6.0 * s, 50.0 * s, 72.0 * s),
+            step: 58.0 * s,
+            right: f32::INFINITY,
+        };
         let log_top = top_bar.bottom() + 10.0 * s;
         let log_w = (380.0 * s).min(0.5 * screen.x);
         let drawer = Rect::new(
@@ -137,7 +193,16 @@ impl HudLayout {
         HudLayout {
             screen,
             scale: s,
+            min_text: 0.0,
+            stage: Rect::new(
+                0.0,
+                top_bar.bottom(),
+                screen.x,
+                (hand.y - top_bar.bottom()).max(1.0),
+            ),
             top_bar,
+            top_text,
+            turns,
             hand,
             medallion,
             dice,
@@ -145,13 +210,18 @@ impl HudLayout {
             destiny,
             destiny_label: vec2(tray_x, y + 22.0 * s),
             end_button,
-            help,
+            help: Some(help),
             log_tab,
             feed,
             log: log_open.then_some(drawer),
             lift: HandLift::default(),
             paying: 0,
         }
+    }
+
+    /// A font size, kept large enough to read.
+    pub fn text(&self, size: f32) -> f32 {
+        size.max(self.min_text)
     }
 
     pub fn with_lift(self, lift: HandLift) -> HudLayout {
@@ -192,12 +262,10 @@ impl HudLayout {
         })
     }
 
-    /// The part of the window left for the 3D picture: the full width between the bars.
     pub fn canvas(&self) -> Canvas {
-        let top = self.top_bar.bottom();
         Canvas {
             size: self.screen,
-            stage: Rect::new(0.0, top, self.screen.x, (self.hand.y - top).max(1.0)),
+            stage: self.stage,
         }
     }
 
@@ -288,22 +356,20 @@ impl HudLayout {
 
     /// The turns the initiative bar shows, in round order, each with its index in the round
     /// and its card's rect. A turn whose units are all gone is not shown and takes no room.
-    pub fn initiative_cards<'a>(
+    pub fn initiative_cards(
         &self,
-        encounter: &'a Encounter,
-    ) -> impl Iterator<Item = (usize, Turn, Rect)> + 'a {
-        let s = self.scale;
-        encounter
-            .round
-            .order
-            .iter()
-            .enumerate()
-            .filter(|&(_, &turn)| !encounter.members(turn).is_empty())
-            .enumerate()
-            .map(move |(slot, (i, &turn))| {
-                let x = 150.0 * s + slot as f32 * 58.0 * s;
-                (i, turn, Rect::new(x, 6.0 * s, 50.0 * s, 72.0 * s))
-            })
+        encounter: &Encounter,
+    ) -> impl Iterator<Item = (usize, Turn, Rect)> {
+        let shown: Vec<(usize, Turn)> = (encounter.round.order.iter().copied().enumerate())
+            .filter(|&(_, turn)| !encounter.members(turn).is_empty())
+            .collect();
+        let TurnStrip { first, step, right } = self.turns;
+        let shrink = ((right - first.x) / (shown.len() as f32 * step)).min(1.0);
+        (shown.into_iter().enumerate()).map(move |(slot, (i, turn))| {
+            let x = first.x + slot as f32 * step * shrink;
+            let size = first.size() * shrink;
+            (i, turn, Rect::new(x, first.y, size.x, size.y))
+        })
     }
 
     /// The enemy card behind the initiative card under `mouse`, with that card's rect.
@@ -323,7 +389,7 @@ impl HudLayout {
     /// again button beside the stats button.
     pub fn banner(&self, you_deal: bool) -> Banner {
         let s = self.scale;
-        let centre = self.canvas().stage.center();
+        let centre = self.stage.center();
         let card = Rect::new(
             centre.x - 230.0 * s,
             centre.y - 113.0 * s,
@@ -1464,7 +1530,7 @@ mod tests {
                         && stage.contains(vec2(b.card.right(), b.card.bottom())),
                     "{w}x{h} {n}: over the board"
                 );
-                for r in l.ability_cards().iter().chain(&l.dice).chain([&l.help]) {
+                for r in l.ability_cards().iter().chain(&l.dice).chain(&l.help) {
                     assert!(b.card.intersect(*r).is_none(), "{w}x{h} {n}: covers {r:?}");
                 }
                 for (i, d) in b.dice.iter().enumerate() {
@@ -1779,7 +1845,7 @@ mod tests {
                     assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
                 }
             }
-            let over_board = [l.help, l.log_tab, l.feed, l.log.unwrap()];
+            let over_board = [l.help.unwrap(), l.log_tab, l.feed, l.log.unwrap()];
             let c = l.canvas();
             for r in over_board {
                 assert!(inside(c.stage, r), "{w}x{h} {r:?} over the board");

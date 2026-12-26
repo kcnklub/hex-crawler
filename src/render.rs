@@ -22,7 +22,7 @@ use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
-    LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
+    LogScroll, StatsPage, StatsTable, TextSpot, ability_states, deal_cards, visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
 use crate::menu::{
@@ -792,7 +792,10 @@ pub fn draw_hud(
         Some(drawer) => draw_log_drawer(encounter, drawer, hud, fonts, state.log),
         None => draw_feed(encounter, hud, fonts, state.feed, state.now),
     }
-    draw_help(hud, fonts);
+    if let Some(help) = hud.help {
+        draw_help(help, fonts, hud.scale);
+    }
+    draw_log_tab(hud, fonts);
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
     if let Some(frame) = &state.roll {
@@ -1095,16 +1098,19 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
         1.0 * s,
         faded(GOLD, 0.35),
     );
+    let text = &hud.top_text;
     let round = format!("Round {}", encounter.round.number);
-    let size = 24.0 * s;
-    draw_text_in(&fonts.display, &round, 22.0 * s, 42.0 * s, size, PARCHMENT);
+    let (at, size) = (text.round.at, text.round.size);
+    draw_text_in(&fonts.display, &round, at.x, at.y, size, PARCHMENT);
     let w = text_width_in(&fonts.display, &round, size);
-    draw_line(22.0 * s, 52.0 * s, 22.0 * s + w, 52.0 * s, 1.5 * s, GOLD);
+    draw_line(at.x, text.rule_y, at.x + w, text.rule_y, 1.5 * s, GOLD);
     let threat = format!("Threat {}", encounter.threat.level());
-    draw_text_in(&fonts.numbers, &threat, 22.0 * s, 68.0 * s, 14.0 * s, MUTED);
+    let (at, size) = (text.threat.at, text.threat.size);
+    draw_text_in(&fonts.numbers, &threat, at.x, at.y, size, MUTED);
 
     let active = encounter.active_unit();
     for (i, turn, rect) in hud.initiative_cards(encounter) {
+        let s = rect.w / INITIATIVE_CARD_W;
         let members = encounter.members(turn);
         let first = members[0];
         let done = i < encounter.round.index;
@@ -1122,7 +1128,7 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
         match turn {
             Turn::Unit(id) => {
                 let label = short_label(first.kind, id);
-                draw_initiative_card_face(rect, first.kind, &label, fade, art, fonts, s);
+                draw_initiative_card_face(rect, first.kind, &label, fade, art, fonts, hud);
                 let pips = first.pips();
                 for (&pip, r) in pips.iter().zip(initiative_card_pips(rect, pips.len(), s)) {
                     draw_rectangle(r.x, r.y, r.w, r.h, pip_color(pip, fade));
@@ -1130,7 +1136,7 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
             }
             Turn::Group(_) => {
                 let label = format!("{} x{}", stats(first.kind).label, members.len());
-                draw_initiative_card_face(rect, first.kind, &label, fade, art, fonts, s);
+                draw_initiative_card_face(rect, first.kind, &label, fade, art, fonts, hud);
                 // A strip in the kind colour, so the black markers of waiting members show.
                 let b = INITIATIVE_CARD_BORDER * s;
                 draw_rectangle(
@@ -1158,13 +1164,21 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
             }
         }
     }
-    let line = turn_line(play);
-    let right = bar.right() - 22.0 * s;
-    text_right(&fonts.display, &line, right, 40.0 * s, 19.0 * s, PARCHMENT);
+    let TextSpot { at, size } = text.turn;
+    text_right(
+        &fonts.display,
+        &turn_line(play),
+        at.x,
+        at.y,
+        size,
+        PARCHMENT,
+    );
     let hint = "Hover a card to read it";
-    text_right(&fonts.body, hint, right, 62.0 * s, 13.0 * s, MUTED);
+    text_right(&fonts.body, hint, at.x, at.y + 22.0 * s, 13.0 * s, MUTED);
 }
 
+/// An initiative card's width at scale 1. Its parts are sized from its width.
+const INITIATIVE_CARD_W: f32 = 50.0;
 const INITIATIVE_CARD_BORDER: f32 = 2.0;
 
 /// Draws an initiative card's portrait, frame, and caption, leaving the bottom row to the caller.
@@ -1175,15 +1189,17 @@ fn draw_initiative_card_face(
     fade: f32,
     art: &Art,
     fonts: &Fonts,
-    s: f32,
+    hud: &HudLayout,
 ) {
+    let s = rect.w / INITIATIVE_CARD_W;
     let frame = faded(kind_color(kind), fade);
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, FELT);
     let b = INITIATIVE_CARD_BORDER * s;
     let pic = Rect::new(rect.x + b, rect.y + b, rect.w - 2.0 * b, rect.w - 2.0 * b);
     draw_portrait(pic, kind, art, fade);
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, b * 2.0, frame);
-    let size = fitted(&fonts.body_semibold, caption, rect.w - 4.0 * s, 12.0 * s);
+    let size = hud.text(12.0 * s);
+    let size = fitted(&fonts.body_semibold, caption, rect.w - 4.0 * s, size);
     let color = faded(PARCHMENT, fade);
     text_centered(
         &fonts.body_semibold,
@@ -1215,7 +1231,7 @@ fn draw_feed(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts, feed: &LogFe
             continue;
         };
         let baseline = f.bottom() - (shown.len() - 1 - k) as f32 * step - 5.0 * s;
-        let (font, size, color) = log_style(line.kind, fonts, s);
+        let (font, size, color) = log_style(line.kind, fonts, hud);
         let text = clipped(font, &line.text, f.w - 16.0 * s, size);
         let w = text_width_in(font, &text, size);
         let back = Rect::new(f.x, baseline - 15.0 * s, w + 16.0 * s, 20.0 * s);
@@ -1235,12 +1251,13 @@ fn draw_feed(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts, feed: &LogFe
 }
 
 /// How one kind of log line is written: round starts in gold Cinzel, activations bright.
-fn log_style(kind: LineKind, fonts: &Fonts, s: f32) -> (&Font, f32, Color) {
-    match kind {
-        LineKind::Round => (&fonts.display, 15.0 * s, GOLD),
-        LineKind::Activation => (&fonts.body_semibold, 16.0 * s, PARCHMENT),
-        LineKind::Event => (&fonts.body, 16.0 * s, Color::new(0.82, 0.81, 0.80, 1.0)),
-    }
+fn log_style<'a>(kind: LineKind, fonts: &'a Fonts, hud: &HudLayout) -> (&'a Font, f32, Color) {
+    let (font, size, color) = match kind {
+        LineKind::Round => (&fonts.display, 15.0, GOLD),
+        LineKind::Activation => (&fonts.body_semibold, 16.0, PARCHMENT),
+        LineKind::Event => (&fonts.body, 16.0, Color::new(0.82, 0.81, 0.80, 1.0)),
+    };
+    (font, hud.text(size * hud.scale), color)
 }
 
 /// The open log: round headers, the activation lines picked out, and the wheel's scroll.
@@ -1264,15 +1281,16 @@ fn draw_log_drawer(
         20.0 * s,
         PARCHMENT,
     );
-    let close = drawer.right() - pad;
-    text_right(
-        &fonts.body,
-        "L or Esc closes",
-        close,
-        drawer.y + 27.0 * s,
-        13.0 * s,
-        MUTED,
-    );
+    if hud.help.is_some() {
+        text_right(
+            &fonts.body,
+            "L or Esc closes",
+            drawer.right() - pad,
+            drawer.y + 27.0 * s,
+            13.0 * s,
+            MUTED,
+        );
+    }
     let rule_y = drawer.y + header - 8.0 * s;
     draw_line(
         drawer.x + pad,
@@ -1288,7 +1306,7 @@ fn draw_log_drawer(
         .log
         .iter()
         .flat_map(|line| {
-            let (font, size, _) = log_style(line.kind, fonts, s);
+            let (font, size, _) = log_style(line.kind, fonts, hud);
             wrap(&line.text, width, |t| text_width_in(font, t, size))
                 .into_iter()
                 .map(move |row| (line.kind, row))
@@ -1301,7 +1319,7 @@ fn draw_log_drawer(
     let top = drawer.y + header;
     for (i, (kind, row)) in rows[shown.clone()].iter().enumerate() {
         let baseline = top + (i as f32 + 0.75) * step;
-        let (font, size, color) = log_style(*kind, fonts, s);
+        let (font, size, color) = log_style(*kind, fonts, hud);
         let x = drawer.x + pad;
         match kind {
             LineKind::Round => {
@@ -1332,7 +1350,7 @@ fn draw_log_drawer(
             "{} below, scroll down",
             count(scroll.rows_up() as u64, "newer row")
         );
-        let size = 13.0 * s;
+        let size = hud.text(13.0 * s);
         let w = text_width_in(&fonts.body_semibold, &cue, size) + 20.0 * s;
         let pill = Rect::new(
             drawer.center().x - w / 2.0,
@@ -1352,9 +1370,8 @@ fn draw_log_drawer(
     }
 }
 
-/// The key caps over the board's bottom right, and the log tab beside them.
-fn draw_help(hud: &HudLayout, fonts: &Fonts) {
-    let s = hud.scale;
+/// The key caps over the board's bottom right.
+fn draw_help(help: Rect, fonts: &Fonts, s: f32) {
     let items = [
         ("1-4", "dice"),
         ("Space", "end turn"),
@@ -1362,21 +1379,27 @@ fn draw_help(hud: &HudLayout, fonts: &Fonts) {
         ("RMB", "orbit"),
     ];
     let size = 13.0 * s;
-    let baseline = hud.help.y + 18.0 * s;
+    let baseline = help.y + 18.0 * s;
     let cap_w =
         |key: &str| (text_width_in(&fonts.body_bold, key, 12.0 * s) + 10.0 * s).max(18.0 * s);
     let total: f32 = items
         .iter()
         .map(|(key, what)| cap_w(key) + 5.0 * s + text_width_in(&fonts.body, what, size) + 14.0 * s)
         .sum();
-    let mut x = hud.help.right() - total + 14.0 * s;
+    let mut x = help.right() - total + 14.0 * s;
     for (key, what) in items {
         x += key_cap(key, x, baseline, fonts, s) + 5.0 * s;
         text_shadowed(&fonts.body, what, x, baseline, size, faded(PARCHMENT, 0.8));
         x += text_width_in(&fonts.body, what, size) + 14.0 * s;
     }
+}
+
+/// The tab that opens and closes the log.
+fn draw_log_tab(hud: &HudLayout, fonts: &Fonts) {
+    let s = hud.scale;
     let tab = hud.log_tab;
     let open = hud.log.is_some();
+    let baseline = tab.y + 18.0 * s;
     fill_round(tab, 5.0 * s, faded(FELT_DARK, 0.92));
     stroke_round(tab, 5.0 * s, 1.0 * s, if open { GOLD } else { EDGE });
     let cap = key_cap("L", tab.x + 6.0 * s, baseline, fonts, s);
