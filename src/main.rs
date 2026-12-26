@@ -91,6 +91,9 @@ fn window_conf() -> Conf {
         window_width,
         window_height,
         sample_count: 4,
+        // The browser stretches the canvas on a phone's dense screen unless it is drawn at the
+        // screen's own resolution.
+        high_dpi: cfg!(target_arch = "wasm32"),
         ..Default::default()
     }
 }
@@ -130,11 +133,13 @@ fn read_camera_input(
 /// This frame's cursor and click, from the mouse or the fingers. Every click the game reads
 /// comes from here.
 fn read_pointer(pointer: &mut Pointer) -> PointerFrame {
+    // Unlike `mouse_position`, macroquad reports touches in canvas pixels, not window pixels.
+    let canvas_px_per_window_px = screen_dpi_scale();
     let fingers: Vec<Finger> = touches()
         .into_iter()
         .map(|t| Finger {
             id: t.id,
-            at: t.position,
+            at: t.position / canvas_px_per_window_px,
             state: match t.phase {
                 TouchPhase::Started | TouchPhase::Moved | TouchPhase::Stationary => {
                     FingerState::Down
