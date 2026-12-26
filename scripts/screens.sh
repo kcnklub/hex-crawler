@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--headless|--window] [--out DIR] [pose ...]"
+usage="usage: scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--touch] [--headless|--window] [--out DIR] [pose ...]"
 seed=1
 focus=
 all_screens=
+touch=
 display=auto
 out=target/screens
 size=1280x800
@@ -18,6 +19,7 @@ while (($#)); do
     --window) display=window; shift ;;
     --out) out=$2; shift 2 ;;
     --size) size=$2; shift 2 ;;
+    --touch) touch=1; shift ;;
     -h|--help) echo "$usage"; exit 0 ;;
     -*) echo "$usage" >&2; exit 2 ;;
     *) poses+=("$1"); shift ;;
@@ -50,6 +52,7 @@ run() {
 }
 common=(HEX_CRAWLER_SEED="$seed" HEX_CRAWLER_SIZE="$size")
 [[ -n $focus ]] && common+=(HEX_CRAWLER_FOCUS=1)
+[[ -n $touch ]] && common+=(HEX_CRAWLER_TOUCH=1)
 
 # shoot NAME WHAT ENV...: save NAME.png and its small copy, or stop with its log.
 shoot() {
