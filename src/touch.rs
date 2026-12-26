@@ -30,8 +30,8 @@ pub enum Gesture {
     Idle,
     /// One finger, still near where it landed: a tap if it lifts here.
     Press { id: u64, start: Vec2 },
-    /// One finger moved too far to tap: it turns the camera.
-    Drag { id: u64, last: Vec2 },
+    /// One finger moved too far to tap: it turns the camera, or scrolls what it landed on.
+    Drag { id: u64, start: Vec2, last: Vec2 },
     /// Two fingers: the change in the gap between them zooms, and their midpoint's motion pans.
     Pinch {
         a: u64,
@@ -51,6 +51,10 @@ pub struct TouchFrame {
     pub cursor: Option<Vec2>,
     /// Where a tap finished this frame.
     pub tap: Option<Vec2>,
+    /// Whether one finger is still near where it landed, so that lifting it taps, or just did.
+    pub resting: bool,
+    /// Where the finger dragged this frame first landed.
+    pub dragged_from: Option<Vec2>,
     pub orbit_px: Vec2,
     pub pan_px: Vec2,
     /// How much to magnify the view this frame; 1.0 leaves it as it is.
@@ -62,6 +66,8 @@ impl Default for TouchFrame {
         TouchFrame {
             cursor: None,
             tap: None,
+            resting: false,
+            dragged_from: None,
             orbit_px: Vec2::ZERO,
             pan_px: Vec2::ZERO,
             zoom: 1.0,
@@ -74,6 +80,28 @@ impl TouchFrame {
         TouchFrame {
             cursor: Some(cursor),
             ..TouchFrame::default()
+        }
+    }
+
+    fn resting(at: Vec2) -> TouchFrame {
+        TouchFrame {
+            resting: true,
+            ..TouchFrame::at(at)
+        }
+    }
+
+    fn tap(at: Vec2) -> TouchFrame {
+        TouchFrame {
+            tap: Some(at),
+            ..TouchFrame::resting(at)
+        }
+    }
+
+    fn drag(from: Vec2, last: Vec2, to: Vec2) -> TouchFrame {
+        TouchFrame {
+            dragged_from: Some(from),
+            orbit_px: to - last,
+            ..TouchFrame::at(to)
         }
     }
 }
@@ -99,16 +127,12 @@ impl Gesture {
                         id: only.id,
                         start: only.at,
                     },
-                    TouchFrame::at(only.at),
+                    TouchFrame::resting(only.at),
                 ),
                 // A tap quicker than a frame is first seen already lifted.
-                ([], [quick]) if quick.state == FingerState::Lifted => (
-                    Gesture::Idle,
-                    TouchFrame {
-                        tap: Some(quick.at),
-                        ..TouchFrame::at(quick.at)
-                    },
-                ),
+                ([], [quick]) if quick.state == FingerState::Lifted => {
+                    (Gesture::Idle, TouchFrame::tap(quick.at))
+                }
                 ([], _) => (Gesture::Idle, TouchFrame::default()),
             },
             Gesture::Press { id, start } => match find(id) {
@@ -116,38 +140,34 @@ impl Gesture {
                     Some(other) => pinch(f, other),
                     None if fingers.len() > 1 => (Gesture::Spent, TouchFrame::at(f.at)),
                     None if f.at.distance(start) > MAX_TAP_TRAVEL_PX => (
-                        Gesture::Drag { id, last: f.at },
-                        TouchFrame {
-                            orbit_px: f.at - start,
-                            ..TouchFrame::at(f.at)
+                        Gesture::Drag {
+                            id,
+                            start,
+                            last: f.at,
                         },
+                        TouchFrame::drag(start, start, f.at),
                     ),
-                    None => (*self, TouchFrame::at(f.at)),
+                    None => (*self, TouchFrame::resting(f.at)),
                 },
                 Some(f)
                     if f.state == FingerState::Lifted
                         && fingers.len() == 1
                         && f.at.distance(start) <= MAX_TAP_TRAVEL_PX =>
                 {
-                    (
-                        Gesture::Idle,
-                        TouchFrame {
-                            tap: Some(f.at),
-                            ..TouchFrame::at(f.at)
-                        },
-                    )
+                    (Gesture::Idle, TouchFrame::tap(f.at))
                 }
                 _ => (rest, TouchFrame::default()),
             },
-            Gesture::Drag { id, last } => match find(id) {
+            Gesture::Drag { id, start, last } => match find(id) {
                 Some(f) if f.state == FingerState::Down => match others(&down, id) {
                     Some(other) => pinch(f, other),
                     None => (
-                        Gesture::Drag { id, last: f.at },
-                        TouchFrame {
-                            orbit_px: f.at - last,
-                            ..TouchFrame::at(f.at)
+                        Gesture::Drag {
+                            id,
+                            start,
+                            last: f.at,
                         },
+                        TouchFrame::drag(start, last, f.at),
                     ),
                 },
                 _ => (rest, TouchFrame::default()),
@@ -234,6 +254,19 @@ impl Pointer {
         }
     }
 
+    /// Starts as if a finger had been used, for screenshots of the touch HUD.
+    pub fn touched(at: Vec2) -> Pointer {
+        Pointer {
+            touched: Some(at),
+            ..Pointer::new(at)
+        }
+    }
+
+    /// Whether a finger was the last input used. Moving the mouse ends it.
+    pub fn touching(&self) -> bool {
+        self.touched.is_some()
+    }
+
     pub fn step(&mut self, fingers: &[Finger], mouse: Vec2, mouse_clicked: bool) -> PointerFrame {
         let touch = self.gesture.step(fingers);
         if mouse != self.mouse || mouse_clicked {
@@ -316,6 +349,17 @@ mod tests {
         ]);
         assert!(taps(&out).is_empty());
         assert_eq!(orbit(&out), vec2(50.0, 10.0));
+        assert_eq!(
+            out[2].dragged_from,
+            Some(p),
+            "the drag knows what it began on"
+        );
+        let resting: Vec<bool> = out.iter().map(|f| f.resting).collect();
+        assert_eq!(
+            resting,
+            [true, false, false, false],
+            "lifting no longer taps"
+        );
     }
 
     #[test]

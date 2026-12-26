@@ -11,12 +11,15 @@ open, the character select screen, the lobby, the Play screen with a die selecte
 ability card chosen, with the pay banner open and with the log drawer open, both end banners,
 and the stats card.
 
-1. Run `scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--headless|--window] [--out DIR] [pose ...]`.
+1. Run `scripts/screens.sh [--seed N] [--focus] [--all-screens] [--size WxH] [--touch] [--headless|--window] [--out DIR] [pose ...]`.
    - Each pose is `yaw,pitch,zoom` (yaw and pitch in degrees, zoom a multiplier). The defaults
      are `0,40,1 90,60,1 0,35,1.8`.
    - `--seed` fixes the board and dice (default 1). `--focus` aims every pose at the explorers.
    - `--size` sets the window size (default 1280x800). Run `--size 800x600` to check a small
      window.
+   - `--touch` plays as if with a finger, so a phone's size shows the phone HUD. Check
+     `--touch --size 390x664` (upright), `--touch --size 844x340` (sideways) and
+     `--touch --size 320x568` (the smallest).
    - It runs under `xvfb-run` when installed (Arch package `xorg-server-xvfb`). Otherwise it
      opens a normal window for about a second per shot. `--window` forces that.
    - `--all-screens` adds `screen-menu`, `screen-join`, `screen-select`, `screen-lobby`,
@@ -41,7 +44,7 @@ Done when you have looked at each small shot and can say what it shows.
 ## Hooks in main.rs
 
 Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FOCUS`,
-`HEX_CRAWLER_SIZE`, `HEX_CRAWLER_SCREEN`, `HEX_CRAWLER_STATS` and `HEX_CRAWLER_STATS_DIR`.
+`HEX_CRAWLER_SIZE`, `HEX_CRAWLER_TOUCH`, `HEX_CRAWLER_SCREEN`, `HEX_CRAWLER_STATS` and `HEX_CRAWLER_STATS_DIR`.
 
 - `HEX_CRAWLER_SEED=<u64>` fixes the board and dice.
 - `HEX_CRAWLER_PROBE=yaw,pitch,zoom` pins the camera to a pose.
@@ -49,6 +52,8 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_SHOT=<path.png>` saves the Play screen, HUD included, and quits. With
   `HEX_CRAWLER_SCREEN` it saves that screen instead.
 - `HEX_CRAWLER_SIZE=<w>x<h>` opens the window at that size.
+- `HEX_CRAWLER_TOUCH=1` starts as if a finger had just been used, so a window whose short side
+  is under 540 shows the phone HUD. Moving the mouse brings the desktop HUD back.
 - `HEX_CRAWLER_SCREEN=menu|join|select|lobby` opens that screen instead of a solo game. `join`
   is the menu with the address box open. `select`
   has the first two roster explorers picked, the second shown in detail. `lobby` hosts on a
@@ -67,9 +72,10 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_LOG_SCROLL=<n>` scrolls the log drawer up n rows after the first frame.
 - `HEX_CRAWLER_PICKCHECK` prints what a click on each unit's card hits, and quits.
 - `HEX_CRAWLER_HOVER=<n>` treats the n-th initiative card in the top bar, from 0, as hovered,
-  so an enemy's card popup shows. Export it before `scripts/screens.sh`.
+  so an enemy's card popup shows. On the phone HUD that enemy's card opens over the board.
+  Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_CARD_HOVER=<n>` treats ability card n in the hand, from 0, as hovered, so it is
-  raised. Export it before `scripts/screens.sh`.
+  raised. On the phone HUD its rules open. Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_STACK` puts the second explorer on the first one's hex.
 - `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]` shows a made-up strike in
   the roll banner with its clock stopped `seconds` in, so a shot catches the dice tumbling or

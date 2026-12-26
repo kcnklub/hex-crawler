@@ -26,10 +26,10 @@ leaves the table. If the host leaves, the table ends for everyone.
 
 A copy of the game built without a relay address can only play alone; Host and Join say so.
 
-## On a tablet
+## On a phone or tablet
 
-Open https://hex.kylemiller.io in the tablet's browser. Adding it to the home screen opens it
-full screen.
+Open https://hex.kylemiller.io in the browser. Adding it to the home screen opens it full
+screen.
 
 - Tap to do anything you would click: a die, a card, a hex, a button.
 - Drag one finger to turn the camera.
@@ -37,9 +37,18 @@ full screen.
 - To put back an ability card you chose, tap it again.
 - When a game ends, tap **Play again**.
 
-The browser version shows no on-screen keyboard, so a tablet can't type a name or a room code.
-It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't join
-one.
+A phone has its own layout, upright or sideways. The line over the board says what to tap next.
+
+- Tap an ability card to read it and choose it. Tap a lit hex or enemy, then tap the die that
+  pays.
+- Or tap a die first, then a lit hex or enemy.
+- Rest a finger on a lit enemy to see the odds. Slide away before lifting it to not attack.
+- Tap an enemy's card in the top bar to read it. Drag to scroll it, and tap it to close it.
+- Tap **Log** to open the log, and drag to scroll it.
+
+The browser version shows no on-screen keyboard, so a phone or tablet can't type a name or a
+room code. It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It
+can't join one.
 
 ## Destiny dice
 

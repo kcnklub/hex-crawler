@@ -24,6 +24,7 @@ mod map;
 mod menu;
 mod negavolt;
 mod net;
+mod phone_hud;
 mod render;
 mod rng;
 mod roll_banner;
@@ -42,8 +43,8 @@ use encounter::{
     Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, stats,
 };
 use hud::{
-    ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
-    HudLayout, LogFeed, LogScroll, StatsPage, ability_states,
+    ABILITY_KEYS, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit, HudLayout, LogFeed,
+    LogScroll, Reading, StatsPage, ability_states, prompt,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -240,7 +241,12 @@ async fn play() {
     macroquad::rand::srand(clock());
     // A finger is read as a touch only, so landing one does not click before it can drag.
     simulate_mouse_with_touch(false);
-    let mut pointer = Pointer::new(mouse_position().into());
+    // `HEX_CRAWLER_TOUCH=1`: start as if a finger had been used, so a phone-sized window shows
+    // the phone HUD.
+    let mut pointer = match std::env::var("HEX_CRAWLER_TOUCH").is_ok() {
+        true => Pointer::touched(mouse_position().into()),
+        false => Pointer::new(mouse_position().into()),
+    };
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -826,12 +832,16 @@ async fn run_table(
         .ok()
         .map(|s| parse_stats_page(&s).expect("HEX_CRAWLER_STATS=total|<round from 1>"));
     // `HEX_CRAWLER_LOG_OPEN`: start with the log drawer open.
-    let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
+    let mut reading = match std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok() {
+        true => Reading::Log,
+        false => Reading::Nothing,
+    };
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
+    let mut card_scroll = 0.0;
     let mut feed = LogFeed::default();
     let mut banner = RollBanner::default();
     let strike_hook = strike_hook();
@@ -874,22 +884,14 @@ async fn run_table(
                 pick = CardPick::None;
             } else if end != EndView::Banner {
                 end = EndView::Banner;
-            } else if log_open {
-                log_open = false;
+            } else if reading != Reading::Nothing {
+                reading = Reading::Nothing;
             } else {
                 return None;
             }
         }
-        if in_play {
-            let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
-                .with_lift(lift)
-                .hit(cursor);
-            let tab_clicked = clicked && tab == Some(HudHit::LogTab) && end == EndView::Banner;
-            if is_key_pressed(KeyCode::L) || tab_clicked {
-                log_open = !log_open;
-            }
-        }
-        let hud = HudLayout::new(vec2(screen_width(), screen_height()), log_open);
+        let screen = vec2(screen_width(), screen_height());
+        let hud = HudLayout::for_input(screen, pointer.touching(), reading);
         let mut deal = false;
         let mut command = None;
         clear_background(SKY);
@@ -955,25 +957,24 @@ async fn run_table(
                 let cards = (drawn_encounter.shown_explorer())
                     .and_then(|e| stats(e.kind).loadout())
                     .map_or(0, |l| l.abilities().len());
-                let raise: Vec<bool> = (0..cards)
-                    .map(|i| {
-                        let state = states.get(i);
-                        hovered_card == Some(i)
-                            || state == Some(&AbilityState::Ready)
-                            || state == Some(&AbilityState::Chosen)
-                    })
-                    .collect();
+                let raise = hud.raised_cards(cards, &states, hovered_card);
                 // A screenshot is taken a few frames in, too soon for a card to finish rising.
                 match shot {
                     Some(_) => lift = HandLift::settled(&raise),
                     None => lift.step(&raise, get_frame_time()),
                 }
-                let hud = hud
-                    .with_lift(lift)
-                    .with_paying(pick.paying(encounter).len());
+                let hud = hud.with_lift(lift).with_paying(&pick.paying(encounter));
                 let framing = Framing::of(&encounter.board);
                 let framed = || OrbitCamera::framed(&framing, &encounter.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);
+                let (scroll_px, orbit_px) = hud.split_drag(&touch);
+                match (end, hud.reading) {
+                    (EndView::Stats(_), _) => card_scroll -= touch.orbit_px.y,
+                    (EndView::Banner, Reading::Log) => log.drag(scroll_px, hud.log_step()),
+                    (EndView::Banner, Reading::Enemy(_)) => card_scroll -= scroll_px,
+                    (EndView::Banner, _) => card_scroll = 0.0,
+                }
+                let touch = TouchFrame { orbit_px, ..touch };
                 let mut input = read_camera_input(cursor, mouse, last_mouse, &touch);
                 let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
                 log.scroll(log_rows);
@@ -989,7 +990,9 @@ async fn run_table(
                         turns.stop();
                     }
                     turns.steer(cam, &framing, get_frame_time());
-                    cam.apply(&input, get_frame_time(), &framing, hud.canvas());
+                    if !hud.covers_board() {
+                        cam.apply(&input, get_frame_time(), &framing, hud.canvas());
+                    }
                 }
                 let view = cam.view(&framing, hud.canvas());
                 let focus = cam.target(&framing);
@@ -998,10 +1001,23 @@ async fn run_table(
                 }
 
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
-                let aim = match yours {
+                // On a phone only a finger that would tap aims at anything.
+                let aiming = !hud.is_phone() || touch.resting;
+                let aim = match yours && aiming {
                     true => Aim::resolve(cursor, &hud, &view, encounter, &uses, held),
                     false => Aim::Nothing,
                 };
+                // `hud` keeps what was open until the next frame, so one click never both
+                // closes something and reaches the board under it.
+                if is_key_pressed(KeyCode::L) {
+                    reading = reading.toggled(Reading::Log);
+                } else if clicked && end == EndView::Banner {
+                    reading = hud.reading_after_click(cursor, pick, drawn_encounter);
+                }
+                reading = reading.checked(drawn_encounter);
+                if reading != hud.reading {
+                    card_scroll = 0.0;
+                }
                 let mut end_hover = None;
                 let over = matches!(encounter.phase, Phase::Over(_));
                 if over {
@@ -1013,7 +1029,9 @@ async fn run_table(
                     (&encounter.phase, &drawn_encounter.phase)
                 {
                     let rounds = finished.summary.rounds.len();
-                    end_hover = hud.end_hit(end, finished, yours, cursor);
+                    end_hover = hud
+                        .end_hit(end, finished, yours, cursor)
+                        .filter(|_| !hud.covers_board());
                     let input = [
                         (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
                         (is_key_pressed(KeyCode::Right), Some(EndInput::Next)),
@@ -1056,7 +1074,7 @@ async fn run_table(
                         .map(|(_, _, r)| r.center()),
                     None => Some(cursor),
                 };
-                let hovered = hover_at.and_then(|at| hud.hovered_enemy(drawn_encounter, at));
+                let enemy = hover_at.and_then(|at| hud.enemy_to_read(drawn_encounter, at));
                 let roll = match &strike_hook {
                     Some((sample, seconds)) => {
                         let sample = std::slice::from_ref(sample);
@@ -1068,6 +1086,7 @@ async fn run_table(
                 };
                 let state = HudState {
                     log: &mut log,
+                    card_scroll: &mut card_scroll,
                     feed: &feed,
                     now,
                     roll,
@@ -1075,11 +1094,31 @@ async fn run_table(
                     end_hover,
                     pick,
                     hovered_card,
+                    prompt: prompt(pick, hud.reading, aim, encounter).filter(|_| yours),
                 };
-                draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
-                draw_cursor_label(&aim.label(&uses, encounter), cursor, &hud, fonts);
+                draw_hud(&drawn, &hud, aim, art, fonts, enemy, state);
+                if !hud.is_phone() {
+                    draw_cursor_label(&aim.label(&uses, encounter), cursor, &hud, fonts);
+                }
                 play_frames += 1;
                 if play_frames == 1 {
+                    // Nothing is tapped in a screenshot, so on a phone these hooks open what a
+                    // tap would.
+                    if let (true, Some(e), Some(slot)) = (
+                        hud.is_phone(),
+                        drawn_encounter.shown_explorer(),
+                        card_hover_hook.or(card_hook.filter(|c| !c.1).map(|c| c.0)),
+                    ) {
+                        reading = Reading::Ability {
+                            explorer: e.id,
+                            slot,
+                        };
+                    }
+                    if let (true, Some(n)) = (hud.is_phone(), hover_hook)
+                        && let Some((_, turn, _)) = hud.initiative_cards(drawn_encounter).nth(n)
+                    {
+                        reading = Reading::Enemy(turn);
+                    }
                     if let (Some(n), true) = (die_hook, yours) {
                         command = Some(Command::SelectDie(DieRef::Own(n)));
                     }
