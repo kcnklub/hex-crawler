@@ -1,9 +1,10 @@
 //! The backdrop behind the board: the void around the Blackstone Fortress. Dim stars, a faint
 //! violet nebula band, and the fortress itself, a cluster of huge dark pyramids with dim purple
-//! seams. Drawn in one shader from the view direction alone, so it never moves when the camera
-//! pans or zooms, only when it turns. Kept dark and grey so the board stays the brightest thing.
+//! seams. Drawn from the view direction alone, so it never moves when the camera pans or zooms,
+//! only when it turns. Kept dark and grey so the board stays the brightest thing. The nebula's
+//! noise is too slow for a phone to work out every frame, so it is painted once into a texture.
 
-use macroquad::miniquad::Comparison;
+use macroquad::miniquad::{Comparison, TextureWrap};
 use macroquad::models::{Mesh, Vertex, draw_mesh};
 use macroquad::prelude::*;
 
@@ -18,14 +19,14 @@ varying highp vec2 ndc;
 
 void main() {
     ndc = position.xy;
-    gl_Position = vec4(position.xy, 0.0, 1.0);
+    // At the far plane, so anything already drawn hides the sky.
+    gl_Position = vec4(position.xy, 1.0, 1.0);
 }"#;
 
-const FRAGMENT: &str = r#"#version 100
+/// Shared by both shaders below.
+const NOISE: &str = r#"#version 100
 precision highp float;
 varying highp vec2 ndc;
-
-uniform mat4 Unproject;
 
 float hash3(vec3 p) {
     p = fract(p * 0.3183099 + 0.1);
@@ -42,7 +43,11 @@ float noise(vec3 x) {
                mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x),
                    mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y), f.z);
 }
+"#;
 
+/// Paints the nebula's noise over every direction, longitude across and latitude up: the clouds
+/// in red, the dust lanes in green and the mix of its two colours in blue.
+const NEBULA_FRAGMENT: &str = r#"
 float fbm(vec3 p) {
     float sum = 0.0;
     float amp = 0.5;
@@ -53,6 +58,20 @@ float fbm(vec3 p) {
     }
     return sum;
 }
+
+void main() {
+    float lon = ndc.x * 3.14159265;
+    float lat = ndc.y * 1.57079633;
+    vec3 d = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
+    float cloud = smoothstep(0.30, 0.85, fbm(d * 2.6));
+    float dust = smoothstep(0.42, 0.68, fbm(d * 5.0 + 3.0));
+    float hue = smoothstep(0.4, 0.7, fbm(d * 1.3 + 7.0));
+    gl_FragColor = vec4(cloud, dust, hue, 1.0);
+}"#;
+
+const FRAGMENT: &str = r#"
+uniform mat4 Unproject;
+uniform sampler2D Nebula;
 
 // One layer of stars: at most one per grid cell, and only in a few cells.
 float stars(vec3 d, float cells, float chance, float size) {
@@ -123,34 +142,39 @@ void main() {
     vec3 band_n = normalize(vec3(0.35, 0.80, -0.25));
     float across = dot(d, band_n);
     float band = exp(-across * across / 0.09);
-    float cloud = fbm(d * 2.6);
-    float dust = smoothstep(0.42, 0.68, fbm(d * 5.0 + 3.0));
-    float neb = band * smoothstep(0.30, 0.85, cloud) * (1.0 - 0.7 * dust);
+    vec2 lon_lat = vec2(atan(d.z, d.x) / 6.2831853, asin(clamp(d.y, -1.0, 1.0)) / 3.14159265);
+    vec3 nebula = texture2D(Nebula, lon_lat + 0.5).rgb;
+    float dust = nebula.g;
+    float neb = band * nebula.r * (1.0 - 0.7 * dust);
     vec3 violet = vec3(0.100, 0.068, 0.135);
     vec3 teal = vec3(0.035, 0.065, 0.075);
-    col += neb * mix(violet, teal, smoothstep(0.4, 0.7, fbm(d * 1.3 + 7.0)));
+    col += neb * mix(violet, teal, nebula.b);
 
     float star = stars(d, 150.0, 0.04, 0.0022) * 0.55 + stars(d, 320.0, 0.02, 0.0014) * 0.30;
     star *= 1.0 - 0.8 * dust * band;
     col += star * vec3(0.80, 0.82, 0.90);
 
     // The fortress: three dark pyramids far off, slightly below the board.
-    vec3 fort = normalize(vec3(-0.12, -0.42, -0.90)) * 1000.0;
-    vec3 n;
-    vec3 bestn = vec3(0.0);
-    float best = 1e9;
-    float t;
-    t = pyramid(d, fort, 120.0, 220.0, n);
-    if (t > 0.0 && t < best) { best = t; bestn = n; }
-    t = pyramid(d, fort + vec3(-150.0, -40.0, 60.0), 70.0, 130.0, n);
-    if (t > 0.0 && t < best) { best = t; bestn = n; }
-    t = pyramid(d, fort + vec3(120.0, -70.0, -40.0), 55.0, 95.0, n);
-    if (t > 0.0 && t < best) { best = t; bestn = n; }
-    if (best < 1e8) {
-        vec3 p = d * best;
-        float side = max(dot(bestn, normalize(vec3(-0.6, 0.5, 0.6))), 0.0);
-        col = vec3(0.012, 0.012, 0.016) + vec3(0.030, 0.029, 0.040) * side;
-        col += vec3(0.30, 0.16, 0.48) * 0.30 * seams(p - fort, bestn);
+    vec3 fort_dir = normalize(vec3(-0.12, -0.42, -0.90));
+    // Every pyramid lies within 0.35 radians of that direction.
+    if (dot(d, fort_dir) > 0.939) {
+        vec3 fort = fort_dir * 1000.0;
+        vec3 n;
+        vec3 bestn = vec3(0.0);
+        float best = 1e9;
+        float t;
+        t = pyramid(d, fort, 120.0, 220.0, n);
+        if (t > 0.0 && t < best) { best = t; bestn = n; }
+        t = pyramid(d, fort + vec3(-150.0, -40.0, 60.0), 70.0, 130.0, n);
+        if (t > 0.0 && t < best) { best = t; bestn = n; }
+        t = pyramid(d, fort + vec3(120.0, -70.0, -40.0), 55.0, 95.0, n);
+        if (t > 0.0 && t < best) { best = t; bestn = n; }
+        if (best < 1e8) {
+            vec3 p = d * best;
+            float side = max(dot(bestn, normalize(vec3(-0.6, 0.5, 0.6))), 0.0);
+            col = vec3(0.012, 0.012, 0.016) + vec3(0.030, 0.029, 0.040) * side;
+            col += vec3(0.30, 0.16, 0.48) * 0.30 * seams(p - fort, bestn);
+        }
     }
 
     // Dither, so the dark gradients do not band.
@@ -158,29 +182,18 @@ void main() {
     gl_FragColor = vec4(col, 1.0);
 }"#;
 
+/// Texels across and down the nebula texture.
+const NEBULA_SIZE: (u32, u32) = (1024, 512);
+
 pub struct Sky {
     material: Material,
     quad: Mesh,
+    /// Kept alive because the material stores only its texture's id.
+    _nebula: RenderTarget,
 }
 
 impl Sky {
     pub fn load() -> Sky {
-        let material = load_material(
-            ShaderSource::Glsl {
-                vertex: VERTEX,
-                fragment: FRAGMENT,
-            },
-            MaterialParams {
-                pipeline_params: PipelineParams {
-                    depth_write: false,
-                    depth_test: Comparison::Always,
-                    ..Default::default()
-                },
-                uniforms: vec![UniformDesc::new("Unproject", UniformType::Mat4)],
-                textures: vec![],
-            },
-        )
-        .expect("sky material");
         // The four corners of the screen, in the -1..1 space the vertex shader writes straight out.
         let corner = |x: f32, y: f32| Vertex::new(x, y, 0.0, 0.0, 0.0, WHITE);
         let quad = Mesh {
@@ -193,15 +206,75 @@ impl Sky {
             indices: vec![0, 1, 2, 0, 2, 3],
             texture: None,
         };
-        Sky { material, quad }
+        let nebula = paint_nebula(&quad);
+        let material = sky_material(
+            FRAGMENT,
+            PipelineParams {
+                // miniquad only tests depth when it also writes it.
+                depth_write: true,
+                depth_test: Comparison::LessOrEqual,
+                ..Default::default()
+            },
+            vec![UniformDesc::new("Unproject", UniformType::Mat4)],
+            vec!["Nebula".to_string()],
+        );
+        material.set_texture("Nebula", nebula.texture.clone());
+        Sky {
+            material,
+            quad,
+            _nebula: nebula,
+        }
     }
 
-    /// Fills the screen with the backdrop. Draw it first: it writes no depth, so everything
-    /// after it paints over it.
+    /// Fills whatever the solid things drawn so far leave empty. Draw see-through things after
+    /// it, or it paints over them.
     pub fn draw(&self, view: &View) {
         self.material.set_uniform("Unproject", view.unproject());
         gl_use_material(&self.material);
         draw_mesh(&self.quad);
         gl_use_default_material();
     }
+}
+
+fn sky_material(
+    fragment: &str,
+    pipeline_params: PipelineParams,
+    uniforms: Vec<UniformDesc>,
+    textures: Vec<String>,
+) -> Material {
+    load_material(
+        ShaderSource::Glsl {
+            vertex: VERTEX,
+            fragment: &format!("{NOISE}{fragment}"),
+        },
+        MaterialParams {
+            pipeline_params,
+            uniforms,
+            textures,
+        },
+    )
+    .expect("sky material")
+}
+
+fn paint_nebula(quad: &Mesh) -> RenderTarget {
+    let (width, height) = NEBULA_SIZE;
+    let target = render_target(width, height);
+    target.texture.set_filter(FilterMode::Linear);
+    // Longitude runs all the way round, so the left and right edges must blend into each other.
+    unsafe { get_internal_gl() }.quad_context.texture_set_wrap(
+        target.texture.raw_miniquad_id(),
+        TextureWrap::Repeat,
+        TextureWrap::Clamp,
+    );
+    set_camera(&Camera2D {
+        render_target: Some(target.clone()),
+        ..Default::default()
+    });
+    // Dropping the material frees its shader, and the draw only runs at `set_default_camera`.
+    let material = sky_material(NEBULA_FRAGMENT, PipelineParams::default(), vec![], vec![]);
+    gl_use_material(&material);
+    draw_mesh(quad);
+    gl_use_default_material();
+    set_default_camera();
+    target
 }

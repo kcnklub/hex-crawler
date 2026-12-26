@@ -232,9 +232,10 @@ impl Scenery {
     }
 }
 
-/// Pass 1, under `set_camera(view)`. Draws the sky behind everything, then solid things
-/// (floor, cover, walls), then see-through things (hints, shadows, rings), because everything
-/// writes the depth buffer and a see-through mark drawn early would hide what is behind it.
+/// Pass 1, under `set_camera(view)`. Draws solid things (floor, cover, walls), then the sky
+/// where they leave gaps, so no pixel pays for both. See-through things (hints, shadows, rings)
+/// come last, because everything else writes the depth buffer and a see-through mark drawn early
+/// would hide what is behind it.
 pub fn draw_world(
     encounter: &Encounter,
     scenery: &Scenery,
@@ -248,8 +249,8 @@ pub fn draw_world(
         sides: 6,
         ..Default::default()
     };
-    scenery.sky.draw(view);
     (scenery.board.borrow_mut()).draw(&encounter.board, view.matrix());
+    scenery.sky.draw(view);
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
     let abilities = encounter
