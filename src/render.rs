@@ -1706,14 +1706,12 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     let title = format!("{} attacks {}", strike.attacker.label(), strike.victim);
     let title_size = fitted(&fonts.display, &title, stage.w - 96.0 * s, 24.0 * s);
     let title_w = text_width_in(&fonts.display, &title, title_size);
-    let w = (row_w.max(title_w) + 64.0 * s).min(stage.w - 24.0 * s);
-    let cx = stage.center().x;
-    let card = Rect::new(
-        cx - w / 2.0,
-        stage.y + 14.0 * s - (1.0 - a) * 12.0 * s,
-        w,
-        214.0 * s,
+    let card = moved(
+        hud.roll_banner(row_w.max(title_w)),
+        0.0,
+        -(1.0 - a) * 12.0 * s,
     );
+    let cx = card.center().x;
     fill_round(
         moved(card, 0.0, 4.0 * s),
         10.0 * s,
