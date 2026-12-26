@@ -14,14 +14,14 @@ use crate::ability::{
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::attack::{Dice, Outcome};
 use crate::encounter::{
-    AbilityUse, DESTINY_DICE, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
-    Throw, Turn, Unit, UnitId, stats,
+    AbilityUse, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip, Throw, Turn,
+    Unit, UnitId, stats,
 };
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::{FLOOR_TOP, FloorModels};
 use crate::hud::{
-    AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
+    AbilityState, Aim, Banner, CardPick, EndInput, EndView, HandCards, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, TextSpot, ability_states, deal_cards, visible_log_rows, wrap,
 };
 use crate::lighting::Lighting;
@@ -690,7 +690,7 @@ fn draw_portrait(rect: Rect, kind: Kind, art: &Art, alpha: f32) {
 pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout, fonts: &Fonts) {
     let encounter = &play.deal.encounter;
     let shared = play.table.players().len() > 1;
-    let s = hud.scale;
+    let s = hud.plate_scale;
     let mut plates: Vec<_> = placements(encounter)
         .into_iter()
         .filter_map(|p| {
@@ -1102,11 +1102,14 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
     let round = format!("Round {}", encounter.round.number);
     let (at, size) = (text.round.at, text.round.size);
     draw_text_in(&fonts.display, &round, at.x, at.y, size, PARCHMENT);
-    let w = text_width_in(&fonts.display, &round, size);
-    draw_line(at.x, text.rule_y, at.x + w, text.rule_y, 1.5 * s, GOLD);
+    if let Some(y) = text.rule_y {
+        let w = text_width_in(&fonts.display, &round, size);
+        draw_line(at.x, y, at.x + w, y, 1.5 * s, GOLD);
+    }
     let threat = format!("Threat {}", encounter.threat.level());
-    let (at, size) = (text.threat.at, text.threat.size);
+    let (at, size) = (text.threat.at, hud.text(text.threat.size));
     draw_text_in(&fonts.numbers, &threat, at.x, at.y, size, MUTED);
+    let threat_right = at.x + text_width_in(&fonts.numbers, &threat, size) + 10.0 * s;
 
     let active = encounter.active_unit();
     for (i, turn, rect) in hud.initiative_cards(encounter) {
@@ -1164,17 +1167,18 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
             }
         }
     }
-    let TextSpot { at, size } = text.turn;
-    text_right(
-        &fonts.display,
-        &turn_line(play),
-        at.x,
-        at.y,
-        size,
-        PARCHMENT,
-    );
-    let hint = "Hover a card to read it";
-    text_right(&fonts.body, hint, at.x, at.y + 22.0 * s, 13.0 * s, MUTED);
+    if let Some(TextSpot { at: right, size }) = text.turn {
+        let line = turn_line(play);
+        let size = match hud.help {
+            Some(_) => size,
+            None => fitted(&fonts.display, &line, right.x - threat_right, size),
+        };
+        text_right(&fonts.display, &line, right.x, right.y, size, PARCHMENT);
+        if hud.help.is_some() {
+            let (hint, y) = ("Hover a card to read it", right.y + 22.0 * s);
+            text_right(&fonts.body, hint, right.x, y, 13.0 * s, MUTED);
+        }
+    }
 }
 
 /// An initiative card's width at scale 1. Its parts are sized from its width.
@@ -1222,10 +1226,11 @@ fn initiative_card_pips(rect: Rect, n: usize, s: f32) -> impl Iterator<Item = Re
 /// The newest log lines over the board's bottom left, each fading out a few seconds after it
 /// arrives.
 fn draw_feed(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts, feed: &LogFeed, now: f64) {
-    let s = hud.scale;
+    let s = hud.log_scale;
     let f = hud.feed;
     let shown = feed.shown(now);
-    let step = f.h / FEED_LINES as f32;
+    let shown = &shown[shown.len().saturating_sub(hud.feed_lines)..];
+    let step = f.h / hud.feed_lines as f32;
     for (k, &(index, alpha)) in shown.iter().enumerate() {
         let Some(line) = encounter.log.get(index) else {
             continue;
@@ -1257,7 +1262,7 @@ fn log_style<'a>(kind: LineKind, fonts: &'a Fonts, hud: &HudLayout) -> (&'a Font
         LineKind::Activation => (&fonts.body_semibold, 16.0, PARCHMENT),
         LineKind::Event => (&fonts.body, 16.0, Color::new(0.82, 0.81, 0.80, 1.0)),
     };
-    (font, hud.text(size * hud.scale), color)
+    (font, hud.text(size * hud.log_scale), color)
 }
 
 /// The open log: round headers, the activation lines picked out, and the wheel's scroll.
@@ -1268,7 +1273,7 @@ fn draw_log_drawer(
     fonts: &Fonts,
     scroll: &mut LogScroll,
 ) {
-    let s = hud.scale;
+    let s = hud.log_scale;
     fill_round(drawer, 8.0 * s, faded(FELT_DARK, 0.9));
     stroke_round(drawer, 8.0 * s, 1.0 * s, EDGE);
     let pad = 16.0 * s;
@@ -1399,9 +1404,22 @@ fn draw_log_tab(hud: &HudLayout, fonts: &Fonts) {
     let s = hud.scale;
     let tab = hud.log_tab;
     let open = hud.log.is_some();
-    let baseline = tab.y + 18.0 * s;
     fill_round(tab, 5.0 * s, faded(FELT_DARK, 0.92));
     stroke_round(tab, 5.0 * s, 1.0 * s, if open { GOLD } else { EDGE });
+    if hud.help.is_none() {
+        let c = tab.center();
+        let size = 15.0 * s;
+        text_centered(
+            &fonts.display,
+            "Log",
+            c.x,
+            c.y + 0.36 * size,
+            size,
+            PARCHMENT,
+        );
+        return;
+    }
+    let baseline = tab.y + 18.0 * s;
     let cap = key_cap("L", tab.x + 6.0 * s, baseline, fonts, s);
     let label_x = tab.x + 12.0 * s + cap;
     draw_text_in(
@@ -1428,18 +1446,21 @@ fn draw_hand(
     let encounter = &play.deal.encounter;
     let s = hud.scale;
     let h = hud.hand;
+    let rail = h.x > 0.0;
     for k in 0..8 {
-        let a = 0.3 * (1.0 - k as f32 / 8.0);
-        draw_rectangle(
-            h.x,
-            h.y - (k + 1) as f32 * 2.0 * s,
-            h.w,
-            2.0 * s,
-            Color::new(0.0, 0.0, 0.0, a),
-        );
+        let color = Color::new(0.0, 0.0, 0.0, 0.3 * (1.0 - k as f32 / 8.0));
+        let out = (k + 1) as f32 * 2.0 * s;
+        match rail {
+            true => draw_rectangle(h.x - out, h.y, 2.0 * s, h.h, color),
+            false => draw_rectangle(h.x, h.y - out, h.w, 2.0 * s, color),
+        }
     }
     draw_rectangle(h.x, h.y, h.w, h.h, FELT);
-    draw_line(h.x, h.y, h.right(), h.y, 1.5 * s, faded(GOLD, 0.45));
+    let edge = match rail {
+        true => vec2(h.x, h.bottom()),
+        false => vec2(h.right(), h.y),
+    };
+    draw_line(h.x, h.y, edge.x, edge.y, 1.5 * s, faded(GOLD, 0.45));
     let Some(explorer) = encounter.shown_explorer() else {
         return;
     };
@@ -1458,21 +1479,30 @@ fn draw_hand(
             .get(i)
             .copied()
             .unwrap_or(AbilityState::NoDieSelected);
-        draw_ability_card(rect, f, state, fonts, s);
+        match hud.cards {
+            HandCards::Fan(_) => draw_ability_card(rect, f, state, fonts, s),
+            HandCards::Plaques { .. } => draw_ability_plaque(rect, f, state, fonts, hud),
+        }
+    }
+    if let HandCards::Plaques { slots } = hud.cards {
+        for &slot in &slots[facts.len()..] {
+            fill_round(slot, 7.0 * s, FELT_DARK);
+            stroke_round(slot, 7.0 * s, 1.0 * s, EDGE);
+        }
     }
     draw_destiny(encounter, hud, fonts);
     let b = hud.end_button;
     match (&encounter.phase, play.control) {
         (Phase::ExplorerActivation { .. }, Control::Waiting(player)) => {
-            draw_plaque(b, "Waiting for", player, PARCHMENT, fonts, s)
+            draw_plaque(b, "Waiting for", player, PARCHMENT, fonts, hud)
         }
         (Phase::ExplorerActivation { .. }, _) if yours => {
-            draw_end_button(b, aim == Aim::Hud(HudHit::EndButton), fonts, s)
+            draw_end_button(b, aim == Aim::Hud(HudHit::EndButton), fonts, hud)
         }
         (Phase::EnemyActivation { .. }, _) => {
-            draw_plaque(b, "Now acting", "Enemies", CRIMSON_TEXT, fonts, s)
+            draw_plaque(b, "Now acting", "Enemies", CRIMSON_TEXT, fonts, hud)
         }
-        _ => draw_plaque(b, "Encounter over", &turn_line(play), GOLD, fonts, s),
+        _ => draw_plaque(b, "Encounter over", &turn_line(play), GOLD, fonts, hud),
     }
 }
 
@@ -1502,17 +1532,31 @@ fn draw_medallion(unit: &Unit, hud: &HudLayout, art: &Art, fonts: &Fonts, acting
         None => draw_circle(c.x, c.y, r, kind_color(unit.kind)),
     }
     let name = stats(unit.kind).name;
-    let column = m.w + 28.0 * s;
-    let (rows, size) = fit_rows(&fonts.display, name, column, 14.0 * s, 2);
-    let mut y = m.bottom() + 18.0 * s;
-    for row in &rows {
-        text_centered(&fonts.display, row, c.x, y, size, PARCHMENT);
-        y += 14.0 * s;
-    }
     let pips = unit.pips();
     let step = 13.0 * s;
-    let x0 = c.x - (pips.len() as f32 - 1.0) * step / 2.0;
-    let py = y - 6.0 * s;
+    let (x0, py) = match hud.name {
+        Some(beside) => {
+            let max_rows = (beside.h / (14.0 * s)) as usize;
+            let (rows, size) = fit_rows(&fonts.display, name, beside.w, 14.0 * s, max_rows);
+            let mut y = beside.y + 12.0 * s;
+            for row in &rows {
+                draw_text_in(&fonts.display, row, beside.x, y, size, PARCHMENT);
+                y += 14.0 * s;
+            }
+            (beside.x + 5.0 * s, y - 2.0 * s)
+        }
+        None => {
+            let column = m.w + 28.0 * s;
+            let (rows, size) = fit_rows(&fonts.display, name, column, 14.0 * s, 2);
+            let mut y = m.bottom() + 18.0 * s;
+            for row in &rows {
+                text_centered(&fonts.display, row, c.x, y, size, PARCHMENT);
+                y += 14.0 * s;
+            }
+            let x0 = c.x - (pips.len() as f32 - 1.0) * step / 2.0;
+            (x0, y - 6.0 * s)
+        }
+    };
     for (i, pip) in pips.iter().enumerate() {
         let x = x0 + i as f32 * step;
         let (fill, ring) = match pip {
@@ -1529,25 +1573,27 @@ fn draw_medallion(unit: &Unit, hud: &HudLayout, art: &Art, fonts: &Fonts, acting
 /// The active explorer's dice, lost ones as wound tiles; empty sockets on any other turn.
 fn draw_dice(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
     let s = hud.scale;
-    let first = hud.dice[0];
-    let last = hud.dice[MAX_ACTION_DICE - 1];
-    let caption_y = first.y - 14.0 * s;
-    draw_text_in(
-        &fonts.body_semibold,
-        "ACTION DICE",
-        first.x,
-        caption_y,
-        12.0 * s,
-        MUTED,
-    );
-    text_right(
-        &fonts.body_semibold,
-        "keys 1-4",
-        last.right(),
-        caption_y,
-        12.0 * s,
-        faded(MUTED, 0.7),
-    );
+    if hud.help.is_some() {
+        let first = hud.dice[0];
+        let last = hud.dice[MAX_ACTION_DICE - 1];
+        let caption_y = first.y - 14.0 * s;
+        draw_text_in(
+            &fonts.body_semibold,
+            "ACTION DICE",
+            first.x,
+            caption_y,
+            12.0 * s,
+            MUTED,
+        );
+        text_right(
+            &fonts.body_semibold,
+            "keys 1-4",
+            last.right(),
+            caption_y,
+            12.0 * s,
+            faded(MUTED, 0.7),
+        );
+    }
     let Phase::ExplorerActivation {
         unit,
         dice,
@@ -1957,16 +2003,18 @@ fn draw_roll_die(
 fn draw_destiny(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
     let s = hud.scale;
     let at = hud.destiny_label;
-    draw_text_in(&fonts.body_semibold, "DESTINY", at.x, at.y, 12.0 * s, GOLD);
-    let right = hud.destiny[DESTINY_DICE - 1].right();
+    let size = hud.text(12.0 * s);
+    draw_text_in(&fonts.body_semibold, "DESTINY", at.x, at.y, size, GOLD);
     let (selected, at_limit) = match &encounter.phase {
         Phase::ExplorerActivation {
             selected_die,
             destiny_spent,
             ..
         } => {
-            let used = format!("{destiny_spent}/{MAX_DESTINY_PER_TURN} used, keys 5-9");
-            text_right(&fonts.numbers, &used, right, at.y, 13.0 * s, MUTED);
+            let keys = if hud.help.is_some() { ", keys 5-9" } else { "" };
+            let used = format!("{destiny_spent}/{MAX_DESTINY_PER_TURN} used{keys}");
+            let (right, size) = (hud.destiny_count_right, hud.text(13.0 * s));
+            text_right(&fonts.numbers, &used, right, at.y, size, MUTED);
             (*selected_die, *destiny_spent >= MAX_DESTINY_PER_TURN)
         }
         _ => (None, false),
@@ -2004,9 +2052,11 @@ fn draw_pay_banner(
     fill_round(moved(b.card, 0.0, 4.0 * s), 10.0 * s, SHADOW);
     fill_round(b.card, 10.0 * s, FELT_DARK);
     stroke_round(b.card, 10.0 * s, 2.0 * s, GOLD);
-    let size = fitted(&fonts.display, &line, b.card.w - 24.0 * s, 17.0 * s);
-    let cx = b.card.center().x;
-    text_centered(&fonts.display, &line, cx, b.line_y, size, PARCHMENT);
+    if let Some(line_y) = b.line_y {
+        let size = fitted(&fonts.display, &line, b.card.w - 24.0 * s, 17.0 * s);
+        let cx = b.card.center().x;
+        text_centered(&fonts.display, &line, cx, line_y, size, PARCHMENT);
+    }
     let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
         return;
     };
@@ -2036,7 +2086,8 @@ fn banner_shape(r: Rect, point: f32) -> Vec<Vec2> {
     ]
 }
 
-fn draw_end_button(r: Rect, lit: bool, fonts: &Fonts, s: f32) {
+fn draw_end_button(r: Rect, lit: bool, fonts: &Fonts, hud: &HudLayout) {
+    let s = hud.scale;
     let point = 16.0 * s;
     fill_poly(
         &banner_shape(moved(r, 0.0, 4.0 * s), point),
@@ -2061,27 +2112,27 @@ fn draw_end_button(r: Rect, lit: bool, fonts: &Fonts, s: f32) {
         1.0 * s,
         faded(GOLD, 0.5),
     );
-    let cx = r.center().x;
-    text_centered(
-        &fonts.display,
-        "End Turn",
-        cx,
-        r.center().y + 2.0 * s,
-        20.0 * s,
-        PARCHMENT,
-    );
-    text_centered(
-        &fonts.body_semibold,
-        "SPACE",
-        cx,
-        r.center().y + 15.0 * s,
-        10.0 * s,
-        faded(GOLD, 0.85),
-    );
+    let c = r.center();
+    let label = "End Turn";
+    let size = fitted(&fonts.display, label, r.w - 2.4 * point, 20.0 * s);
+    let keys = hud.help.is_some();
+    let baseline = if keys { 2.0 * s } else { 0.36 * size };
+    text_centered(&fonts.display, label, c.x, c.y + baseline, size, PARCHMENT);
+    if keys {
+        text_centered(
+            &fonts.body_semibold,
+            "SPACE",
+            c.x,
+            c.y + 15.0 * s,
+            10.0 * s,
+            faded(GOLD, 0.85),
+        );
+    }
 }
 
 /// A plain sign in the End button's place: a small caption over a name.
-fn draw_plaque(r: Rect, caption: &str, name: &str, color: Color, fonts: &Fonts, s: f32) {
+fn draw_plaque(r: Rect, caption: &str, name: &str, color: Color, fonts: &Fonts, hud: &HudLayout) {
+    let s = r.h / 50.0;
     fill_round(r, 6.0 * s, FELT_DARK);
     stroke_round(r, 6.0 * s, 1.0 * s, EDGE);
     let cx = r.center().x;
@@ -2090,7 +2141,7 @@ fn draw_plaque(r: Rect, caption: &str, name: &str, color: Color, fonts: &Fonts, 
         caption,
         cx,
         r.y + 18.0 * s,
-        12.0 * s,
+        hud.text(12.0 * s),
         MUTED,
     );
     let size = fitted(&fonts.display, name, r.w - 16.0 * s, 18.0 * s);
@@ -2148,24 +2199,82 @@ fn draw_cost_die(at: Rect, cost: Cost, state: AbilityState, fonts: &Fonts, s: f3
     }
 }
 
-/// One ability as a parchment card: its name, the die that pays for it, what it does, and
-/// the key that picks it. Shared by the hand and the select screen. `state` lights a ready
-/// card, lights a chosen one brighter and tags it, dims one the selected die cannot pay for,
-/// and greys one with nothing in reach.
-pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, s: f32) {
+/// A parchment card with nothing on it, rimmed in gold when it can be played and brighter when
+/// it is chosen. Returns the parchment inside the rim.
+fn draw_card_face(r: Rect, state: AbilityState, spread: f32, s: f32) -> Rect {
     let chosen = state == AbilityState::Chosen;
     let lit = chosen || state == AbilityState::Ready;
     let rad = 7.0 * s;
     shadow(r, rad, s);
-    if chosen {
-        glow(r, rad, GOLD, 22.0 * s);
-    } else if lit {
-        glow(r, rad, GOLD, 12.0 * s);
+    if lit {
+        glow(r, rad, GOLD, spread);
     }
     fill_round(r, rad, if lit { GOLD } else { BRASS });
     let rim = if chosen { 4.0 } else { 2.0 };
     let face = grown(r, -rim * s);
     fill_round(face, rad - 2.0 * s, PARCHMENT);
+    face
+}
+
+/// Dims a card the die cannot pay for and greys one with nothing in reach. Returns the tag
+/// that says so, with its fill and ink.
+fn draw_card_shade(r: Rect, state: AbilityState, s: f32) -> Option<(&'static str, Color, Color)> {
+    let rad = 7.0 * s;
+    match state {
+        AbilityState::TooLow => {
+            fill_round(r, rad, faded(FELT_DARK, 0.38));
+            None
+        }
+        AbilityState::NoTarget => {
+            fill_round(r, rad, Color::new(0.35, 0.36, 0.40, 0.3));
+            Some(("NO TARGET", INK, PARCHMENT))
+        }
+        AbilityState::Chosen => Some(("CHOSEN", GOLD, INK)),
+        AbilityState::NoDieSelected | AbilityState::Ready => None,
+    }
+}
+
+/// One ability in the hand on a phone: the die that pays for it and its name, lit, dimmed and
+/// tagged as its card would be.
+fn draw_ability_plaque(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, hud: &HudLayout) {
+    let s = hud.scale;
+    let face = draw_card_face(r, state, 9.0 * s, s);
+    let die = 25.0 * s;
+    let name = Rect::new(r.x + die + 11.0 * s, r.y, r.w - die - 16.0 * s, r.h);
+    let size = 12.5 * s;
+    let (mut rows, mut fit) = fit_rows(&fonts.display, f.name, name.w, size, 2);
+    if fit < hud.min_text {
+        (rows, fit) = fit_rows(&fonts.display, f.name, name.w, size, 3);
+    }
+    let step = fit * 1.1;
+    let first = name.center().y - (rows.len() as f32 - 1.0) * step / 2.0 + 0.36 * fit;
+    for (k, row) in rows.iter().enumerate() {
+        let y = first + k as f32 * step;
+        text_centered(&fonts.display, row, name.center().x, y, fit, INK);
+    }
+    let tag = draw_card_shade(r, state, s);
+    let at = Rect::new(r.x + 6.0 * s, face.center().y - die / 2.0, die, die);
+    draw_cost_die(at, f.cost, state, fonts, s);
+    if let Some((tag, fill, ink)) = tag {
+        let size = hud.text(10.0 * s);
+        let w = text_width_in(&fonts.body_bold, tag, size) + 12.0 * s;
+        let pill = Rect::new(r.right() - 4.0 * s - w, r.y - 8.0 * s, w, 14.0 * s);
+        fill_round(pill, 7.0 * s, fill);
+        let baseline = pill.center().y + 0.36 * size;
+        text_centered(&fonts.body_bold, tag, pill.center().x, baseline, size, ink);
+    }
+}
+
+/// One ability as a parchment card: its name, the die that pays for it, what it does, and
+/// the key that picks it. Shared by the hand and the select screen. `state` lights a ready
+/// card, lights a chosen one brighter and tags it, dims one the selected die cannot pay for,
+/// and greys one with nothing in reach.
+pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, s: f32) {
+    let spread = match state {
+        AbilityState::Chosen => 22.0,
+        _ => 12.0,
+    };
+    let face = draw_card_face(r, state, spread * s, s);
     let pad = 7.0 * s;
     let inner_w = face.w - 2.0 * pad;
     let (rows, size) = fit_rows(&fonts.display, f.name, inner_w - 22.0 * s, 13.0 * s, 2);
@@ -2252,19 +2361,7 @@ pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts,
             faded(INK, 0.85),
         );
     }
-    let tag = match state {
-        AbilityState::TooLow => {
-            fill_round(r, rad, faded(FELT_DARK, 0.38));
-            None
-        }
-        AbilityState::NoTarget => {
-            fill_round(r, rad, Color::new(0.35, 0.36, 0.40, 0.3));
-            Some(("NO TARGET", INK, PARCHMENT))
-        }
-        AbilityState::Chosen => Some(("CHOSEN", GOLD, INK)),
-        AbilityState::NoDieSelected | AbilityState::Ready => None,
-    };
-    if let Some((tag, fill, ink)) = tag {
+    if let Some((tag, fill, ink)) = draw_card_shade(r, state, s) {
         let size = 10.0 * s;
         let w = text_width_in(&fonts.body_bold, tag, size) + 12.0 * s;
         let pill = Rect::new(r.center().x - w / 2.0, r.y - 8.0 * s, w, 16.0 * s);

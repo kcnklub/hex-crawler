@@ -234,6 +234,19 @@ impl Pointer {
         }
     }
 
+    /// Starts as if a finger had been used, for screenshots of the touch HUD.
+    pub fn touched(at: Vec2) -> Pointer {
+        Pointer {
+            touched: Some(at),
+            ..Pointer::new(at)
+        }
+    }
+
+    /// Whether a finger was the last input used. Moving the mouse ends it.
+    pub fn touching(&self) -> bool {
+        self.touched.is_some()
+    }
+
     pub fn step(&mut self, fingers: &[Finger], mouse: Vec2, mouse_clicked: bool) -> PointerFrame {
         let touch = self.gesture.step(fingers);
         if mouse != self.mouse || mouse_clicked {

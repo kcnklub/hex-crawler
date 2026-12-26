@@ -24,6 +24,7 @@ mod map;
 mod menu;
 mod negavolt;
 mod net;
+mod phone_hud;
 mod render;
 mod rng;
 mod roll_banner;
@@ -42,8 +43,8 @@ use encounter::{
     Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, stats,
 };
 use hud::{
-    ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
-    HudLayout, LogFeed, LogScroll, StatsPage, ability_states,
+    ABILITY_KEYS, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit, HudLayout, LogFeed,
+    LogScroll, StatsPage, ability_states,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -240,7 +241,12 @@ async fn play() {
     macroquad::rand::srand(clock());
     // A finger is read as a touch only, so landing one does not click before it can drag.
     simulate_mouse_with_touch(false);
-    let mut pointer = Pointer::new(mouse_position().into());
+    // `HEX_CRAWLER_TOUCH=1`: start as if a finger had been used, so a phone-sized window shows
+    // the phone HUD.
+    let mut pointer = match std::env::var("HEX_CRAWLER_TOUCH").is_ok() {
+        true => Pointer::touched(mouse_position().into()),
+        false => Pointer::new(mouse_position().into()),
+    };
     let probe = std::env::var("HEX_CRAWLER_PROBE")
         .ok()
         .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
@@ -880,8 +886,9 @@ async fn run_table(
                 return None;
             }
         }
+        let screen = vec2(screen_width(), screen_height());
         if in_play {
-            let tab = HudLayout::new(vec2(screen_width(), screen_height()), log_open)
+            let tab = HudLayout::for_input(screen, pointer.touching(), log_open)
                 .with_lift(lift)
                 .hit(cursor);
             let tab_clicked = clicked && tab == Some(HudHit::LogTab) && end == EndView::Banner;
@@ -889,7 +896,7 @@ async fn run_table(
                 log_open = !log_open;
             }
         }
-        let hud = HudLayout::new(vec2(screen_width(), screen_height()), log_open);
+        let hud = HudLayout::for_input(screen, pointer.touching(), log_open);
         let mut deal = false;
         let mut command = None;
         clear_background(SKY);
@@ -955,22 +962,13 @@ async fn run_table(
                 let cards = (drawn_encounter.shown_explorer())
                     .and_then(|e| stats(e.kind).loadout())
                     .map_or(0, |l| l.abilities().len());
-                let raise: Vec<bool> = (0..cards)
-                    .map(|i| {
-                        let state = states.get(i);
-                        hovered_card == Some(i)
-                            || state == Some(&AbilityState::Ready)
-                            || state == Some(&AbilityState::Chosen)
-                    })
-                    .collect();
+                let raise = hud.raised_cards(cards, &states, hovered_card);
                 // A screenshot is taken a few frames in, too soon for a card to finish rising.
                 match shot {
                     Some(_) => lift = HandLift::settled(&raise),
                     None => lift.step(&raise, get_frame_time()),
                 }
-                let hud = hud
-                    .with_lift(lift)
-                    .with_paying(pick.paying(encounter).len());
+                let hud = hud.with_lift(lift).with_paying(&pick.paying(encounter));
                 let framing = Framing::of(&encounter.board);
                 let framed = || OrbitCamera::framed(&framing, &encounter.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);

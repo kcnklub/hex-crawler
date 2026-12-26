@@ -12,6 +12,7 @@ use crate::ability::{Effect, MAX_ABILITIES, Target};
 use crate::attack::Chance;
 use crate::encounter::{AbilityUse, DESTINY_DICE, DieRef, Encounter, Turn, UnitId, stats};
 use crate::enemy::Card;
+use crate::phone_hud;
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
 use crate::stats::{Finished, Summary, Tally};
@@ -26,6 +27,11 @@ pub struct HudLayout {
     pub scale: f32,
     /// Text is never drawn smaller than this. 0 on the desktop.
     pub min_text: f32,
+    /// How far outside a die, card or tab a tap still counts. 0 on the desktop.
+    pub tap_margin: f32,
+    /// The scale of the units' nameplates, and of the log and its feed.
+    pub plate_scale: f32,
+    pub log_scale: f32,
     /// The part of the window the board is centred in.
     pub stage: Rect,
     /// The initiative strip across the top.
@@ -34,16 +40,18 @@ pub struct HudLayout {
     pub turns: TurnStrip,
     /// The player's hand along the bottom: medallion, dice, ability cards, Destiny and End.
     pub hand: Rect,
-    /// The active explorer's round portrait; the name and wound track sit under it.
+    /// The active explorer's round portrait.
     pub medallion: Rect,
+    /// Where the explorer's name and wounds go. `None` puts them under the portrait.
+    pub name: Option<Rect>,
     pub dice: [Rect; MAX_ACTION_DICE],
-    /// Where the ability cards go when tucked, mostly below the screen's bottom edge;
-    /// `ability_cards` deals them out across it and raises each by its lift.
-    pub cards: Rect,
+    pub cards: HandCards,
     /// The round's Destiny pool, above the End button.
     pub destiny: [Rect; DESTINY_DICE],
-    /// Baseline of the Destiny label, left edge of the tray.
+    /// Where the Destiny label starts, on its baseline, and where the count of Destiny dice
+    /// used ends on the same line.
     pub destiny_label: Vec2,
+    pub destiny_count_right: f32,
     pub end_button: Rect,
     /// The row of key caps over the board's bottom right, left of the log tab. `None` where
     /// there is no keyboard; every other key cap goes with it.
@@ -52,12 +60,50 @@ pub struct HudLayout {
     pub log_tab: Rect,
     /// The newest log lines float here, over the board's bottom left, bottom row last.
     pub feed: Rect,
+    pub feed_lines: usize,
     /// The open log drawer, where the wheel scrolls the log. `None` while it is closed.
     pub log: Option<Rect>,
     /// How far each ability card is raised this frame.
     pub lift: HandLift,
-    /// How many dice the pay banner offers; 0 while it is closed.
-    pub paying: usize,
+    /// The dice the pay banner offers, in its order. Empty while it is closed.
+    pub paying: [Option<DieRef>; MAX_ACTION_DICE + DESTINY_DICE],
+}
+
+/// Which arrangement of the HUD fits this window and the way it is being played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudForm {
+    Desktop,
+    /// A phone held upright.
+    Portrait,
+    /// A phone held sideways.
+    Landscape,
+}
+
+/// A touch screen whose short side is under this is a phone. The smallest tablets are 744.
+const MAX_PHONE_SHORT_SIDE: f32 = 540.0;
+
+impl HudForm {
+    /// `touching` when a finger was the last input used. A mouse keeps the desktop HUD at any
+    /// window size.
+    pub fn of(screen: Vec2, touching: bool) -> HudForm {
+        if !touching || screen.x.min(screen.y) >= MAX_PHONE_SHORT_SIDE {
+            HudForm::Desktop
+        } else if screen.y > screen.x {
+            HudForm::Portrait
+        } else {
+            HudForm::Landscape
+        }
+    }
+}
+
+/// How the hand shows the ability cards.
+#[derive(Clone, Copy, Debug)]
+pub enum HandCards {
+    /// Whole cards across this rect when tucked, mostly below the screen's bottom edge. They
+    /// rise over the board to be read.
+    Fan(Rect),
+    /// A small card per slot with its name and cost, which never moves.
+    Plaques { slots: [Rect; MAX_ABILITIES] },
 }
 
 /// Where a line of text starts, or ends when it is set from the right, and its font size.
@@ -73,9 +119,9 @@ pub struct TopText {
     pub round: TextSpot,
     pub threat: TextSpot,
     /// The gold line under the round.
-    pub rule_y: f32,
+    pub rule_y: Option<f32>,
     /// The right end of the line saying whose turn it is.
-    pub turn: TextSpot,
+    pub turn: Option<TextSpot>,
 }
 
 /// Where the initiative cards sit in the top bar.
@@ -104,8 +150,8 @@ pub enum HudHit {
     Chrome,
 }
 
-/// Log lines the feed shows at most, and the drawer's row height and header, at scale 1.
-pub const FEED_LINES: usize = 4;
+/// Log lines the feed keeps, and the drawer's row height and header, at scale 1.
+const FEED_LINES: usize = 4;
 const LOG_ROW: f32 = 21.0;
 const LOG_HEADER: f32 = 46.0;
 /// Widest and narrowest an ability card gets at scale 1. Below the narrowest they overlap.
@@ -120,6 +166,16 @@ const CARD_RAISED_GAP: f32 = 6.0;
 const HAND_H: f32 = 130.0;
 
 impl HudLayout {
+    /// The layout for this window. `touching` as for `HudForm::of`.
+    pub fn for_input(screen: Vec2, touching: bool, log_open: bool) -> HudLayout {
+        match HudForm::of(screen, touching) {
+            HudForm::Desktop => HudLayout::new(screen, log_open),
+            HudForm::Portrait => phone_hud::portrait(screen, log_open),
+            HudForm::Landscape => phone_hud::landscape(screen, log_open),
+        }
+    }
+
+    /// The desktop layout.
     pub fn new(screen: Vec2, log_open: bool) -> HudLayout {
         let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
         let m = 16.0 * s;
@@ -171,11 +227,11 @@ impl HudLayout {
                 at: vec2(left, 68.0 * s),
                 size: 14.0 * s,
             },
-            rule_y: 52.0 * s,
-            turn: TextSpot {
+            rule_y: Some(52.0 * s),
+            turn: Some(TextSpot {
                 at: vec2(screen.x - left, 40.0 * s),
                 size: 19.0 * s,
-            },
+            }),
         };
         let turns = TurnStrip {
             first: Rect::new(150.0 * s, 6.0 * s, 50.0 * s, 72.0 * s),
@@ -194,6 +250,9 @@ impl HudLayout {
             screen,
             scale: s,
             min_text: 0.0,
+            tap_margin: 0.0,
+            plate_scale: s,
+            log_scale: s,
             stage: Rect::new(
                 0.0,
                 top_bar.bottom(),
@@ -205,17 +264,20 @@ impl HudLayout {
             turns,
             hand,
             medallion,
+            name: None,
             dice,
-            cards,
+            cards: HandCards::Fan(cards),
             destiny,
             destiny_label: vec2(tray_x, y + 22.0 * s),
+            destiny_count_right: destiny[DESTINY_DICE - 1].right(),
             end_button,
             help: Some(help),
             log_tab,
             feed,
+            feed_lines: FEED_LINES,
             log: log_open.then_some(drawer),
             lift: HandLift::default(),
-            paying: 0,
+            paying: Default::default(),
         }
     }
 
@@ -228,25 +290,48 @@ impl HudLayout {
         HudLayout { lift, ..self }
     }
 
-    /// Opens the pay banner with `n` dice, or closes it with 0.
-    pub fn with_paying(self, n: usize) -> HudLayout {
-        HudLayout { paying: n, ..self }
+    /// Opens the pay banner with `dice`, or closes it with none.
+    pub fn with_paying(self, dice: &[DieRef]) -> HudLayout {
+        let mut paying = [None; MAX_ACTION_DICE + DESTINY_DICE];
+        for (slot, &die) in paying.iter_mut().zip(dice) {
+            *slot = Some(die);
+        }
+        HudLayout { paying, ..self }
     }
 
-    /// The pay banner: centred over the ability cards and above a raised one, so it covers
-    /// neither them nor the dice. A row of die buttons under its line of text.
+    /// The pay banner. Over a fan it is a row of die buttons under a line of text, centred over
+    /// the ability cards and above a raised one, so it covers neither them nor the dice. With
+    /// plaques it is a frame around the hand's own dice, and those are the buttons.
     pub fn pay_banner(&self) -> Option<PayBanner> {
-        let n = self.paying;
+        let paying = self.paying.iter().flatten();
+        let n = paying.clone().count();
         if n == 0 {
             return None;
         }
         let s = self.scale;
+        let cards = match self.cards {
+            HandCards::Fan(cards) => cards,
+            HandCards::Plaques { .. } => {
+                let (first, last) = (self.dice[0], self.destiny[DESTINY_DICE - 1]);
+                let out = 6.0 * s;
+                return Some(PayBanner {
+                    card: Rect::new(
+                        first.x - out,
+                        first.y - out,
+                        last.right() - first.x + 2.0 * out,
+                        last.bottom() - first.y + 2.0 * out,
+                    ),
+                    line_y: None,
+                    dice: paying.map(|&die| self.die(die)).collect(),
+                });
+            }
+        };
         let (die, gap, pad, line_h) = (44.0 * s, 10.0 * s, 14.0 * s, 26.0 * s);
         let row_w = n as f32 * die + (n - 1) as f32 * gap;
         let w = (row_w + 2.0 * pad).max(300.0 * s).min(self.screen.x);
         let h = pad + line_h + die + pad;
         let raised_top = self.screen.y - (CARD_RAISED_GAP + CARD_H) * s;
-        let x = (self.cards.center().x - w / 2.0).clamp(0.0, self.screen.x - w);
+        let x = (cards.center().x - w / 2.0).clamp(0.0, self.screen.x - w);
         let card = Rect::new(x, raised_top - 10.0 * s - h, w, h);
         let row_x = card.center().x - row_w / 2.0;
         let dice = (0..n)
@@ -257,11 +342,19 @@ impl HudLayout {
             .collect();
         Some(PayBanner {
             card,
-            line_y: card.y + pad + 0.7 * line_h,
+            line_y: Some(card.y + pad + 0.7 * line_h),
             dice,
         })
     }
 
+    fn die(&self, die: DieRef) -> Rect {
+        match die {
+            DieRef::Own(i) => self.dice[i],
+            DieRef::Destiny(i) => self.destiny[i],
+        }
+    }
+
+    /// The part of the window left for the 3D picture, between the bars.
     pub fn canvas(&self) -> Canvas {
         Canvas {
             size: self.screen,
@@ -269,14 +362,18 @@ impl HudLayout {
         }
     }
 
-    /// One rect per card in `lift`, left to right and centred in `cards`, each raised by its
+    /// One rect per card in `lift`. A fan's are left to right and centred, each raised by its
     /// lift. They share the room up to `MAX_CARD_W` each, and overlap once they would be
     /// narrower than `MIN_CARD_W`.
     pub fn ability_cards(&self) -> Vec<Rect> {
-        let raised_y = self.screen.y - CARD_RAISED_GAP * self.scale - self.cards.h;
-        let rise = self.cards.y - raised_y;
         let lifts = self.lift.0.iter().map_while(|&a| a);
-        deal_cards(self.cards, lifts.clone().count(), self.scale)
+        let tucked = match self.cards {
+            HandCards::Fan(cards) => cards,
+            HandCards::Plaques { slots } => return slots[..lifts.count()].to_vec(),
+        };
+        let raised_y = self.screen.y - CARD_RAISED_GAP * self.scale - tucked.h;
+        let rise = tucked.y - raised_y;
+        deal_cards(tucked, lifts.clone().count(), self.scale)
             .into_iter()
             .zip(lifts)
             .map(|(r, a)| Rect {
@@ -288,50 +385,79 @@ impl HudLayout {
 
     /// The ability card under `mouse`: the last drawn one whose rect, raised or tucked,
     /// contains it. Counting the tucked rect keeps a card raised while the cursor is below it.
+    /// A finger does not hover, so a plaque never is.
     pub fn hovered_card(&self, mouse: Vec2) -> Option<usize> {
+        let HandCards::Fan(cards) = self.cards else {
+            return None;
+        };
         let now = self.ability_cards();
-        let tucked = deal_cards(self.cards, now.len(), self.scale);
+        let tucked = deal_cards(cards, now.len(), self.scale);
         (0..now.len())
             .rev()
             .find(|&i| now[i].contains(mouse) || tucked[i].contains(mouse))
     }
 
+    /// Which ability cards rise to be read: the hovered one and those that can be played now.
+    /// Plaques never move.
+    pub fn raised_cards(
+        &self,
+        cards: usize,
+        states: &[AbilityState],
+        hovered: Option<usize>,
+    ) -> Vec<bool> {
+        let fan = matches!(self.cards, HandCards::Fan(_));
+        (0..cards)
+            .map(|i| {
+                let playable = matches!(
+                    states.get(i),
+                    Some(AbilityState::Ready | AbilityState::Chosen)
+                );
+                fan && (hovered == Some(i) || playable)
+            })
+            .collect()
+    }
+
     /// How many wrapped rows the open drawer shows under its header.
     pub fn log_rows(&self) -> usize {
         self.log.map_or(0, |r| {
-            ((r.h - LOG_HEADER * self.scale) / self.log_step()).max(0.0) as usize
+            ((r.h - self.log_header()) / self.log_step()).max(0.0) as usize
         })
     }
 
     pub fn log_step(&self) -> f32 {
-        LOG_ROW * self.scale
+        LOG_ROW * self.log_scale
     }
 
     pub fn log_header(&self) -> f32 {
-        LOG_HEADER * self.scale
+        LOG_HEADER * self.log_scale
     }
 
     pub fn hit(&self, mouse: Vec2) -> Option<HudHit> {
+        let near = |r: &Rect| {
+            let by = self.tap_margin;
+            Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by).contains(mouse)
+        };
         if let Some(banner) = self.pay_banner()
             && banner.card.contains(mouse)
         {
-            let die = banner.dice.iter().position(|r| r.contains(mouse));
+            let die = banner.dice.iter().position(near);
             return Some(die.map_or(HudHit::Chrome, HudHit::PayDie));
         }
-        if let Some(i) = self.dice.iter().position(|r| r.contains(mouse)) {
+        if let Some(i) = self.dice.iter().position(near) {
             return Some(HudHit::Die(DieRef::Own(i)));
         }
-        if let Some(i) = self.destiny.iter().position(|r| r.contains(mouse)) {
+        if let Some(i) = self.destiny.iter().position(near) {
             return Some(HudHit::Die(DieRef::Destiny(i)));
         }
+        // No margin here: a tap between two parts never ends the turn.
         if self.end_button.contains(mouse) {
             return Some(HudHit::EndButton);
         }
         // Drawn over the log tab and the drawer, so a raised card takes the click.
-        if let Some(i) = self.ability_cards().iter().rposition(|r| r.contains(mouse)) {
+        if let Some(i) = self.ability_cards().iter().rposition(near) {
             return Some(HudHit::Card(i));
         }
-        if self.log_tab.contains(mouse) {
+        if near(&self.log_tab) {
             return Some(HudHit::LogTab);
         }
         if self.log.is_some_and(|r| r.contains(mouse)) {
@@ -589,11 +715,11 @@ pub struct Banner {
 }
 
 /// The banner that asks which die pays for the card-first pick: its card, the baseline of its
-/// line of text, and one button per die.
+/// line of text if it has one, and one button per die.
 #[derive(Clone, Debug)]
 pub struct PayBanner {
     pub card: Rect,
-    pub line_y: f32,
+    pub line_y: Option<f32>,
     pub dice: Vec<Rect>,
 }
 
@@ -1434,7 +1560,7 @@ mod tests {
         );
         assert_eq!(pick.paying(&encounter)[..4], [0, 1, 2, 3].map(DieRef::Own));
 
-        let hud = hud.with_paying(pick.paying(&encounter).len());
+        let hud = hud.with_paying(&pick.paying(&encounter));
         let banner = hud.pay_banner().unwrap();
         let (pick, command) = click_at(pick, &encounter, &hud, banner.dice[2].center());
         assert_eq!(pick, CardPick::None);
@@ -1520,8 +1646,12 @@ mod tests {
             let raised = HudLayout::new(vec2(w, h), false)
                 .with_lift(HandLift::settled(&[true; MAX_ABILITIES]));
             assert!(raised.pay_banner().is_none());
-            for n in 1..=MAX_ACTION_DICE + DESTINY_DICE {
-                let l = raised.with_paying(n);
+            let dice: Vec<DieRef> = (0..MAX_ACTION_DICE)
+                .map(DieRef::Own)
+                .chain((0..DESTINY_DICE).map(DieRef::Destiny))
+                .collect();
+            for n in 1..=dice.len() {
+                let l = raised.with_paying(&dice[..n]);
                 let b = l.pay_banner().unwrap();
                 assert_eq!(b.dice.len(), n);
                 let stage = l.canvas().stage;
@@ -1839,7 +1969,10 @@ mod tests {
             for r in &rects {
                 assert!(inside(l.hand, *r), "{w}x{h} {r:?} in the hand");
             }
-            rects.push(l.cards);
+            let HandCards::Fan(cards) = l.cards else {
+                panic!("the desktop deals a fan")
+            };
+            rects.push(cards);
             for (i, a) in rects.iter().enumerate() {
                 for b in &rects[i + 1..] {
                     assert!(a.intersect(*b).is_none(), "{w}x{h}: {a:?} overlaps {b:?}");
