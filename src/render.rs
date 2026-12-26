@@ -2,6 +2,7 @@
 //! rules from `encounter`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -13,18 +14,18 @@ use crate::ability::{
 };
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::attack::{Dice, Outcome};
+use crate::board_model::BoardModel;
 use crate::encounter::{
     AbilityUse, DESTINY_DICE, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
     Throw, Turn, Unit, UnitId, stats,
 };
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
-use crate::floor::{FLOOR_TOP, FloorModels};
+use crate::floor::FLOOR_TOP;
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
 };
-use crate::lighting::Lighting;
 use crate::menu::{
     Field, JoinRow, LobbyLayout, Menu, MenuHit, MenuLayout, PartyMode, PartyPick, SelectHit,
     SelectLayout,
@@ -37,9 +38,8 @@ use crate::stats::{Ending, Finished, KindTally, Tally};
 use crate::table::Control;
 use crate::view::{
     Canvas, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing, placements,
-    screen_right, wall_span, world_of,
+    screen_right, world_of,
 };
-use crate::walls::WallModels;
 
 /// Unit art by label. Drawn from the art compiled into the exe, or from the PNGs in
 /// `HEX_CRAWLER_ART_DIR` when it is set. A missing or unreadable file there leaves no entry,
@@ -149,10 +149,6 @@ pub fn text_width_in(font: &Font, text: &str, size: f32) -> f32 {
 
 const HINT_Y: f32 = FLOOR_TOP + 0.012; // every flat overlay sits at or above this
 
-const WALL: Color = Color::new(0.47, 0.42, 0.35, 1.0);
-const WALL_TOP: Color = Color::new(0.70, 0.64, 0.53, 1.0);
-const WALL_HEIGHT: f32 = 0.16;
-const WALL_THICK: f32 = 0.10 * HEX_R;
 const MOVE_HINT: Color = Color::new(0.30, 0.80, 0.45, 0.55);
 const ATTACK_HINT: Color = Color::new(1.0, 0.80, 0.20, 1.0);
 const HEAL_HINT: Color = Color::new(0.25, 0.85, 0.80, 1.0);
@@ -206,44 +202,6 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
     });
 }
 
-/// A lit-material vertex that never glows. `normal` points out of the surface.
-fn lit_vertex(at: Vec3, normal: Vec3, color: Color) -> Vertex {
-    Vertex {
-        position: at,
-        uv: Vec2::ZERO,
-        color: color.into(),
-        normal: normal.extend(0.0),
-    }
-}
-
-/// A low box along a cover edge, each face with its own flat normal for the lit material.
-fn draw_wall(from: Vec3, to: Vec3) {
-    let along = (to - from).normalize();
-    let across = vec3(-along.z, 0.0, along.x) * (WALL_THICK / 2.0);
-    let corner_overlap = along * WALL_THICK / 2.0;
-    let (start, end) = (from - corner_overlap, to + corner_overlap);
-    let footprint = [start - across, start + across, end + across, end - across];
-    let middle = (start + end) / 2.0;
-    let up = vec3(0.0, WALL_HEIGHT, 0.0);
-    let mut vertices: Vec<Vertex> = Vec::new();
-    let mut indices: Vec<u16> = Vec::new();
-    for i in 0..4 {
-        let (a, b) = (footprint[i], footprint[(i + 1) % 4]);
-        let n = ((a + b) / 2.0 - middle).normalize();
-        let k = vertices.len() as u16;
-        vertices.extend([a, b, b + up, a + up].map(|p| lit_vertex(p, n, WALL)));
-        indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
-    }
-    let k = vertices.len() as u16;
-    vertices.extend(footprint.map(|p| lit_vertex(p + up, Vec3::Y, WALL_TOP)));
-    indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: None,
-    });
-}
-
 fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     draw_cylinder_ex(
         vec3(centre.x, y, centre.z),
@@ -259,33 +217,28 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     );
 }
 
-/// The meshes and lit materials the 3D pass draws with, loaded once.
+/// The meshes and shaders the 3D pass draws with, loaded once.
 pub struct Scenery {
-    floor: FloorModels,
-    walls: WallModels,
-    lighting: Lighting,
+    board: RefCell<BoardModel>,
     sky: Sky,
 }
 
 impl Scenery {
     pub fn load() -> Scenery {
         Scenery {
-            floor: FloorModels::load(),
-            walls: WallModels::load(),
-            lighting: Lighting::load(),
+            board: RefCell::new(BoardModel::load()),
             sky: Sky::load(),
         }
     }
 }
 
-/// Pass 1, under `set_camera(view)`. Draws the sky behind everything, then solid things
-/// (floor, cover, walls), then see-through things (hints, shadows, rings), because everything
-/// writes the depth buffer and a see-through mark drawn early would hide what is behind it.
-/// The solid things use the lit material, the rest do not.
+/// Pass 1, under `set_camera(view)`. Draws solid things (floor, cover, walls), then the sky
+/// where they leave gaps, so no pixel pays for both. See-through things (hints, shadows, rings)
+/// come last, because everything else writes the depth buffer and a see-through mark drawn early
+/// would hide what is behind it.
 pub fn draw_world(
     encounter: &Encounter,
     scenery: &Scenery,
-    focus: Vec3,
     uses: &[AbilityUse],
     hover: Option<Pick>,
     art: &Art,
@@ -296,21 +249,8 @@ pub fn draw_world(
         sides: 6,
         ..Default::default()
     };
-    let Scenery {
-        floor,
-        walls,
-        lighting,
-        sky,
-    } = scenery;
-    sky.draw(view);
-    lighting.begin(encounter, focus);
-    floor.draw(encounter, lighting);
-    for e in encounter.board.cover_edges() {
-        let (from, to) = wall_span(e);
-        draw_wall(from, to);
-    }
-    walls.draw(encounter, lighting);
-    lighting.end();
+    (scenery.board.borrow_mut()).draw(&encounter.board, view.matrix());
+    scenery.sky.draw(view);
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
     let abilities = encounter

@@ -1,80 +1,52 @@
-//! Draws a Blackstone wall model on every blocked hex. All the copies are merged into a few
-//! large meshes, rebuilt only when the blocked hexes change.
+//! A Blackstone wall model on every blocked hex, and the cyan light each one gives off.
 
-use std::cell::RefCell;
 use std::f32::consts::PI;
 
-use macroquad::prelude::*;
+use macroquad::math::{Quat, Vec3, Vec4, vec3, vec4};
 
-use crate::baked::{Chunks, Glb, Source, hash, mipmapped_texture};
-use crate::board::Terrain;
-use crate::encounter::Encounter;
+use crate::assets;
+use crate::baked::{Chunks, Glb, Paint, Source, hash};
+use crate::board::{Board, Terrain};
 use crate::hex::Hex;
-use crate::lighting::{Emitter, Lighting};
 use crate::view::world_of;
 
 /// Colour and strength of the glowing parts of each wall, the same cyan as the wall lights.
-const GLOW_COLOR: Color = Color::new(0.3, 0.85, 1.0, 1.0);
+const GLOW_COLOR: Vec3 = vec3(0.3, 0.85, 1.0);
 const GLOW: f32 = 0.6;
 
-const MODELS: [Emitter; 2] = [Emitter::Lattice, Emitter::Sentinel];
-
-struct Model {
-    source: Source,
-    emitter: Emitter,
-    chunks: Chunks,
-}
-
 pub struct WallModels {
-    models: RefCell<Vec<Model>>,
-    built_for: RefCell<Vec<Hex>>,
+    /// Lattice, then Sentinel, in the order `pick` numbers them.
+    models: [(Source, Chunks); 2],
 }
 
 impl WallModels {
     pub fn load() -> WallModels {
-        let mut models = Vec::new();
-        for emitter in MODELS {
-            let glb = Glb::parse(emitter.model().expect("wall model"));
-            let source = glb.meshes().into_values().next().expect("wall mesh");
-            let chunks = Chunks::new(mipmapped_texture(glb.albedo()));
-            models.push(Model {
-                source,
-                emitter,
-                chunks,
-            });
-        }
         WallModels {
-            models: RefCell::new(models),
-            built_for: RefCell::new(Vec::new()),
+            models: [assets::WALL_LATTICE, assets::WALL_SENTINEL].map(|bytes| {
+                let glb = Glb::parse(bytes);
+                let source = glb.meshes().into_values().next().expect("wall mesh");
+                (source, Chunks::textured(&glb))
+            }),
         }
     }
 
-    /// Draws a wall on every blocked hex, rebuilding the merged meshes only when the blocked
-    /// hexes change. Leaves the plain material selected.
-    pub fn draw(&self, encounter: &Encounter, lighting: &Lighting) {
-        let blocked: Vec<Hex> = encounter
-            .board
-            .cells()
-            .filter(|(_, c)| c.terrain == Terrain::Blocked)
-            .map(|(h, _)| h)
-            .collect();
-        if *self.built_for.borrow() != blocked {
-            let mut models = self.models.borrow_mut();
-            for m in models.iter_mut() {
-                m.chunks.clear();
-            }
-            for &h in &blocked {
+    /// Stands a wall on every blocked hex of `board`.
+    pub fn build(&mut self, board: &Board, lights: &[(Vec4, Vec4)]) {
+        for (h, cell) in board.cells() {
+            if cell.terrain == Terrain::Blocked {
                 let (kind, turn) = pick(h);
-                let m = &mut models[kind];
-                m.chunks.add(&m.source, world_of(h), turn, GLOW_COLOR, GLOW);
+                let (source, chunks) = &mut self.models[kind];
+                let paint = Paint::glowing(GLOW_COLOR, GLOW);
+                chunks.add(source, world_of(h), turn, paint, lights);
             }
-            *self.built_for.borrow_mut() = blocked;
         }
-        for m in self.models.borrow().iter() {
-            lighting.use_emitter(m.emitter);
-            m.chunks.draw();
+        for (_, chunks) in &mut self.models {
+            chunks.upload();
         }
-        lighting.use_emitter(Emitter::Plain);
+    }
+
+    pub fn chunks(&self) -> impl Iterator<Item = &Chunks> {
+        self.models.iter().map(|(_, chunks)| chunks)
     }
 }
 
@@ -88,11 +60,10 @@ fn pick(h: Hex) -> (usize, Quat) {
 /// A cyan light inside each Lattice crystal's core and just in front of each Sentinel's lens,
 /// so the floor and nearby pieces pick up their glow. Each light is (position, with radius in
 /// w) and (colour, with brightness in w).
-pub fn wall_lights(encounter: &Encounter) -> Vec<(Vec4, Vec4)> {
+pub fn wall_lights(board: &Board) -> Vec<(Vec4, Vec4)> {
     const CRYSTAL_CORE: Vec3 = vec3(0.0, 0.7, 0.0);
     const SENTINEL_EYE: Vec3 = vec3(0.0, 0.95, 0.7);
-    encounter
-        .board
+    board
         .cells()
         .filter(|(_, c)| c.terrain == Terrain::Blocked)
         .map(|(h, _)| {
