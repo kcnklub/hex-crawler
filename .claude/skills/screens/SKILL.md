@@ -77,11 +77,19 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
   d20 wound save, `reroll` is a d8 miss and its re-roll, and `defence` is a d8 crit that the
   explorer's d8 defence of 6 turns into a wound. The first die tumbles from 0.2 to 1.0
   seconds, and each later one starts 1.15 seconds after the one before. The game itself is
-  unchanged. Export it before `scripts/screens.sh`.
-- `HEX_CRAWLER_ATTACK=<seconds>[,<face>]` has the active explorer, else the first one, strike
-  the closest enemy with its first attack on the first play frame, in reach or not, every die
-  showing `face` (6 if left out). The clock then stops `seconds` into that strike's roll
-  banner. Unlike `HEX_CRAWLER_STRIKE` the strike is real, so a shot at 0.6 shows the board
-  before the die lands and one at 1.5 shows the wound. Export it before `scripts/screens.sh`.
+  unchanged, so there is no close-up. Export it before `scripts/screens.sh`.
+- `HEX_CRAWLER_ATTACK=<seconds>[,<faces>[,enemy]]` has the active explorer, else the first one,
+  strike the closest enemy with its first attack on the first play frame, in reach or not. With
+  `enemy` that enemy strikes the explorer instead. An attacker with a melee weapon is first put
+  next to its victim, so `enemy` picks an explorer with a free hex beside them. `faces` is what the dice show in the order they are rolled, split by `:`,
+  the last one repeating (`6` if left out): `5:1` is an attack roll of 5 and then a defence roll or
+  wound save of 1. The clock then stops `seconds` into that strike's roll banner. Unlike
+  `HEX_CRAWLER_STRIKE` the strike is real, so with `--seed 2` a shot at 0.6 shows the
+  board before the die lands and one at 1.5 shows the wound. Export it before `scripts/screens.sh`.
+  The close-up runs on the same clock. The camera is all the way in from 0.65. With one die
+  thrown the blow lands at 1.1, its effect is over at 1.75, and the camera goes back from 1.85 to
+  2.15; each further throw adds 1.15 to those. Shoot 0.02 to 0.45 after the blow to see an effect.
+  With `--seed 1`, these show each result: `1` dodged, `6:6:3` wounded, `6:6:20` saved, `12:12:3`
+  destroyed, `5:5,enemy` blocked, `8:1,enemy` a crit.
 - `HEX_CRAWLER_STATS_DIR=<dir>` saves each finished game's stats file in `<dir>` instead of
   `hex-crawler-stats/` beside the executable.

@@ -42,8 +42,8 @@ mod walls;
 use attack::{ActionDie, Outcome};
 use close_up::CloseUp;
 use encounter::{
-    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, StrikeResult, Throw, Unit,
-    stats,
+    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Role, Side, Strike, StrikeResult, Throw,
+    Unit, stats,
 };
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
@@ -528,7 +528,13 @@ const RIGHT_CLICK_SLOP_PX: f32 = 4.0;
 
 /// `HEX_CRAWLER_SHOT=<path.png>`: save the screen as drawn so far, HUD included, then quit.
 fn save_shot(path: &str) -> ! {
-    get_screen_data().export_png(path);
+    let mut screen = get_screen_data();
+    // Drawing see-through shapes lowers the screen's own alpha, which the window ignores but an
+    // image viewer would not.
+    for pixel in screen.get_image_data_mut() {
+        pixel[3] = 255;
+    }
+    screen.export_png(path);
     std::process::exit(0);
 }
 
@@ -739,59 +745,95 @@ fn strike_hook() -> Option<(Strike, f64)> {
     Some((sample, seconds))
 }
 
-/// `HEX_CRAWLER_ATTACK=<seconds>[,<face>]`: on the first play frame the active explorer, else
-/// the first one, strikes the closest enemy with its first attack, in reach or not, every die
-/// showing `face` (6 if left out). The clock then stops `seconds` into that strike's roll
-/// banner, for screenshots of the board while the dice roll and after they land.
-fn attack_hook() -> Option<(f64, u8)> {
-    let hook = std::env::var("HEX_CRAWLER_ATTACK").ok()?;
-    let usage = "HEX_CRAWLER_ATTACK=<seconds>[,<face>]";
-    let (seconds, face) = hook.split_once(',').unwrap_or((&hook, "6"));
-    Some((
-        seconds.trim().parse().expect(usage),
-        face.trim().parse().expect(usage),
-    ))
+/// What `HEX_CRAWLER_ATTACK` asks for.
+#[derive(Clone, Debug, PartialEq)]
+struct AttackHook {
+    /// How far into the strike the clock stops.
+    seconds: f64,
+    /// What each die shows, in the order they are rolled. The last one repeats.
+    faces: Vec<u8>,
+    /// Whether the enemy strikes the explorer and not the other way round.
+    by_enemy: bool,
 }
 
-/// Every roll comes up `face`.
-struct Always(u8);
+/// `<seconds>[,<faces>[,enemy]]`, faces split by `:`, as `HEX_CRAWLER_ATTACK` takes.
+fn parse_attack_hook(s: &str) -> Option<AttackHook> {
+    let mut parts = s.split(',').map(str::trim);
+    let seconds = parts.next()?.parse().ok()?;
+    let faces = (parts.next().unwrap_or("6").split(':'))
+        .map(|face| face.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    let by_enemy = match parts.next() {
+        None => false,
+        Some("enemy") => true,
+        Some(_) => return None,
+    };
+    parts.next().is_none().then_some(AttackHook {
+        seconds,
+        faces,
+        by_enemy,
+    })
+}
 
-impl rng::Rng for Always {
+/// Rolls these faces in order, then the last one for ever.
+struct Faces(std::collections::VecDeque<u8>);
+
+impl rng::Rng for Faces {
     fn below(&mut self, n: u32) -> u32 {
-        (self.0 as u32).clamp(1, n) - 1
+        let face = match self.0.len() {
+            0 | 1 => self.0.front().copied(),
+            _ => self.0.pop_front(),
+        };
+        (face.unwrap_or(1) as u32).clamp(1, n) - 1
     }
 }
 
-fn strike_closest_enemy(encounter: &mut Encounter, face: u8) {
-    let explorer = |id| view::is_explorer(encounter, id);
-    let attacker = (encounter.active_unit().filter(|&id| explorer(id)))
-        .or_else(|| {
-            encounter
-                .units
-                .iter()
-                .map(|u| u.id)
-                .find(|&id| explorer(id))
-        })
-        .and_then(|id| encounter.unit(id))
-        .expect("an explorer");
-    let (id, pos) = (attacker.id, attacker.pos);
-    let attack = (stats(attacker.kind).loadout().into_iter())
-        .flat_map(|l| l.abilities())
-        .find_map(|a| match a.effect {
-            ability::Effect::Attack(attack) => Some(attack),
-            _ => None,
-        })
-        .expect("an explorer with an attack");
-    let (distance, victim) = (encounter.units.iter())
-        .filter(|u| !explorer(u.id))
-        .map(|u| (u.pos.distance(pos), u.id))
-        .min()
+/// `HEX_CRAWLER_ATTACK`, for screenshots of a strike: the active explorer, else the first one,
+/// strikes the closest enemy with its first attack, or with `enemy` that enemy strikes it. The
+/// attack is made in reach or not, but a melee attacker is first put next to its victim, so with
+/// `enemy` an explorer with no free hex beside them is passed over.
+fn strike_for_hook(encounter: &mut Encounter, hook: &AttackHook) {
+    let is_explorer = |u: &&Unit| view::is_explorer(encounter, u.id);
+    let room_beside = |hex: hex::Hex| {
+        (hex.neighbors().into_iter())
+            .filter(|&h| encounter.board.terrain(h) == Some(board::Terrain::Open))
+            .find(|&h| encounter.units.iter().all(|u| u.pos != h))
+    };
+    let active = encounter.active_unit().and_then(|id| encounter.unit(id));
+    let explorer = (active.into_iter().chain(&encounter.units))
+        .filter(is_explorer)
+        .find(|u| !hook.by_enemy || room_beside(u.pos).is_some())
+        .expect("an explorer to strike or be struck");
+    let enemy = (encounter.units.iter())
+        .filter(|u| !is_explorer(u))
+        .min_by_key(|u| (u.pos.distance(explorer.pos), u.id))
         .expect("an enemy");
-    let dice = (0..=distance)
+    let (by, at) = match hook.by_enemy {
+        true => (enemy, explorer),
+        false => (explorer, enemy),
+    };
+    let attack = match stats(by.kind).role {
+        Role::Enemy(card) => card.weapon.attack(encounter.threat),
+        Role::Explorer { loadout, .. } => (loadout.abilities().iter())
+            .find_map(|a| match a.effect {
+                ability::Effect::Attack(attack) => Some(attack),
+                _ => None,
+            })
+            .expect("an explorer with an attack"),
+    };
+    let (attacker, victim, victim_hex) = (by.id, at.id, at.pos);
+    let mut from = by.pos;
+    if attack.table.max_distance() == attack::Reach::Hexes(1) && from.distance(victim_hex) != 1 {
+        from = room_beside(victim_hex).expect("room next to the victim");
+    }
+    let moved = encounter.units.iter_mut().find(|u| u.id == attacker);
+    moved.expect("the attacker").pos = from;
+    let dice = (0..=from.distance(victim_hex))
         .rev()
         .find_map(|d| attack.table.dice_at(d))
         .expect("dice at some distance");
-    encounter.strike(id, victim, attack, dice, false, &mut Always(face));
+    let mut faces = Faces(hook.faces.iter().copied().collect());
+    encounter.strike(attacker, victim, attack, dice, false, &mut faces);
 }
 
 /// One table, from its first frame until Esc (`None`) or the table ending (`Some(why)`).
@@ -842,7 +884,9 @@ async fn run_table(
     let mut feed = LogFeed::default();
     let mut banner = RollBanner::default();
     let strike_hook = strike_hook();
-    let attack_hook = attack_hook();
+    let attack_hook = std::env::var("HEX_CRAWLER_ATTACK").ok().map(|s| {
+        parse_attack_hook(&s).expect("HEX_CRAWLER_ATTACK=<seconds>[,<face>[:<face>...][,enemy]]")
+    });
     // The clock the attack hook holds still.
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
@@ -1144,15 +1188,15 @@ async fn run_table(
             }
         }
         last_mouse = mouse;
-        if let Some((seconds, face)) = attack_hook
+        if let Some(hook) = &attack_hook
             && play_frames == 1
             && held.is_none()
             && let Some(encounter) = session.solo_encounter_mut()
         {
-            strike_closest_enemy(encounter, face);
+            strike_for_hook(encounter, hook);
             let now = get_time();
             banner.update(&encounter.strikes, now);
-            held = Some(now + seconds);
+            held = Some(now + hook.seconds);
         }
         if let Some(command) = command {
             session.submit(command);
@@ -1196,6 +1240,26 @@ mod tests {
         assert_eq!(parse_card_hook(" 2,target"), Some((2, true)));
         for bad in ["", "x", "1,hex", "1,"] {
             assert_eq!(parse_card_hook(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn attack_hook_parses_seconds_then_faces_then_the_enemy_striking() {
+        let hook = |seconds, faces: &[u8], by_enemy| {
+            Some(AttackHook {
+                seconds,
+                faces: faces.to_vec(),
+                by_enemy,
+            })
+        };
+        assert_eq!(parse_attack_hook("1.5"), hook(1.5, &[6], false));
+        assert_eq!(parse_attack_hook("0.6,2"), hook(0.6, &[2], false));
+        assert_eq!(
+            parse_attack_hook(" 2, 5:1 ,enemy"),
+            hook(2.0, &[5, 1], true)
+        );
+        for bad in ["", "x", "1,", "1,6:", "1,6,foe", "1,6,enemy,1", "1,enemy"] {
+            assert_eq!(parse_attack_hook(bad), None, "{bad:?}");
         }
     }
 

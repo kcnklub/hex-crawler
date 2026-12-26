@@ -41,6 +41,13 @@ The browser version shows no on-screen keyboard, so a tablet can't type a name o
 It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't join
 one.
 
+## Close-ups
+
+When a unit attacks, the view moves in on its target while the dice roll, shows whether the blow
+was dodged, blocked, saved or a wound, and moves back to where you had it. To skip it, click or tap
+the board or move the camera. That also skips the close-ups of any attacks still waiting to play;
+their dice still roll. You can click your dice, cards and buttons during a close-up as usual.
+
 ## Destiny dice
 
 At the start of each round the explorers roll five dice. Every die showing a number that came
