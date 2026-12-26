@@ -1,5 +1,6 @@
 //! Immediate-mode drawing. No decisions live here: positions come from `view`, rects from `hud`,
-//! rules from `encounter`. Three passes per frame: 3D world, projected nameplates, 2D HUD.
+//! rules from `encounter`. Up to four passes per frame: 3D world, projected nameplates, the
+//! close-up of a strike while one plays, 2D HUD.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -13,6 +14,8 @@ use crate::ability::{
 };
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::attack::{Dice, Outcome};
+use crate::close_up::CloseUp;
+use crate::effects::{Blow, EffectLight};
 use crate::encounter::{
     AbilityUse, DESTINY_DICE, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
     Throw, Turn, Unit, UnitId, stats,
@@ -36,8 +39,8 @@ use crate::sky::Sky;
 use crate::stats::{Ending, Finished, KindTally, Tally};
 use crate::table::Control;
 use crate::view::{
-    Canvas, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing, placements,
-    screen_right, wall_span, world_of,
+    Canvas, CloseLook, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing,
+    placements, screen_right, wall_span, world_of,
 };
 use crate::walls::WallModels;
 
@@ -48,6 +51,8 @@ use crate::walls::WallModels;
 pub struct Art {
     portraits: std::collections::HashMap<&'static str, Texture2D>,
     figures: std::collections::HashMap<&'static str, Texture2D>,
+    /// How tall each figure stands on its card, as a part of the card's height.
+    figure_heights: std::collections::HashMap<&'static str, f32>,
 }
 
 impl Art {
@@ -77,6 +82,9 @@ impl Art {
                         let t = Texture2D::from_image(&image);
                         t.set_filter(FilterMode::Linear);
                         map.insert(e.label, t);
+                        if suffix == "figure" {
+                            art.figure_heights.insert(e.label, figure_height(&image));
+                        }
                     }
                     Err(err) => eprintln!(
                         "bad {} {suffix} art ({err}), using the roster colour",
@@ -87,6 +95,13 @@ impl Art {
         }
         art
     }
+}
+
+/// How much of `image`, up from its bottom edge, the figure on it takes.
+fn figure_height(image: &Image) -> f32 {
+    let pixels = image.get_image_data();
+    let first = pixels.iter().position(|p| p[3] > 128).unwrap_or(0);
+    1.0 - (first / image.width().max(1)) as f32 / image.height().max(1) as f32
 }
 
 /// The bundled fonts, loaded once. Text drawn without one uses macroquad's built-in font.
@@ -265,6 +280,7 @@ pub struct Scenery {
     walls: WallModels,
     lighting: Lighting,
     sky: Sky,
+    effects: EffectLight,
 }
 
 impl Scenery {
@@ -274,6 +290,7 @@ impl Scenery {
             walls: WallModels::load(),
             lighting: Lighting::load(),
             sky: Sky::load(),
+            effects: EffectLight::load(),
         }
     }
 }
@@ -281,13 +298,16 @@ impl Scenery {
 /// Pass 1, under `set_camera(view)`. Draws the sky behind everything, then solid things
 /// (floor, cover, walls), then see-through things (hints, shadows, rings), because everything
 /// writes the depth buffer and a see-through mark drawn early would hide what is behind it.
-/// The solid things use the lit material, the rest do not.
+/// The solid things use the lit material, the rest do not. Units in `hidden` are left out, for
+/// `draw_close_up` to draw.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_world(
     encounter: &Encounter,
     scenery: &Scenery,
     focus: Vec3,
     uses: &[AbilityUse],
     hover: Option<Pick>,
+    hidden: &[UnitId],
     art: &Art,
     view: &View,
 ) {
@@ -301,6 +321,7 @@ pub fn draw_world(
         walls,
         lighting,
         sky,
+        effects: _,
     } = scenery;
     sky.draw(view);
     lighting.begin(encounter, focus);
@@ -335,7 +356,8 @@ pub fn draw_world(
             );
         }
     }
-    let placed = placements(encounter);
+    let mut placed = placements(encounter);
+    placed.retain(|p| !hidden.contains(&p.id));
     let active = encounter.active_unit();
     for p in &placed {
         let (g, r) = (p.base, p.radius);
@@ -378,9 +400,7 @@ pub fn draw_world(
     cards.sort_by(|a, b| b.base.distance(eye).total_cmp(&a.base.distance(eye)));
     for p in cards {
         let kind = encounter.unit(p.id).unwrap().kind;
-        let label = stats(kind).label;
-        let color = kind_color(kind);
-        draw_card(p, art.figures.get(label), color, eye);
+        draw_card(p, kind, art, eye, &CardLook::default());
     }
 }
 
@@ -397,7 +417,36 @@ fn quad(corners: [Vec3; 4], uvs: [Vec2; 4], color: Color, texture: Option<Textur
     });
 }
 
-fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3) {
+/// How a card differs from one just standing there.
+struct CardLook {
+    /// Multiplies the card's colours; its alpha makes the whole card see-through.
+    tint: Color,
+    /// How far its top edge is pushed over.
+    lean: Vec3,
+    /// How far it has come apart, from 0 whole to 1 gone.
+    broken: f32,
+    /// Which way its pieces fly.
+    blown: Vec3,
+}
+
+impl Default for CardLook {
+    fn default() -> CardLook {
+        CardLook {
+            tint: WHITE,
+            lean: Vec3::ZERO,
+            broken: 0.0,
+            blown: Vec3::ZERO,
+        }
+    }
+}
+
+fn draw_card(p: &Placement, kind: Kind, art: &Art, eye: Vec3, look: &CardLook) {
+    let figure = art.figures.get(stats(kind).label);
+    let tinted = |c: Color| {
+        let t = look.tint;
+        Color::new(c.r * t.r, c.g * t.g, c.b * t.b, c.a * t.a)
+    };
+    let color = tinted(kind_color(kind));
     let base = p.base + vec3(0.0, HINT_Y + 0.01, 0.0);
     flat_ring(
         p.base,
@@ -405,7 +454,7 @@ fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3)
         0.9 * p.radius,
         24,
         HINT_Y + 0.008,
-        color,
+        faded(color, 1.0 - look.broken),
     );
     let f = facing(base, eye);
     let height = card_height(p.radius);
@@ -414,7 +463,7 @@ fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3)
         None => p.radius,
     };
     let right = screen_right(f) * half_width;
-    let up = vec3(0.0, height, 0.0);
+    let up = vec3(0.0, height, 0.0) + look.lean;
     let corners = [
         base - right + up,
         base + right + up,
@@ -427,10 +476,15 @@ fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3)
         vec2(1.0, 1.0),
         vec2(0.0, 1.0),
     ];
+    if look.broken > 0.0 {
+        let paint = figure.map_or(color, |_| look.tint);
+        draw_broken_card(corners, paint, figure, look);
+        return;
+    }
     match figure {
-        Some(t) => quad(corners, uvs, WHITE, Some(t.clone())),
+        Some(t) => quad(corners, uvs, look.tint, Some(t.clone())),
         None => {
-            let dark = Color::new(color.r * 0.4, color.g * 0.4, color.b * 0.4, 1.0);
+            let dark = Color::new(color.r * 0.4, color.g * 0.4, color.b * 0.4, color.a);
             quad(corners, uvs, dark, None);
             let inset = |c: Vec3, sx: f32, sy: f32| c + right * 0.12 * sx + up * 0.08 * sy;
             let inner = [
@@ -442,6 +496,53 @@ fn draw_card(p: &Placement, figure: Option<&Texture2D>, color: Color, eye: Vec3)
             let nudge = f * 0.002;
             quad(inner.map(|c| c + nudge), uvs, color, None);
         }
+    }
+}
+
+/// A card coming apart: cut into small squares that crumble from the struck side across, each
+/// flying off the way of the blow as it fades.
+fn draw_broken_card(corners: [Vec3; 4], paint: Color, figure: Option<&Texture2D>, look: &CardLook) {
+    const PIECES: u64 = 14;
+    let [top_left, top_right, _, bottom_left] = corners;
+    let (across, down) = (top_right - top_left, bottom_left - top_left);
+    let height = down.length();
+    let from_right = across.dot(look.blown) < 0.0;
+    let step = 1.0 / PIECES as f32;
+    for n in 0..PIECES * PIECES {
+        let (column, row) = (n % PIECES, n / PIECES);
+        let (u, v) = (column as f32 * step, row as f32 * step);
+        let random = |k: u64| (roll_banner::mixed(n * 7 + k + 1) % 1000) as f32 / 1000.0;
+        let far_side = if from_right { 1.0 - u } else { u };
+        let starts = 0.5 * far_side + 0.2 * random(0);
+        let gone = ((look.broken - starts) / 0.3).clamp(0.0, 1.0);
+        if gone >= 1.0 {
+            continue;
+        }
+        let flown = look.blown * height * (0.15 + 0.45 * random(1)) * gone
+            + vec3(0.0, height * (0.35 * random(2) - 0.05) * gone, 0.0);
+        let shrunk = 1.0 - 0.6 * gone;
+        let middle = top_left + across * (u + step / 2.0) + down * (v + step / 2.0) + flown;
+        let turn = Vec2::from_angle(gone * (random(3) - 0.5) * 5.0) * shrunk * step / 2.0;
+        let corner = |x: f32, y: f32| {
+            let at = turn.rotate(vec2(x, y));
+            middle + across * at.x + down * at.y
+        };
+        quad(
+            [
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ],
+            [
+                vec2(u, v),
+                vec2(u + step, v),
+                vec2(u + step, v + step),
+                vec2(u, v + step),
+            ],
+            faded(paint, 1.0 - gone),
+            figure.cloned(),
+        );
     }
 }
 
@@ -686,13 +787,19 @@ fn draw_portrait(rect: Rect, kind: Kind, art: &Art, alpha: f32) {
 }
 
 /// Pass 2, after `set_default_camera()`: nameplates pinned above each card by projection,
-/// far to near so closer units paint over farther ones.
-pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout, fonts: &Fonts) {
+/// far to near so closer units paint over farther ones. The unit `hidden` is left out, for
+/// `draw_close_up` to draw.
+pub fn draw_nameplates(
+    play: &Play,
+    view: &View,
+    hud: &HudLayout,
+    hidden: Option<UnitId>,
+    fonts: &Fonts,
+) {
     let encounter = &play.deal.encounter;
-    let shared = play.table.players().len() > 1;
-    let s = hud.scale;
     let mut plates: Vec<_> = placements(encounter)
         .into_iter()
+        .filter(|p| hidden != Some(p.id))
         .filter_map(|p| {
             let top = view.project(p.plate_anchor())?;
             Some((
@@ -704,43 +811,223 @@ pub fn draw_nameplates(play: &Play, view: &View, hud: &HudLayout, fonts: &Fonts)
         })
         .collect();
     plates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let font = &fonts.body_semibold;
     for (_, top, slot, u) in plates {
-        let label = match play.deal.seats.get(&u.id) {
-            Some(owner) if shared => format!("{} ({owner})", short_label(u.kind, u.id)),
-            _ => short_label(u.kind, u.id),
-        };
-        let size = 15.0 * s;
-        let text_w = text_width_in(font, &label, size);
-        let pips = u.pips();
-        let pip_w = 7.0 * s;
-        let w = text_w.max(pips.len() as f32 * pip_w) + 10.0 * s;
-        let h = 26.0 * s;
-        let stagger = (slot % 2) as f32 * (h + 2.0 * s);
-        let plate = Rect::new(top.x - w / 2.0, top.y - h - 4.0 * s - stagger, w, h);
-        fill_round(plate, 4.0 * s, faded(FELT_DARK, 0.82));
-        stroke_round(plate, 4.0 * s, 1.0 * s, faded(kind_color(u.kind), 0.7));
-        let baseline = plate.y + 14.0 * s;
-        draw_text_in(
-            font,
-            &label,
-            top.x - text_w / 2.0,
-            baseline,
-            size,
-            PARCHMENT,
-        );
-        let start = top.x - pips.len() as f32 * pip_w / 2.0;
-        for (i, &pip) in pips.iter().enumerate() {
-            let x = start + i as f32 * pip_w;
-            draw_rectangle(
-                x,
-                plate.bottom() - 8.0 * s,
-                pip_w - 2.0 * s,
-                4.0 * s,
-                pip_color(pip, 1.0),
-            );
-        }
+        draw_nameplate(play, u, top, (slot % 2) as f32, 1.0, hud, fonts);
     }
+}
+
+/// One unit's nameplate with its bottom just above `top`, or `raised` plates higher.
+fn draw_nameplate(
+    play: &Play,
+    u: &Unit,
+    top: Vec2,
+    raised: f32,
+    alpha: f32,
+    hud: &HudLayout,
+    fonts: &Fonts,
+) {
+    let s = hud.scale;
+    let font = &fonts.body_semibold;
+    let shared = play.table.players().len() > 1;
+    let label = match play.deal.seats.get(&u.id) {
+        Some(owner) if shared => format!("{} ({owner})", short_label(u.kind, u.id)),
+        _ => short_label(u.kind, u.id),
+    };
+    let size = 15.0 * s;
+    let text_w = text_width_in(font, &label, size);
+    let pips = u.pips();
+    let pip_w = 7.0 * s;
+    let w = text_w.max(pips.len() as f32 * pip_w) + 10.0 * s;
+    let h = NAMEPLATE_H * s;
+    let stagger = raised * (h + 2.0 * s);
+    let plate = Rect::new(top.x - w / 2.0, top.y - h - 4.0 * s - stagger, w, h);
+    fill_round(plate, 4.0 * s, faded(FELT_DARK, 0.82 * alpha));
+    let edge = faded(kind_color(u.kind), 0.7 * alpha);
+    stroke_round(plate, 4.0 * s, 1.0 * s, edge);
+    let baseline = plate.y + 14.0 * s;
+    draw_text_in(
+        font,
+        &label,
+        top.x - text_w / 2.0,
+        baseline,
+        size,
+        faded(PARCHMENT, alpha),
+    );
+    let start = top.x - pips.len() as f32 * pip_w / 2.0;
+    for (i, &pip) in pips.iter().enumerate() {
+        let x = start + i as f32 * pip_w;
+        draw_rectangle(
+            x,
+            plate.bottom() - 8.0 * s,
+            pip_w - 2.0 * s,
+            4.0 * s,
+            pip_color(pip, alpha),
+        );
+    }
+}
+
+/// The tallest a figure's body is taken to be, as a part of its card's height.
+const MAX_BODY_HEIGHT: f32 = 0.68;
+
+/// How dark the rest of the board gets behind a close-up.
+const CLOSE_UP_DIM: f32 = 0.6;
+
+/// Pass 3, while a strike's close-up plays: darkens the board and draws the attacker, the
+/// victim and the effect of the blow over it, where nothing on the board hides them.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_close_up(
+    play: &Play,
+    close_up: &CloseUp,
+    look: &CloseLook,
+    view: &View,
+    scenery: &Scenery,
+    hud: &HudLayout,
+    art: &Art,
+    fonts: &Fonts,
+) {
+    let push = close_up.push;
+    let Vec2 { x: w, y: h } = hud.screen;
+    let dim = Color::new(0.0, 0.0, 0.0, CLOSE_UP_DIM * push);
+    draw_rectangle(0.0, 0.0, w, h, dim);
+
+    let strike = close_up.strike;
+    let CloseLook {
+        victim, attacker, ..
+    } = look;
+    let along = (victim.base - attacker.base).normalize_or_zero();
+    let tall = card_height(victim.radius);
+    let moved_victim = |offset: f32| Placement {
+        base: victim.base + along * offset * tall,
+        ..*victim
+    };
+    // The top goes further than the feet, so a struck unit bends with the blow.
+    let lean = |offset: f32| along * offset * 0.55 * tall;
+    let draw_victim = || {
+        let kind = strike.before.victim.kind;
+        for image in &close_up.afterimages {
+            let look = CardLook {
+                tint: Color::new(0.6, 0.85, 1.0, image.opacity * push),
+                lean: lean(image.offset),
+                ..Default::default()
+            };
+            draw_card(&moved_victim(image.offset), kind, art, view.eye, &look);
+        }
+        let pale = 1.0 - 0.75 * close_up.victim_redness;
+        let look = CardLook {
+            tint: Color::new(1.0, pale, pale, push),
+            lean: lean(close_up.victim_offset),
+            broken: 1.0 - close_up.victim_opacity,
+            blown: along,
+        };
+        let at = moved_victim(close_up.victim_offset);
+        draw_card(&at, kind, art, view.eye, &look);
+    };
+    let draw_attacker = || {
+        let reach = close_up.attacker_offset * card_height(attacker.radius);
+        let at = Placement {
+            base: attacker.base + along * reach,
+            ..*attacker
+        };
+        let look = CardLook {
+            tint: Color::new(1.0, 1.0, 1.0, push),
+            lean: along * reach * 0.3,
+            ..Default::default()
+        };
+        draw_card(&at, strike.attacker.kind, art, view.eye, &look);
+    };
+    set_camera(&view.over_everything());
+    if attacker.base.distance(view.eye) > victim.base.distance(view.eye) {
+        draw_attacker();
+        draw_victim();
+    } else {
+        draw_victim();
+        draw_attacker();
+    }
+    set_default_camera();
+
+    let label = stats(strike.before.victim.kind).label;
+    let figure = art.figure_heights.get(label).copied().unwrap_or(1.0);
+    // A raised weapon stands above the body, which is what a blow hits.
+    let body = figure.min(MAX_BODY_HEIGHT) * tall;
+    let middle = victim.base + vec3(0.0, body / 2.0, 0.0);
+    // The nameplate comes down from the card's edge to the figure as the camera comes in.
+    let head = tall * (1.0 + (figure - 1.0) * push);
+    let struck = middle + along * close_up.effect_offset * tall;
+    let (Some(feet), Some(top), Some(chest), Some(at), Some(beyond)) = (
+        view.project(victim.base),
+        view.project(victim.base + vec3(0.0, head, 0.0)),
+        view.project(middle),
+        view.project(struck),
+        view.project(struck + along * 0.1),
+    ) else {
+        return;
+    };
+    if let Some(progress) = close_up.effect {
+        let blow = Blow {
+            at,
+            height: (2.0 * (feet.y - chest.y)).max(1.0),
+            along: (beyond - at).normalize_or(Vec2::X),
+            progress,
+            glow: close_up.animation.glow,
+            size: close_up.animation.size,
+            seed: close_up.seed,
+        };
+        scenery.effects.draw(close_up.animation, &blow);
+    }
+
+    let unit = play.deal.encounter.unit(strike.before.victim.id);
+    if let Some(unit) = unit {
+        let raised = (victim.slot % 2) as f32 * (1.0 - push);
+        let alpha = close_up.victim_opacity;
+        draw_nameplate(play, unit, top, raised, alpha, hud, fonts);
+    }
+    if let Some(word) = close_up.word {
+        let s = hud.scale;
+        let size = (0.17 * look.area.h).clamp(30.0 * s, 64.0 * s);
+        let y = (top.y - (NAMEPLATE_H + 14.0) * s).max(look.area.y + 0.8 * size);
+        let text = close_up.animation.word;
+        let color = faded(close_up.animation.word_color, word.opacity);
+        let half_width = text_width_in(&fonts.display, text, size) * word.scale / 2.0;
+        let edge = (half_width + 10.0 * s).min(w / 2.0);
+        let x = top.x.clamp(edge, w - edge);
+        draw_slammed_word(text, vec2(x, y), size, word.scale, color, fonts);
+    }
+}
+
+/// A nameplate's height at scale 1.
+const NAMEPLATE_H: f32 = 26.0;
+
+/// `text` centred on `at` with its baseline there, `scale` times its `size`, with a dark edge so
+/// it reads over any light.
+fn draw_slammed_word(text: &str, at: Vec2, size: f32, scale: f32, color: Color, fonts: &Fonts) {
+    let font = &fonts.display;
+    let w = text_width_in(font, text, size) * scale;
+    // Grows from the middle of its letters, which stand about 0.7 of the size tall.
+    let from = vec2(at.x - w / 2.0, at.y + 0.35 * size * (scale - 1.0));
+    let draw = |offset: Vec2, color: Color| {
+        draw_text_ex(
+            text,
+            from.x + offset.x,
+            from.y + offset.y,
+            TextParams {
+                font: Some(font),
+                font_size: size.round().max(1.0) as u16,
+                font_scale: scale,
+                color,
+                ..Default::default()
+            },
+        );
+    };
+    let edge = (0.05 * size).max(1.5) * scale;
+    let dark = Color::new(0.02, 0.01, 0.02, 0.75 * color.a);
+    for k in 0..12 {
+        draw(Vec2::from_angle(k as f32 / 12.0 * TAU) * edge, dark);
+    }
+    draw(vec2(0.0, 1.6 * edge), dark);
+    // Drawn twice, a little apart, to make the thin letters bolder.
+    let bolder = vec2(0.012 * size * scale, 0.0);
+    draw(-bolder, color);
+    draw(bolder, color);
 }
 
 /// Green for a wound not yet taken, grey for an explorer's normal wound, bright red for a
@@ -775,7 +1062,7 @@ pub struct HudState<'a> {
     pub hovered_card: Option<usize>,
 }
 
-/// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
+/// The last pass: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
 /// `hovered` is the enemy card whose initiative card is under the mouse, drawn on top of all.
 pub fn draw_hud(
     play: &Play,

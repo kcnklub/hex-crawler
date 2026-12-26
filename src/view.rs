@@ -42,12 +42,15 @@ const GLIDE_DONE: f32 = 0.02;
 
 /// The close view looks down no more steeply than this, so the cards stand tall.
 const CLOSE_MAX_PITCH: f32 = 20.0 * std::f32::consts::PI / 180.0;
-/// How much of the free area's height the struck unit's card fills in the close view.
-const CLOSE_CARD_HEIGHT: f32 = 0.62;
-/// How far down the free area the middle of that card sits, leaving room for its nameplate.
-const CLOSE_CARD_MIDDLE: f32 = 0.59;
+/// How much of the free area's height the struck unit's card fills in the close view. The
+/// figure on it stands on the card's bottom edge and is about two thirds as tall, so it fills
+/// 60% and leaves the room above for the unit's nameplate.
+const CLOSE_CARD_HEIGHT: f32 = 0.92;
+/// A neighbouring attacker's card may stick out above the free area until only this much of it
+/// is inside, since the figure is on its lower part.
+const CLOSE_ATTACKER_HEIGHT: f32 = 0.72;
 /// How much of the free area's width the cards may fill in the close view.
-const CLOSE_CARDS_WIDTH: f32 = 0.94;
+const CLOSE_CARDS_WIDTH: f32 = 0.9;
 /// Units closer than this stand on neighbouring hexes, so the close view shows both.
 const MAX_NEIGHBOUR_DISTANCE: f32 = 2.6 * HEX_R;
 /// How far from the struck unit toward a neighbouring attacker the close view aims.
@@ -440,7 +443,11 @@ impl OrbitCamera {
             true => CLOSE_AIM_TOWARD_ATTACKER * gap,
             false => Vec3::ZERO,
         };
-        let aim = victim.base + aside + vec3(0.0, height / 2.0, 0.0);
+        let tallest = match neighbours {
+            true => height.max(CLOSE_ATTACKER_HEIGHT * card_height(attacker.radius)),
+            false => height,
+        };
+        let aim = victim.base + aside + vec3(0.0, tallest / 2.0, 0.0);
         let pitch = own.pitch.min(CLOSE_MAX_PITCH);
 
         // Unit art is square, so the struck unit's card is as wide as it is tall. Of a
@@ -453,7 +460,7 @@ impl OrbitCamera {
             false => height / 2.0,
         };
         let px_at_distance_1 = c.size.y.max(1.0) / (2.0 * (FOVY / 2.0).tan());
-        let tall = height * pitch.cos() / (CLOSE_CARD_HEIGHT * close.area.h);
+        let tall = tallest * pitch.cos() / (CLOSE_CARD_HEIGHT * close.area.h);
         let wide = 2.0 * half_width / (CLOSE_CARDS_WIDTH * close.area.w);
         let distance = (px_at_distance_1 * tall.max(wide)).min(own.distance);
 
@@ -471,7 +478,7 @@ impl OrbitCamera {
 
         let push = close.push;
         let nearer = (distance / own.distance).powf(push);
-        let centre = close.area.point() + close.area.size() * vec2(0.5, CLOSE_CARD_MIDDLE);
+        let centre = close.area.center();
         Look {
             // Slowed by how near the camera is, so the struck unit slides straight to its place
             // on screen and never swings out of the window on the way.
@@ -923,7 +930,7 @@ mod tests {
                         assert!(area.contains(corner), "{w}x{h} {corner:?} not in {area:?}");
                     }
                     let tall = (corners[0].y - corners[2].y) / area.h;
-                    assert!(tall > 0.35, "{w}x{h}: only {tall} of the free height");
+                    assert!(tall > 0.33, "{w}x{h}: only {tall} of the free height");
                 }
             }
         }

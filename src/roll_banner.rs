@@ -1,10 +1,11 @@
 //! The roll banner's timing: which strikes are new, when each one plays, and what each of its
 //! dice shows at a given moment, tumbling or landed. Strikes play one after another. Also how
-//! long a strike takes to play, which encounter.rs waits out before an enemy acts. Pure: render.rs
-//! draws the frame.
+//! long a strike takes to play, which encounter.rs waits out before an enemy acts, and which
+//! strikes' close-ups the player skipped. Pure: render.rs draws the frame.
 
 use std::collections::VecDeque;
 
+use crate::close_up;
 use crate::encounter::{Strike, Throw};
 
 /// Seconds the banner fades in before its first die rolls.
@@ -26,7 +27,7 @@ fn tumble_start(k: usize) -> f32 {
 }
 
 /// Seconds from the banner appearing to its last die landing.
-fn land_seconds(strike: &Strike) -> f32 {
+pub fn land_seconds(strike: &Strike) -> f32 {
     tumble_start(strike.throws.len().max(1) - 1) + TUMBLE
 }
 
@@ -70,16 +71,42 @@ pub enum Showing {
 #[derive(Debug, PartialEq)]
 pub struct Frame<'a> {
     pub strike: &'a Strike,
+    /// The strike's place in the encounter's list.
+    pub index: usize,
+    /// Seconds since the strike started playing.
+    pub seconds: f32,
+    /// Whether the close-up of the strike before was of this same pair and never pulled back.
+    pub already_close: bool,
+    /// Whether the next strike is between the same pair, so the close-up does not pull back.
+    pub stays_close: bool,
+    /// Whether the player skipped this strike's close-up.
+    pub skipped: bool,
     pub throws: Vec<Showing>,
     pub opacity: f32,
+}
+
+/// A strike playing or waiting to.
+struct Queued {
+    /// Its place in the encounter's list.
+    index: usize,
+    /// When it starts, on the clock `update` is given.
+    start: f64,
+    already_close: bool,
+    skipped: bool,
+}
+
+impl Queued {
+    fn seconds(&self, now: f64) -> f32 {
+        (now - self.start) as f32
+    }
 }
 
 #[derive(Default)]
 pub struct RollBanner {
     /// The strike list's length when `update` last saw it.
     seen: usize,
-    /// The strikes playing or waiting to: each one's index in the list and its start time.
-    queue: VecDeque<(usize, f64)>,
+    /// The strikes playing or waiting to, in order.
+    queue: VecDeque<Queued>,
 }
 
 impl RollBanner {
@@ -98,11 +125,21 @@ impl RollBanner {
         if strikes.len() < self.seen {
             *self = RollBanner::default();
         }
-        let end = |&(i, at): &(usize, f64)| at + play_seconds(&strikes[i]) as f64;
-        let mut free = self.queue.back().map_or(now, end).max(now);
-        for (i, strike) in strikes.iter().enumerate().skip(self.seen) {
-            self.queue.push_back((i, free));
-            free += play_seconds(strike) as f64;
+        let end = |q: &Queued| q.start + play_seconds(&strikes[q.index]) as f64;
+        for (index, strike) in strikes.iter().enumerate().skip(self.seen) {
+            let last = self.queue.back();
+            // One that comes too late to hold the camera close starts its own close-up.
+            let already_close = last.is_some_and(|q| {
+                same_pair(&strikes[q.index], strike)
+                    && !q.skipped
+                    && q.seconds(now) < close_up::pull_back_seconds(&strikes[q.index])
+            });
+            self.queue.push_back(Queued {
+                index,
+                start: last.map_or(now, end).max(now),
+                already_close,
+                skipped: false,
+            });
         }
         self.seen = strikes.len();
         while self.queue.front().is_some_and(|q| end(q) <= now) {
@@ -110,23 +147,42 @@ impl RollBanner {
         }
     }
 
+    /// Skips the close-up of every strike playing or waiting. Their dice still roll.
+    pub fn skip_close_ups(&mut self) {
+        for queued in &mut self.queue {
+            queued.skipped = true;
+        }
+    }
+
     /// How many strikes, from the start of `strikes`, have every die landed at `now`.
     pub fn landed(&self, strikes: &[Strike], now: f64) -> usize {
-        let rolling = self.queue.iter().find(|&&(i, at)| {
-            strikes
-                .get(i)
-                .is_none_or(|s| now < at + land_seconds(s) as f64)
-        });
-        rolling.map_or(self.seen, |&(i, _)| i).min(strikes.len())
+        self.past_moment(strikes, |q, strike| q.seconds(now) >= land_seconds(strike))
+    }
+
+    /// How many strikes, from the start of `strikes`, have nothing left to show on the board at
+    /// `now`. One whose close-up was skipped has nothing left once its dice land.
+    pub fn finished(&self, strikes: &[Strike], now: f64) -> usize {
+        self.past_moment(strikes, |q, strike| {
+            let end = match q.skipped {
+                true => land_seconds(strike),
+                false => play_seconds(strike),
+            };
+            q.seconds(now) >= end
+        })
+    }
+
+    /// How many strikes come before the first one still queued that is not yet `past`.
+    fn past_moment(&self, strikes: &[Strike], past: impl Fn(&Queued, &Strike) -> bool) -> usize {
+        let first = (self.queue.iter()).find(|q| strikes.get(q.index).is_none_or(|s| !past(q, s)));
+        first.map_or(self.seen, |q| q.index).min(strikes.len())
     }
 
     /// The banner at `now`, or `None` when no strike is playing.
     pub fn shown<'a>(&self, strikes: &'a [Strike], now: f64) -> Option<Frame<'a>> {
-        let (i, t) = self.queue.iter().find_map(|&(i, at)| {
-            let t = (now - at) as f32;
-            let strike = strikes.get(i)?;
-            (0.0..play_seconds(strike)).contains(&t).then_some((i, t))
+        let (place, queued) = self.queue.iter().enumerate().find(|(_, q)| {
+            (strikes.get(q.index)).is_some_and(|s| (0.0..play_seconds(s)).contains(&q.seconds(now)))
         })?;
+        let (i, t) = (queued.index, queued.seconds(now));
         let strike = &strikes[i];
         let fade_out = (play_seconds(strike) - t) / FADE;
         let throws = (strike.throws.iter().enumerate())
@@ -137,10 +193,22 @@ impl RollBanner {
             .collect();
         Some(Frame {
             strike,
+            index: i,
+            seconds: t,
+            already_close: queued.already_close,
+            stays_close: (self.queue.get(place + 1)).is_some_and(|q| q.already_close),
+            skipped: queued.skipped,
             throws,
             opacity: (t / INTRO).min(fade_out).clamp(0.0, 1.0),
         })
     }
+}
+
+/// Whether both strikes are by the same unit from the same hex at the same unit, as in a volley,
+/// so one camera angle suits both.
+fn same_pair(a: &Strike, b: &Strike) -> bool {
+    let pair = |s: &Strike| (s.attacker.id, s.attacker.pos, s.before.victim.id);
+    pair(a) == pair(b)
 }
 
 /// What throw `k` of strike `i` shows `t` seconds into the strike.
@@ -189,7 +257,7 @@ fn flicker(faces: u8, seed: u64, progress: f32) -> u8 {
 }
 
 /// A well-scrambled number from `x`, the same every time (SplitMix64's finaliser).
-fn mixed(x: u64) -> u64 {
+pub fn mixed(x: u64) -> u64 {
     let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
@@ -321,6 +389,15 @@ mod tests {
         assert_eq!(kinds_at(3.5), ["landed", "landed", "landed"]);
     }
 
+    /// The pace of combat: a close-up plays inside this time and never adds to it.
+    #[test]
+    fn a_strike_plays_for_just_over_2_seconds_and_each_further_die_adds_just_over_1() {
+        let one = play_seconds(&strike(vec![attack(5, None, false)]));
+        assert!((one - 2.15).abs() < 1e-4, "{one}");
+        let three = play_seconds(&three_throws());
+        assert!((three - one - 2.0 * 1.15).abs() < 1e-4, "{three}");
+    }
+
     #[test]
     fn the_banner_is_gone_after_play_seconds() {
         let strikes = [three_throws()];
@@ -412,6 +489,39 @@ mod tests {
         assert_eq!(banner.landed(&strikes, first + 0.5), 1);
         banner.update(&strikes, first + 1.1);
         assert_eq!(banner.landed(&strikes, first + 1.1), 2);
+    }
+
+    #[test]
+    fn a_strike_finishes_when_its_banner_goes_or_once_landed_if_skipped() {
+        let strikes = [strike(vec![attack(5, None, false)])];
+        let mut banner = started(&strikes);
+        let landed = land_seconds(&strikes[0]) as f64 + 0.01;
+        let end = play_seconds(&strikes[0]) as f64;
+        assert_eq!(banner.finished(&strikes, landed), 0);
+        assert_eq!(banner.finished(&strikes, end + 0.01), 1);
+        banner.skip_close_ups();
+        assert_eq!(banner.finished(&strikes, landed - 0.1), 0);
+        assert_eq!(banner.finished(&strikes, landed), 1);
+    }
+
+    #[test]
+    fn a_skip_covers_the_strikes_queued_so_far_and_not_later_ones() {
+        let mut strikes = vec![strike(vec![attack(5, None, false)]); 2];
+        let mut banner = started(&strikes);
+        banner.skip_close_ups();
+        strikes.push(strikes[0].clone());
+        banner.update(&strikes, 0.5);
+        let one = play_seconds(&strikes[0]) as f64;
+        let frame = |k: usize| banner.shown(&strikes, k as f64 * one + 0.5).unwrap();
+        assert_eq!([0, 1, 2].map(|k| frame(k).skipped), [true, true, false]);
+        assert!(
+            !frame(2).already_close,
+            "the camera is back with the player by then"
+        );
+        assert!(
+            matches!(frame(1).throws[..], [Showing::Tumbling { .. }]),
+            "the dice still roll"
+        );
     }
 
     #[test]
