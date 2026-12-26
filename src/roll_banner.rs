@@ -200,7 +200,7 @@ mod tests {
     use super::*;
     use crate::attack::ActionDie;
     use crate::drone::Threat;
-    use crate::encounter::{Before, Kind, Phase, Unit};
+    use crate::encounter::{Before, Kind, Phase, StrikeResult, Unit};
     use crate::hex::Hex;
     use crate::negavolt;
 
@@ -216,10 +216,12 @@ mod tests {
 
     fn strike(throws: Vec<Throw>) -> Strike {
         Strike {
-            attacker: "Explorer 1".to_string(),
+            attacker: Unit::new(1, Kind::Explorer, Hex::new(0, 0)),
             victim: "Negavolt Cultist 2".to_string(),
             die: ActionDie::D8,
             throws,
+            melee: false,
+            result: StrikeResult::Wounded,
             before: Before {
                 victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),
                 log: 0,

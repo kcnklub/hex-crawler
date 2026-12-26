@@ -39,7 +39,8 @@ mod walls;
 
 use attack::{ActionDie, Outcome};
 use encounter::{
-    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, stats,
+    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, StrikeResult, Throw, Unit,
+    stats,
 };
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
@@ -666,13 +667,16 @@ fn strike_hook() -> Option<(Strike, f64)> {
         outcome: die.outcome(face),
         reroll,
     };
-    let strike = |attacker: &str, victim: &str, die, throws| Strike {
-        attacker: attacker.to_string(),
+    let at = hex::Hex::new(0, 0);
+    let strike = |attacker, victim: &str, die, throws| Strike {
+        attacker: Unit::new(1, attacker, at),
         victim: victim.to_string(),
         die,
         throws,
+        melee: false,
+        result: StrikeResult::Missed,
         before: Before {
-            victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),
+            victim: Unit::new(0, Kind::Enemy(&drone::CARD), at),
             log: 0,
             phase: Phase::Over(stats::Finished::new(Ending::Defeat, &[])),
             threat: drone::Threat::default(),
@@ -681,19 +685,19 @@ fn strike_hook() -> Option<(Strike, f64)> {
     let (d6, d8, d12) = (ActionDie::D6, ActionDie::D8, ActionDie::D12);
     let sample = match kind.trim() {
         "hit" => strike(
-            "Janus Draik",
+            Kind::Character(&roster::JANUS_DRAIK),
             "Spindle Drone 2",
             d6,
             vec![attack(d6, 5, None, false)],
         ),
         "best" => strike(
-            "Taddeus the Purifier",
+            Kind::Character(&roster::TADDEUS_THE_PURIFIER),
             "Ur-Ghul 3",
             d8,
             vec![attack(d8, 7, Some(3), false)],
         ),
         "save" => strike(
-            "Janus Draik",
+            Kind::Character(&roster::JANUS_DRAIK),
             "Negavolt Cultist 4",
             d12,
             vec![
@@ -707,7 +711,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
             ],
         ),
         "defence" => strike(
-            "Ur-Ghul 3",
+            Kind::Enemy(&ur_ghul::CARD),
             "Espern Locarno",
             d8,
             vec![
@@ -722,7 +726,7 @@ fn strike_hook() -> Option<(Strike, f64)> {
             ],
         ),
         "reroll" => strike(
-            "Negavolt Cultist 4",
+            Kind::Enemy(&negavolt::CARD),
             "Espern Locarno",
             d8,
             vec![attack(d8, 2, None, false), attack(d8, 8, None, true)],
@@ -928,15 +932,13 @@ async fn run_table(
                     end = EndView::Banner;
                 }
                 banner.update(&encounter.strikes, now);
+                let landed = banner.landed(&encounter.strikes, now);
                 // Input reads the real encounter; drawing shows it as the dice have revealed it.
-                let shown =
-                    (encounter.as_shown(banner.landed(&encounter.strikes, now))).map(|encounter| {
-                        Deal {
-                            number: play.deal.number,
-                            encounter,
-                            seats: play.deal.seats.clone(),
-                        }
-                    });
+                let shown = (encounter.as_shown(landed, landed)).map(|encounter| Deal {
+                    number: play.deal.number,
+                    encounter,
+                    seats: play.deal.seats.clone(),
+                });
                 let drawn = Play {
                     deal: shown.as_ref().unwrap_or(play.deal),
                     ..play

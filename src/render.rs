@@ -1703,7 +1703,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     let row_w = shown.iter().map(|&t| col_w(t)).sum::<f32>()
         + col_gap * shown.len().saturating_sub(1) as f32;
     let stage = hud.canvas().stage;
-    let title = format!("{} attacks {}", strike.attacker, strike.victim);
+    let title = format!("{} attacks {}", strike.attacker.label(), strike.victim);
     let title_size = fitted(&fonts.display, &title, stage.w - 96.0 * s, 24.0 * s);
     let title_w = text_width_in(&fonts.display, &title, title_size);
     let w = (row_w.max(title_w) + 64.0 * s).min(stage.w - 24.0 * s);
