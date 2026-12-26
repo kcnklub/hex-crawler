@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Effect, HealReach, Loadout, Target};
-use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, after_defence};
+use crate::attack::{ActionDie, Attack, AttackRoll, Dice, Outcome, Reach, after_defence};
 use crate::board::{Board, Footing, Traffic};
 use crate::deployment::{Deployment, SpawnGap};
 use crate::drone::Threat;
@@ -361,6 +361,19 @@ impl Unit {
         .collect()
     }
 
+    /// The unit with every wound taken, as the blow that destroys it leaves it.
+    fn with_every_wound(&self) -> Unit {
+        let health = match self.health {
+            Health::Enemy(_) => Health::Enemy(stats(self.kind).max_wounds()),
+            // An explorer is only removed once they have already taken every wound.
+            Health::Explorer(wounds) => Health::Explorer(wounds),
+        };
+        Unit {
+            health,
+            ..self.clone()
+        }
+    }
+
     pub fn in_group(self, group: GroupId) -> Unit {
         Unit {
             group: Some(group),
@@ -478,13 +491,35 @@ impl PartialEq<&str> for LogLine {
     }
 }
 
-/// One strike's dice in the order they were rolled, so every window can play them back.
+/// How a strike came out for the unit it was aimed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrikeResult {
+    /// The attack roll missed.
+    Missed,
+    /// The explorer's defence roll cancelled it.
+    Blocked,
+    /// The enemy's wound save cancelled it.
+    Saved,
+    /// It gave a wound, as a hit or as a crit the defence roll reduced to one.
+    Wounded,
+    /// It gave its wound as a crit.
+    Crit,
+    /// It took the unit off the board.
+    Destroyed,
+}
+
+/// One attack roll by one unit at another: its dice in the order they were rolled and how it
+/// came out, so every window can play it back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Strike {
-    pub attacker: String,
+    /// The attacker as it stood when it struck.
+    pub attacker: Unit,
     pub victim: String,
     pub die: ActionDie,
     pub throws: Vec<Throw>,
+    /// Whether the weapon only reaches the next hex, so the blow is a slash and not a shot.
+    pub melee: bool,
+    pub result: StrikeResult,
     pub before: Before,
 }
 
@@ -623,33 +658,49 @@ impl Encounter {
         encounter
     }
 
-    /// The encounter as the board shows it while the dice of every strike after the first `landed`
-    /// are still rolling. `None` when every strike has landed.
-    pub fn as_shown(&self, landed: usize) -> Option<Encounter> {
-        let rolling = self.strikes.get(landed..).filter(|s| !s.is_empty())?;
-        let first = &rolling[0].before;
+    /// The encounter as the board shows it while strikes still play. The first `landed` strikes
+    /// have every die down, so what they did shows; the later ones have not changed anything yet.
+    /// The first `finished` have played to the end. A strike between the two keeps a unit it
+    /// destroyed standing, with every wound taken, and keeps the encounter from showing as over.
+    /// `None` when every strike has finished.
+    pub fn as_shown(&self, landed: usize, finished: usize) -> Option<Encounter> {
+        let unfinished = self.strikes.get(finished..).filter(|s| !s.is_empty())?;
+        let (falling, rolling) = unfinished.split_at(landed.saturating_sub(finished));
         let mut shown = self.clone();
-        shown.log.truncate(first.log);
-        shown.threat = first.threat;
-        if matches!(self.phase, Phase::Over(_)) {
-            shown.phase = first.phase.clone();
+        if let Some(Strike { before, .. }) = rolling.first() {
+            shown.log.truncate(before.log);
+            shown.threat = before.threat;
+        }
+        if matches!(self.phase, Phase::Over(_))
+            && let Some(Strike { before, .. }) = rolling.first().or(falling.last())
+        {
+            shown.phase = before.phase.clone();
         }
         let mut restored = Vec::new();
         for Strike { before, .. } in rolling {
-            let unit = &before.victim;
-            if restored.contains(&unit.id) {
-                continue;
+            if !restored.contains(&before.victim.id) {
+                restored.push(before.victim.id);
+                shown.stand(before.victim.clone());
             }
-            restored.push(unit.id);
-            match shown.units.iter_mut().find(|u| u.id == unit.id) {
-                Some(shown_unit) => *shown_unit = unit.clone(),
-                None => {
-                    let at = shown.units.partition_point(|u| u.id < unit.id);
-                    shown.units.insert(at, unit.clone());
-                }
+        }
+        for Strike { before, result, .. } in falling {
+            if *result == StrikeResult::Destroyed && !restored.contains(&before.victim.id) {
+                shown.stand(before.victim.with_every_wound());
             }
         }
         Some(shown)
+    }
+
+    /// Puts `unit` on the board in place of the one with its id, or back in id order if that
+    /// one is gone.
+    fn stand(&mut self, unit: Unit) {
+        match self.units.iter_mut().find(|u| u.id == unit.id) {
+            Some(standing) => *standing = unit,
+            None => {
+                let at = self.units.partition_point(|u| u.id < unit.id);
+                self.units.insert(at, unit);
+            }
+        }
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
@@ -1209,7 +1260,8 @@ impl Encounter {
         let first = dice.roll(rng);
         let mut outcome = first.outcome;
         let mut throws = vec![attack_throw(first, false)];
-        let (by, struck) = (self.unit(attacker).unwrap(), self.unit(victim).unwrap());
+        let by = self.unit(attacker).unwrap().clone();
+        let struck = self.unit(victim).unwrap();
         let distance = by.pos.distance(struck.pos);
         let (attacker_label, victim_label) = (by.label(), struck.label());
         self.say(format!(
@@ -1235,9 +1287,8 @@ impl Encounter {
             rerolled,
             distance,
         });
-        if outcome != Outcome::Miss
-            && let Some(defence) = stats(self.unit(victim).unwrap().kind).defence()
-        {
+        let missed = outcome == Outcome::Miss;
+        if !missed && let Some(defence) = stats(self.unit(victim).unwrap().kind).defence() {
             let defended = defence.roll(rng);
             let left = after_defence(outcome, defended.outcome);
             let result = match (outcome, left) {
@@ -1269,23 +1320,38 @@ impl Encounter {
         };
         let negated = matches!(save, Some(Throw::Save { negated: true, .. }));
         throws.extend(save);
+        let result = match outcome {
+            Outcome::Miss if missed => StrikeResult::Missed,
+            Outcome::Miss => StrikeResult::Blocked,
+            _ if negated => StrikeResult::Saved,
+            Outcome::Hit | Outcome::Crit => {
+                match (self.unit(victim).unwrap().health, outcome) {
+                    (Health::Enemy(_), _) => {
+                        self.wound_enemy(victim, attack.damage(outcome), attacker)
+                    }
+                    (Health::Explorer(_), Outcome::Crit) => {
+                        self.wound(victim, Wound::Grievous, attacker)
+                    }
+                    (Health::Explorer(_), _) => self.wound(victim, Wound::Normal, attacker),
+                }
+                match (self.unit(victim), outcome) {
+                    (None, _) => StrikeResult::Destroyed,
+                    (Some(_), Outcome::Crit) => StrikeResult::Crit,
+                    (Some(_), _) => StrikeResult::Wounded,
+                }
+            }
+        };
         let strike = Strike {
-            attacker: attacker_label,
+            attacker: by,
             victim: victim_label,
             die: dice.die(),
             throws,
+            melee: attack.table.max_distance() == Reach::Hexes(1),
+            result,
             before,
         };
         self.dice_showing += roll_banner::play_seconds(&strike);
         self.strikes.push(strike);
-        if outcome == Outcome::Miss || negated {
-            return;
-        }
-        match (self.unit(victim).unwrap().health, outcome) {
-            (Health::Enemy(_), _) => self.wound_enemy(victim, attack.damage(outcome), attacker),
-            (Health::Explorer(_), Outcome::Crit) => self.wound(victim, Wound::Grievous, attacker),
-            (Health::Explorer(_), _) => self.wound(victim, Wound::Normal, attacker),
-        }
     }
 
     /// Gives an explorer one wound from the unit `by`. An explorer who has already taken all
@@ -1829,10 +1895,14 @@ mod tests {
         let lines_before = encounter.log.clone();
         attack(&mut encounter, 2, &mut roll(5)).unwrap();
         assert_eq!(enemy_wounds(&encounter, 2), 1);
-        let shown = encounter.as_shown(0).expect("a strike still rolling");
+        let shown = encounter.as_shown(0, 0).expect("a strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
         assert_eq!(shown.log, lines_before, "no line about the hit yet");
-        assert!(encounter.as_shown(encounter.strikes.len()).is_none());
+        assert!(
+            encounter
+                .as_shown(encounter.strikes.len(), encounter.strikes.len())
+                .is_none()
+        );
     }
 
     #[test]
@@ -1842,7 +1912,7 @@ mod tests {
         let lines_before = encounter.log.clone();
         attack(&mut encounter, 2, &mut roll(9)).unwrap();
         assert_eq!(encounter.outcome(), Some(Ending::Victory));
-        let shown = encounter.as_shown(0).expect("a strike still rolling");
+        let shown = encounter.as_shown(0, 0).expect("a strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
         assert_eq!(
             shown.units.iter().map(|u| u.id).collect::<Vec<_>>(),
@@ -1854,7 +1924,11 @@ mod tests {
             shown.phase,
             Phase::ExplorerActivation { unit: 1, .. }
         ));
-        assert!(encounter.as_shown(encounter.strikes.len()).is_none());
+        assert!(
+            encounter
+                .as_shown(encounter.strikes.len(), encounter.strikes.len())
+                .is_none()
+        );
     }
 
     #[test]
@@ -1867,12 +1941,115 @@ mod tests {
         attack(&mut encounter, 2, &mut roll(5)).unwrap();
         assert_eq!(enemy_wounds(&encounter, 2), 2);
         let shown = encounter
-            .as_shown(1)
+            .as_shown(1, 1)
             .expect("the second strike still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(1));
         assert_eq!(shown.log, after_first);
-        let shown = encounter.as_shown(0).expect("both strikes still rolling");
+        let shown = encounter
+            .as_shown(0, 0)
+            .expect("both strikes still rolling");
         assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
+    }
+
+    #[test]
+    fn a_strike_records_how_it_came_out_and_who_struck_with_what() {
+        let shot = |face| {
+            let mut encounter = drone_at(3);
+            encounter.select_die(DieRef::Own(0));
+            attack(&mut encounter, 2, &mut roll(face)).unwrap();
+            encounter
+        };
+        let clawed = |victim: Unit, draws: [u32; 2]| {
+            let units = vec![victim, Unit::new(2, Kind::UR_GHUL, h(1))];
+            let mut encounter = table(line_board(12), units);
+            let (strikes, misses) = (vec![d20(7), draws[0], draws[1]], vec![d6(1); 5]);
+            acts(&mut encounter, 2, [strikes, misses].concat());
+            encounter
+        };
+        let explorer = || Unit::new(1, Kind::Explorer, h(0));
+        let saved = |save| {
+            let mut encounter = explorer_attacking_cultists_at(&[1]);
+            attack_with(&mut encounter, 2, vec![d6(5), d20(save)]);
+            encounter
+        };
+        for (encounter, attacker, melee, result) in [
+            (shot(4), 1, false, StrikeResult::Missed),
+            (shot(5), 1, false, StrikeResult::Wounded),
+            (saved(20), 1, false, StrikeResult::Saved),
+            (saved(19), 1, false, StrikeResult::Wounded),
+            (
+                clawed(explorer(), [d6(5), defence(5)]),
+                2,
+                true,
+                StrikeResult::Blocked,
+            ),
+            (
+                clawed(explorer(), [d6(8), defence(5)]),
+                2,
+                true,
+                StrikeResult::Wounded,
+            ),
+            (
+                clawed(explorer(), [d6(8), defence(1)]),
+                2,
+                true,
+                StrikeResult::Crit,
+            ),
+        ] {
+            let strike = &encounter.strikes[0];
+            assert_eq!(
+                (strike.attacker.id, strike.melee, strike.result),
+                (attacker, melee, result),
+                "{:?}",
+                strike.throws
+            );
+        }
+    }
+
+    #[test]
+    fn a_strike_that_takes_a_unit_off_the_board_records_it_destroyed() {
+        let mut encounter = drone_at(1);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(9)).unwrap();
+        assert_eq!(encounter.strikes[0].result, StrikeResult::Destroyed);
+
+        let units = vec![
+            out_of_wounds(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::UR_GHUL, h(1)),
+        ];
+        let mut encounter = table(line_board(12), units);
+        acts(&mut encounter, 2, vec![d20(7), d6(5), defence(1)]);
+        let strike = &encounter.strikes[0];
+        assert_eq!(strike.result, StrikeResult::Destroyed);
+        assert_eq!(strike.attacker, *encounter.unit(2).unwrap());
+    }
+
+    #[test]
+    fn a_destroyed_unit_stands_with_every_wound_until_the_strike_finishes_playing() {
+        let mut encounter = drone_at(1);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(9)).unwrap();
+        let shown = encounter.as_shown(1, 0).expect("a strike still playing");
+        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(3));
+        assert_eq!(shown.log, encounter.log, "the log already tells of it");
+        assert_eq!(shown.threat, encounter.threat);
+        assert_eq!(shown.outcome(), None, "the end banner waits");
+        assert!(encounter.as_shown(1, 1).is_none());
+    }
+
+    #[test]
+    fn a_wounded_unit_shows_its_wound_while_the_strike_finishes_playing() {
+        let mut encounter = drone_at(3);
+        encounter.select_die(DieRef::Own(0));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        encounter.select_die(DieRef::Own(1));
+        attack(&mut encounter, 2, &mut roll(5)).unwrap();
+        let wounds_shown = |landed, finished| {
+            let shown = encounter.as_shown(landed, finished).unwrap();
+            shown.unit(2).unwrap().enemy_wounds()
+        };
+        assert_eq!(wounds_shown(1, 0), Some(1), "the second has not landed");
+        assert_eq!(wounds_shown(2, 1), Some(2));
     }
 
     #[test]
@@ -2503,7 +2680,11 @@ mod tests {
             panic!("one strike, not {:?}", encounter.strikes)
         };
         assert_eq!(
-            (strike.attacker.as_str(), strike.victim.as_str(), strike.die),
+            (
+                strike.attacker.label().as_str(),
+                strike.victim.as_str(),
+                strike.die
+            ),
             ("Explorer 1", "Negavolt Cultist 2", ActionDie::D8)
         );
         assert_eq!(
