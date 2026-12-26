@@ -61,6 +61,10 @@ pub struct HudLayout {
     /// The newest log lines float here, over the board's bottom left, bottom row last.
     pub feed: Rect,
     pub feed_lines: usize,
+    /// The line over the board's bottom edge saying what the next tap does.
+    pub prompt: Option<Rect>,
+    /// What is open to read. The layout makes room for it.
+    pub reading: Reading,
     /// The open log drawer, where the wheel scrolls the log. `None` while it is closed.
     pub log: Option<Rect>,
     /// How far each ability card is raised this frame.
@@ -102,8 +106,48 @@ pub enum HandCards {
     /// Whole cards across this rect when tucked, mostly below the screen's bottom edge. They
     /// rise over the board to be read.
     Fan(Rect),
-    /// A small card per slot with its name and cost, which never moves.
-    Plaques { slots: [Rect; MAX_ABILITIES] },
+    /// A small card per slot with its name and cost, which never moves. The rules of the one
+    /// opened show in `facts`.
+    Plaques {
+        slots: [Rect; MAX_ABILITIES],
+        facts: Rect,
+    },
+}
+
+/// What this window has open to read, one thing at a time. The desktop opens only the log,
+/// since hovering shows the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reading {
+    #[default]
+    Nothing,
+    Log,
+    /// The rules of the ability card in loadout slot `slot`.
+    Ability {
+        explorer: UnitId,
+        slot: usize,
+    },
+}
+
+impl Reading {
+    /// Opens `what`, or closes it if it is open.
+    pub fn toggled(self, what: Reading) -> Reading {
+        match self == what {
+            true => Reading::Nothing,
+            false => what,
+        }
+    }
+
+    /// Closes an ability card once the hand shows another explorer's.
+    pub fn checked(self, encounter: &Encounter) -> Reading {
+        match self {
+            Reading::Ability { explorer, .. }
+                if encounter.shown_explorer().map(|e| e.id) != Some(explorer) =>
+            {
+                Reading::Nothing
+            }
+            _ => self,
+        }
+    }
 }
 
 /// Where a line of text starts, or ends when it is set from the right, and its font size.
@@ -167,12 +211,19 @@ const HAND_H: f32 = 130.0;
 
 impl HudLayout {
     /// The layout for this window. `touching` as for `HudForm::of`.
-    pub fn for_input(screen: Vec2, touching: bool, log_open: bool) -> HudLayout {
-        match HudForm::of(screen, touching) {
+    pub fn for_input(screen: Vec2, touching: bool, reading: Reading) -> HudLayout {
+        let log_open = reading == Reading::Log;
+        let layout = match HudForm::of(screen, touching) {
             HudForm::Desktop => HudLayout::new(screen, log_open),
             HudForm::Portrait => phone_hud::portrait(screen, log_open),
             HudForm::Landscape => phone_hud::landscape(screen, log_open),
-        }
+        };
+        HudLayout { reading, ..layout }
+    }
+
+    /// Whether this is a phone's layout, where a finger does everything and never hovers.
+    pub fn is_phone(&self) -> bool {
+        matches!(self.cards, HandCards::Plaques { .. })
     }
 
     /// The desktop layout.
@@ -275,6 +326,8 @@ impl HudLayout {
             log_tab,
             feed,
             feed_lines: FEED_LINES,
+            prompt: None,
+            reading: Reading::Nothing,
             log: log_open.then_some(drawer),
             lift: HandLift::default(),
             paying: Default::default(),
@@ -313,7 +366,7 @@ impl HudLayout {
             HandCards::Fan(cards) => cards,
             HandCards::Plaques { .. } => {
                 let (first, last) = (self.dice[0], self.destiny[DESTINY_DICE - 1]);
-                let out = 6.0 * s;
+                let out = 4.0 * s;
                 return Some(PayBanner {
                     card: Rect::new(
                         first.x - out,
@@ -347,6 +400,11 @@ impl HudLayout {
         })
     }
 
+    /// Whether the pay banner's buttons are the hand's own dice, so none of them is raised.
+    pub fn pays_in_hand(&self) -> bool {
+        self.pay_banner().is_some_and(|b| b.line_y.is_none())
+    }
+
     fn die(&self, die: DieRef) -> Rect {
         match die {
             DieRef::Own(i) => self.dice[i],
@@ -369,7 +427,7 @@ impl HudLayout {
         let lifts = self.lift.0.iter().map_while(|&a| a);
         let tucked = match self.cards {
             HandCards::Fan(cards) => cards,
-            HandCards::Plaques { slots } => return slots[..lifts.count()].to_vec(),
+            HandCards::Plaques { slots, .. } => return slots[..lifts.count()].to_vec(),
         };
         let raised_y = self.screen.y - CARD_RAISED_GAP * self.scale - tucked.h;
         let rise = tucked.y - raised_y;
@@ -385,16 +443,45 @@ impl HudLayout {
 
     /// The ability card under `mouse`: the last drawn one whose rect, raised or tucked,
     /// contains it. Counting the tucked rect keeps a card raised while the cursor is below it.
-    /// A finger does not hover, so a plaque never is.
+    /// On a phone it is the card tapped open.
     pub fn hovered_card(&self, mouse: Vec2) -> Option<usize> {
         let HandCards::Fan(cards) = self.cards else {
-            return None;
+            return self.opened_card();
         };
         let now = self.ability_cards();
         let tucked = deal_cards(cards, now.len(), self.scale);
         (0..now.len())
             .rev()
             .find(|&i| now[i].contains(mouse) || tucked[i].contains(mouse))
+    }
+
+    /// The slot of the ability card whose rules are open.
+    pub fn opened_card(&self) -> Option<usize> {
+        match self.reading {
+            Reading::Ability { slot, .. } => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// What is open to read after a click at `at`. `pick` is the card-first pick before the
+    /// click. On a phone, tapping an ability card opens its rules, and tapping it again or
+    /// anywhere else closes them.
+    pub fn reading_after_click(&self, at: Vec2, pick: CardPick, encounter: &Encounter) -> Reading {
+        match self.hit(at) {
+            Some(HudHit::LogTab) => self.reading.toggled(Reading::Log),
+            _ if !self.is_phone() => self.reading,
+            Some(HudHit::Log) => self.reading,
+            Some(HudHit::Card(slot)) if pick.ability() != Some(slot) => {
+                match encounter.shown_explorer() {
+                    Some(e) => self.reading.toggled(Reading::Ability {
+                        explorer: e.id,
+                        slot,
+                    }),
+                    None => Reading::Nothing,
+                }
+            }
+            _ => Reading::Nothing,
+        }
     }
 
     /// Which ability cards rise to be read: the hovered one and those that can be played now.
@@ -442,6 +529,11 @@ impl HudLayout {
         {
             let die = banner.dice.iter().position(near);
             return Some(die.map_or(HudHit::Chrome, HudHit::PayDie));
+        }
+        if let (HandCards::Plaques { facts, .. }, Some(_)) = (self.cards, self.opened_card())
+            && facts.contains(mouse)
+        {
+            return Some(HudHit::Chrome);
         }
         if let Some(i) = self.dice.iter().position(near) {
             return Some(HudHit::Die(DieRef::Own(i)));
@@ -1081,12 +1173,7 @@ impl CardPick {
         let CardPick::Target { chosen, .. } = self else {
             return None;
         };
-        let name = encounter.active_loadout()?.get(chosen.ability)?.name;
-        let on = match chosen.target {
-            Target::Unit(id) => format!("on {}", stats(encounter.unit(id)?.kind).name),
-            Target::Hex(_) => "to that hex".to_string(),
-        };
-        Some(format!("{name} {on}: pick a die"))
+        Some(format!("{}: pick a die", use_line(chosen, encounter)?))
     }
 
     /// What the hover ring outlines: what `aim` would, else the chosen target.
@@ -1102,6 +1189,74 @@ impl CardPick {
     }
 }
 
+/// A use in words, as in "Flamer on Ur-Ghul" or "Move to that hex".
+fn use_line(chosen: AbilityUse, encounter: &Encounter) -> Option<String> {
+    let name = encounter.active_loadout()?.get(chosen.ability)?.name;
+    Some(match chosen.target {
+        Target::Unit(id) => format!("{name} on {}", stats(encounter.unit(id)?.kind).name),
+        Target::Hex(_) => format!("{name} to that hex"),
+    })
+}
+
+/// The line over a phone's board. In this order: what lifting the finger would do, why the card
+/// tapped open cannot be played, and the next tap toward using a card or die. `None` when it is
+/// not an explorer's turn or no die is left.
+pub fn prompt(pick: CardPick, reading: Reading, aim: Aim, encounter: &Encounter) -> Option<String> {
+    let abilities = encounter.active_loadout()?.abilities();
+    if let Some(what) = aim.label(&[], encounter).into_iter().next() {
+        return Some(what);
+    }
+    if let Reading::Ability { slot, .. } = reading
+        && pick.ability() != Some(slot)
+        && !usable(encounter, slot)
+    {
+        let ability = abilities.get(slot)?;
+        let name = ability.name;
+        return Some(
+            match (encounter.dice_paying(slot).is_empty(), ability.min_die) {
+                (false, _) => format!("{name} has no target in reach"),
+                (true, 1) => format!("{name} needs a die"),
+                (true, 6) => format!("{name} needs a 6"),
+                (true, min_die) => format!("{name} needs a {min_die} or more"),
+            },
+        );
+    }
+    let lit = |slot: usize| match abilities[slot].effect {
+        Effect::Move { .. } => "hex",
+        Effect::Attack(_) => "enemy",
+        Effect::Heal { .. } => "explorer",
+    };
+    match pick {
+        CardPick::Target { chosen, .. } => {
+            let odds = odds(chosen, encounter)
+                .map_or(String::new(), |o| format!(", {}% hit", o.hit.percent()));
+            return Some(format!("{}{odds}: tap a die", use_line(chosen, encounter)?));
+        }
+        CardPick::Card { ability, .. } => {
+            let name = abilities[ability].name;
+            return Some(format!("{name}: tap a lit {}", lit(ability)));
+        }
+        CardPick::None => {}
+    }
+    if encounter.selected_value().is_none() {
+        let any_die = (0..abilities.len()).any(|slot| !encounter.dice_paying(slot).is_empty());
+        return any_die.then(|| "Tap a die or a card".to_string());
+    }
+    let uses = encounter.uses();
+    let ready: Vec<usize> = (0..abilities.len())
+        .filter(|&slot| uses.iter().any(|u| u.ability == slot))
+        .collect();
+    Some(match ready[..] {
+        [] => "No card can use this die now".to_string(),
+        [only] => format!("{}: tap a lit {}", abilities[only].name, lit(only)),
+        _ => {
+            let mut what: Vec<&str> = ready.iter().map(|&slot| lit(slot)).collect();
+            what.dedup();
+            format!("Tap a lit {}", what.join(" or "))
+        }
+    })
+}
+
 /// The chances of the attack a click would make, for the target's distance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TargetOdds {
@@ -1110,6 +1265,26 @@ pub struct TargetOdds {
     pub distance: u32,
     pub hit: Chance,
     pub crit: Chance,
+}
+
+/// The chances of `chosen` when it is an attack.
+fn odds(chosen: AbilityUse, encounter: &Encounter) -> Option<TargetOdds> {
+    let Target::Unit(id) = chosen.target else {
+        return None;
+    };
+    let ability = encounter.active_loadout()?.get(chosen.ability)?;
+    let Effect::Attack(attack) = ability.effect else {
+        return None;
+    };
+    let from = encounter.unit(encounter.active_unit()?)?.pos;
+    let distance = from.distance(encounter.unit(id)?.pos);
+    let dice = attack.table.dice_at(distance)?;
+    Some(TargetOdds {
+        ability: chosen.ability,
+        distance,
+        hit: dice.hit_chance(),
+        crit: dice.crit_chance(),
+    })
 }
 
 fn hexes(n: u32) -> String {
@@ -1224,29 +1399,13 @@ impl Aim {
     /// The roll a click here would make: the attack chosen against the unit under the cursor,
     /// its distance from the active explorer, and the chances for that distance.
     pub fn odds(self, encounter: &Encounter) -> Option<TargetOdds> {
-        let Aim::Board {
-            chosen: Some(chosen),
-            ..
-        } = self
-        else {
-            return None;
-        };
-        let Target::Unit(id) = chosen.target else {
-            return None;
-        };
-        let ability = encounter.active_loadout()?.get(chosen.ability)?;
-        let Effect::Attack(attack) = ability.effect else {
-            return None;
-        };
-        let from = encounter.unit(encounter.active_unit()?)?.pos;
-        let distance = from.distance(encounter.unit(id)?.pos);
-        let dice = attack.table.dice_at(distance)?;
-        Some(TargetOdds {
-            ability: chosen.ability,
-            distance,
-            hit: dice.hit_chance(),
-            crit: dice.crit_chance(),
-        })
+        match self {
+            Aim::Board {
+                chosen: Some(chosen),
+                ..
+            } => odds(chosen, encounter),
+            _ => None,
+        }
     }
 
     /// The cursor label's rows: the ability a click will use, with the odds when it attacks a
@@ -1676,6 +1835,184 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A player on a phone: each tap goes through the layout as a frame of main.rs would.
+    struct PhonePlayer {
+        screen: Vec2,
+        reading: Reading,
+        pick: CardPick,
+    }
+
+    impl PhonePlayer {
+        fn new(screen: (f32, f32)) -> PhonePlayer {
+            PhonePlayer {
+                screen: screen.into(),
+                reading: Reading::Nothing,
+                pick: CardPick::None,
+            }
+        }
+
+        fn hud(&self, encounter: &Encounter) -> HudLayout {
+            HudLayout::for_input(self.screen, true, self.reading)
+                .with_lift(HandLift::settled(&[false; 3]))
+                .with_paying(&self.pick.paying(encounter))
+        }
+
+        fn view(&self, encounter: &Encounter) -> View {
+            let (f, c) = (Framing::of(&encounter.board), self.hud(encounter).canvas());
+            OrbitCamera::framed(&f, &encounter.board, c).view(&f, c)
+        }
+
+        fn aim(&self, at: Vec2, encounter: &Encounter) -> Aim {
+            let uses = self.pick.uses(encounter);
+            Aim::resolve(
+                at,
+                &self.hud(encounter),
+                &self.view(encounter),
+                encounter,
+                &uses,
+                None,
+            )
+        }
+
+        fn tap(&mut self, at: Vec2, encounter: &mut Encounter) {
+            let aim = self.aim(at, encounter);
+            self.reading = (self.hud(encounter))
+                .reading_after_click(at, self.pick, encounter)
+                .checked(encounter);
+            let command;
+            (self.pick, command) = self.pick.click(aim, encounter);
+            if let Some(command) = command {
+                command.apply(encounter, &mut Zero);
+            }
+        }
+
+        fn prompt(&self, encounter: &Encounter) -> String {
+            prompt(self.pick, self.reading, Aim::Nothing, encounter).unwrap()
+        }
+    }
+
+    const PHONES: [(f32, f32); 4] = [
+        (390.0, 664.0),
+        (320.0, 568.0),
+        (844.0, 340.0),
+        (667.0, 320.0),
+    ];
+
+    #[test]
+    fn on_a_phone_a_die_then_a_target_moves_in_two_taps() {
+        for size in PHONES {
+            let mut encounter = explorer_turn();
+            let mut player = PhonePlayer::new(size);
+            assert_eq!(player.prompt(&encounter), "Tap a die or a card");
+            player.tap(player.hud(&encounter).dice[0].center(), &mut encounter);
+            assert_eq!(player.prompt(&encounter), "Move: tap a lit hex");
+            let dest = Hex::from_offset(2, 1);
+            let at = ground_px(&encounter, &player.view(&encounter), dest);
+            player.tap(at, &mut encounter);
+            assert_eq!(encounter.unit(2).unwrap().pos, dest, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn on_a_phone_a_card_a_target_and_a_die_in_the_hand_move_in_three_taps() {
+        for size in PHONES {
+            let mut encounter = explorer_turn();
+            let mut player = PhonePlayer::new(size);
+            let card = player.hud(&encounter).ability_cards()[MOVE_SLOT].center();
+            player.tap(card, &mut encounter);
+            assert_eq!(player.hud(&encounter).opened_card(), Some(MOVE_SLOT));
+            assert_eq!(player.prompt(&encounter), "Move: tap a lit hex");
+            let dest = Hex::from_offset(2, 1);
+            let at = ground_px(&encounter, &player.view(&encounter), dest);
+            player.tap(at, &mut encounter);
+            assert_eq!(player.reading, Reading::Nothing, "the rules make way");
+            assert_eq!(player.prompt(&encounter), "Move to that hex: tap a die");
+            let die = player.hud(&encounter).dice[1].center();
+            assert_eq!(player.hud(&encounter).hit(die), Some(HudHit::PayDie(1)));
+            player.tap(die, &mut encounter);
+            assert_eq!(encounter.unit(2).unwrap().pos, dest, "{size:?}");
+            let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
+                panic!("still unit 2's activation")
+            };
+            assert!(dice[1].spent && !dice[0].spent, "{size:?}: the tapped die");
+        }
+    }
+
+    #[test]
+    fn on_a_phone_an_unusable_card_opens_to_say_why_and_a_second_tap_closes_it() {
+        for size in PHONES {
+            let mut encounter = explorer_turn();
+            let mut player = PhonePlayer::new(size);
+            let cards = player.hud(&encounter).ability_cards();
+            player.tap(cards[ATTACK_SLOT].center(), &mut encounter);
+            assert_eq!(player.pick, CardPick::None);
+            assert_eq!(player.hud(&encounter).opened_card(), Some(ATTACK_SLOT));
+            assert_eq!(player.prompt(&encounter), "Attack needs a 3 or more");
+            player.tap(cards[HEAL_SLOT].center(), &mut encounter);
+            assert_eq!(player.prompt(&encounter), "Heal has no target in reach");
+            player.tap(cards[HEAL_SLOT].center(), &mut encounter);
+            assert_eq!(player.reading, Reading::Nothing);
+
+            player.tap(cards[MOVE_SLOT].center(), &mut encounter);
+            player.tap(cards[ATTACK_SLOT].center(), &mut encounter);
+            assert_eq!(
+                player.pick.ability(),
+                Some(MOVE_SLOT),
+                "reading keeps the pick"
+            );
+            player.tap(cards[MOVE_SLOT].center(), &mut encounter);
+            assert_eq!(
+                (player.pick, player.reading),
+                (CardPick::None, Reading::Nothing),
+                "the chosen card goes back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_finger_resting_on_a_target_reads_its_odds_and_paying_repeats_them() {
+        let units = vec![
+            Unit::new(1, Kind::DRONE, Hex::from_offset(2, 1)),
+            Unit::new(2, Kind::Explorer, Hex::from_offset(1, 1)),
+        ];
+        let mut encounter = explorer_2_holds(units, 3);
+        let mut player = PhonePlayer::new(PHONES[0]);
+        let drone = card_px(&encounter, &player.view(&encounter), 1);
+        assert_eq!(
+            prompt(
+                player.pick,
+                player.reading,
+                player.aim(drone, &encounter),
+                &encounter
+            )
+            .unwrap(),
+            "Attack, 1 hex: 67% hit, 33% crit"
+        );
+        assert_eq!(player.prompt(&encounter), "Tap a lit hex or enemy");
+        let attack = player.hud(&encounter).ability_cards()[ATTACK_SLOT].center();
+        player.tap(attack, &mut encounter);
+        assert_eq!(player.prompt(&encounter), "Attack: tap a lit enemy");
+        player.tap(drone, &mut encounter);
+        assert_eq!(
+            player.prompt(&encounter),
+            "Attack on Spindle Drone, 67% hit: tap a die"
+        );
+    }
+
+    #[test]
+    fn a_mouse_click_opens_nothing_but_the_log() {
+        let encounter = explorer_turn();
+        let hud = HudLayout::for_input(vec2(844.0, 390.0), false, Reading::Nothing)
+            .with_lift(HandLift::settled(&[false; 3]));
+        let after = |at: Vec2| hud.reading_after_click(at, CardPick::None, &encounter);
+        assert_eq!(after(hud.log_tab.center()), Reading::Log);
+        let card = hud.ability_cards()[0];
+        assert_eq!(after(vec2(card.center().x, card.y + 4.0)), Reading::Nothing);
+        let open = HudLayout::for_input(hud.screen, false, Reading::Log);
+        let kept = open.reading_after_click(open.dice[0].center(), CardPick::None, &encounter);
+        assert_eq!(kept, Reading::Log, "clicking on leaves the log open");
     }
 
     #[test]

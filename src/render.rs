@@ -773,6 +773,8 @@ pub struct HudState<'a> {
     pub pick: CardPick,
     /// The ability card under the cursor on your turn, which shows whether it can be played.
     pub hovered_card: Option<usize>,
+    /// What the next tap does, where the layout has a line for it.
+    pub prompt: Option<String>,
 }
 
 /// Pass 3: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
@@ -796,6 +798,9 @@ pub fn draw_hud(
         draw_help(help, fonts, hud.scale);
     }
     draw_log_tab(hud, fonts);
+    if let (Some(room), Some(line)) = (hud.prompt, &state.prompt) {
+        draw_prompt(room, line, hud, fonts);
+    }
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
     if let Some(frame) = &state.roll {
@@ -1484,13 +1489,17 @@ fn draw_hand(
             HandCards::Plaques { .. } => draw_ability_plaque(rect, f, state, fonts, hud),
         }
     }
-    if let HandCards::Plaques { slots } = hud.cards {
+    draw_destiny(encounter, hud, fonts);
+    if let HandCards::Plaques { slots, facts: room } = hud.cards {
         for &slot in &slots[facts.len()..] {
             fill_round(slot, 7.0 * s, FELT_DARK);
             stroke_round(slot, 7.0 * s, 1.0 * s, EDGE);
         }
+        if let Some((slot, f)) = hud.opened_card().and_then(|i| Some((i, facts.get(i)?))) {
+            let lit = states.get(slot) == Some(&AbilityState::Chosen);
+            draw_ability_rules(room, f, lit, fonts, hud);
+        }
     }
-    draw_destiny(encounter, hud, fonts);
     let b = hud.end_button;
     match (&encounter.phase, play.control) {
         (Phase::ExplorerActivation { .. }, Control::Waiting(player)) => {
@@ -1606,8 +1615,9 @@ fn draw_dice(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
         }
         return;
     };
+    let raised = selected_die.filter(|_| !hud.pays_in_hand());
     for (i, d) in dice.iter().enumerate() {
-        let selected = *selected_die == Some(DieRef::Own(i));
+        let selected = raised == Some(DieRef::Own(i));
         let look = match (d.spent, selected) {
             (true, _) => DieLook::Spent,
             (false, true) => DieLook::Selected(PARCHMENT),
@@ -2015,7 +2025,8 @@ fn draw_destiny(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
             let used = format!("{destiny_spent}/{MAX_DESTINY_PER_TURN} used{keys}");
             let (right, size) = (hud.destiny_count_right, hud.text(13.0 * s));
             text_right(&fonts.numbers, &used, right, at.y, size, MUTED);
-            (*selected_die, *destiny_spent >= MAX_DESTINY_PER_TURN)
+            let raised = selected_die.filter(|_| !hud.pays_in_hand());
+            (raised, *destiny_spent >= MAX_DESTINY_PER_TURN)
         }
         _ => (None, false),
     };
@@ -2038,6 +2049,8 @@ fn draw_destiny(encounter: &Encounter, hud: &HudLayout, fonts: &Fonts) {
 }
 
 /// The banner asking which die pays for the card-first pick, one button per die that can.
+/// Without a line of its own it is a frame around the hand's dice, and the dice that cannot
+/// pay are greyed.
 fn draw_pay_banner(
     encounter: &Encounter,
     hud: &HudLayout,
@@ -2049,13 +2062,23 @@ fn draw_pay_banner(
         return;
     };
     let s = hud.scale;
-    fill_round(moved(b.card, 0.0, 4.0 * s), 10.0 * s, SHADOW);
-    fill_round(b.card, 10.0 * s, FELT_DARK);
-    stroke_round(b.card, 10.0 * s, 2.0 * s, GOLD);
-    if let Some(line_y) = b.line_y {
-        let size = fitted(&fonts.display, &line, b.card.w - 24.0 * s, 17.0 * s);
-        let cx = b.card.center().x;
-        text_centered(&fonts.display, &line, cx, line_y, size, PARCHMENT);
+    match b.line_y {
+        Some(line_y) => {
+            fill_round(moved(b.card, 0.0, 4.0 * s), 10.0 * s, SHADOW);
+            fill_round(b.card, 10.0 * s, FELT_DARK);
+            stroke_round(b.card, 10.0 * s, 2.0 * s, GOLD);
+            let size = fitted(&fonts.display, &line, b.card.w - 24.0 * s, 17.0 * s);
+            let cx = b.card.center().x;
+            text_centered(&fonts.display, &line, cx, line_y, size, PARCHMENT);
+        }
+        None => {
+            fill_round(b.card, 10.0 * s, faded(FELT, 0.75));
+            stroke_round(b.card, 10.0 * s, 2.0 * s, GOLD);
+            for &r in &b.dice {
+                glow(r, 0.16 * r.w, GOLD, 5.0 * s);
+                fill_round(grown(r, 2.0 * s), 0.16 * r.w + 2.0 * s, GOLD);
+            }
+        }
     }
     let Phase::ExplorerActivation { dice, .. } = &encounter.phase else {
         return;
@@ -2242,15 +2265,15 @@ fn draw_ability_plaque(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, h
     let die = 25.0 * s;
     let name = Rect::new(r.x + die + 11.0 * s, r.y, r.w - die - 16.0 * s, r.h);
     let size = 12.5 * s;
-    let (mut rows, mut fit) = fit_rows(&fonts.display, f.name, name.w, size, 2);
-    if fit < hud.min_text {
-        (rows, fit) = fit_rows(&fonts.display, f.name, name.w, size, 3);
-    }
+    // The space lets a long name such as Servo-stubber break after its hyphen.
+    let breakable = f.name.replace('-', "- ");
+    let (rows, fit) = fit_rows(&fonts.display, &breakable, name.w, size, 2);
     let step = fit * 1.1;
     let first = name.center().y - (rows.len() as f32 - 1.0) * step / 2.0 + 0.36 * fit;
     for (k, row) in rows.iter().enumerate() {
         let y = first + k as f32 * step;
-        text_centered(&fonts.display, row, name.center().x, y, fit, INK);
+        let row = row.replace("- ", "-");
+        text_centered(&fonts.display, &row, name.center().x, y, fit, INK);
     }
     let tag = draw_card_shade(r, state, s);
     let at = Rect::new(r.x + 6.0 * s, face.center().y - die / 2.0, die, die);
@@ -2258,11 +2281,110 @@ fn draw_ability_plaque(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts, h
     if let Some((tag, fill, ink)) = tag {
         let size = hud.text(10.0 * s);
         let w = text_width_in(&fonts.body_bold, tag, size) + 12.0 * s;
-        let pill = Rect::new(r.right() - 4.0 * s - w, r.y - 8.0 * s, w, 14.0 * s);
+        let pill = Rect::new(r.right() - 4.0 * s - w, r.y - 5.0 * s, w, 13.0 * s);
         fill_round(pill, 7.0 * s, fill);
         let baseline = pill.center().y + 0.36 * size;
         text_centered(&fonts.body_bold, tag, pill.center().x, baseline, size, ink);
     }
+}
+
+/// The rules of the ability card tapped open on a phone: what its card says under the name. A
+/// wide `room` puts the notes beside the numbers, a tall one under them.
+fn draw_ability_rules(room: Rect, f: &Facts, lit: bool, fonts: &Fonts, hud: &HudLayout) {
+    let s = hud.scale;
+    let state = match lit {
+        true => AbilityState::Ready,
+        false => AbilityState::NoDieSelected,
+    };
+    let face = draw_card_face(room, state, 9.0 * s, s);
+    let inner = grown(face, -5.0 * s);
+    let wide = inner.w > 1.8 * inner.h;
+    let (numbers, mut notes) = match wide {
+        true => {
+            let w = 0.62 * inner.w;
+            let x = inner.x + w + 6.0 * s;
+            (
+                Rect::new(inner.x, inner.y, w, inner.h),
+                Rect::new(x, inner.y, inner.right() - x, inner.h),
+            )
+        }
+        false => {
+            let h = 66.0 * s;
+            (
+                Rect::new(inner.x, inner.y, inner.w, h),
+                Rect::new(inner.x, inner.y + h, inner.w, inner.h - h),
+            )
+        }
+    };
+    let lines: Vec<(String, Color)> = match &f.effect {
+        EffectFacts::Move { max_distance } => {
+            let noun = if *max_distance == 1 { "hex" } else { "hexes" };
+            let distance = max_distance.to_string();
+            let spare = (inner.h - 70.0 * s).max(0.0) / 2.0;
+            let words = ["up to", &distance, noun];
+            draw_big_number(moved(inner, 0.0, spare), words, 1.0, fonts, s);
+            Vec::new()
+        }
+        EffectFacts::Heal { wounds, reach } => {
+            let noun = if *wounds == 1 { "wound" } else { "wounds" };
+            let amount = format!("+{wounds}");
+            draw_big_number(numbers, ["heal", &amount, noun], 0.9, fonts, s);
+            vec![(heal_reach(*reach), INK)]
+        }
+        EffectFacts::Attack(a) => {
+            draw_attack_bands(numbers, a, fonts, s, hud.min_text);
+            let mut lines = Vec::new();
+            if !a.volleys.is_empty() {
+                // A row never breaks between a die and what it buys.
+                lines.push((volley_line(&a.volleys).replace(": ", ":~"), INK));
+            }
+            if a.torrent {
+                lines.push(("hits the whole hex".to_string(), CRIMSON));
+            }
+            let damage = format!("dmg {} / {} crit", a.hit_damage, a.crit_damage);
+            lines.push((damage, INK));
+            lines
+        }
+    };
+    let font = &fonts.body_semibold;
+    let size = hud.text(11.5 * s);
+    let rows: Vec<(String, Color)> = (lines.into_iter())
+        .flat_map(|(line, color)| {
+            wrap(&line, notes.w, |t| text_width_in(font, t, size))
+                .into_iter()
+                .map(move |row| (row.trim().replace('~', " "), color))
+        })
+        .collect();
+    let step = (size * 1.15).min(notes.h / rows.len().max(1) as f32);
+    notes.y += (notes.h - rows.len() as f32 * step) / 2.0;
+    for (k, (row, color)) in rows.iter().enumerate() {
+        let baseline = notes.y + (k as f32 + 0.8) * step;
+        text_centered(font, row, notes.center().x, baseline, size, *color);
+    }
+}
+
+/// Whom a heal reaches, in words.
+fn heal_reach(reach: HealReach) -> String {
+    match reach {
+        HealReach::SelfOnly => "on yourself".to_string(),
+        HealReach::Friends { max_distance } => {
+            format!("on you and explorers up to {} away", hexes(max_distance))
+        }
+    }
+}
+
+/// The line over the board's bottom edge saying what the next tap does.
+fn draw_prompt(room: Rect, line: &str, hud: &HudLayout, fonts: &Fonts) {
+    let s = hud.scale;
+    let font = &fonts.body_semibold;
+    let pad = 9.0 * s;
+    let size = fitted(font, line, room.w - 2.0 * pad, hud.text(14.0 * s));
+    let w = text_width_in(font, line, size) + 2.0 * pad;
+    let r = Rect::new(room.x, room.y, w, room.h);
+    fill_round(r, 5.0 * s, faded(FELT_DARK, 0.94));
+    stroke_round(r, 5.0 * s, 1.0 * s, faded(GOLD, 0.7));
+    let baseline = r.center().y + 0.36 * size;
+    draw_text_in(font, line, r.x + pad, baseline, size, PARCHMENT);
 }
 
 /// One ability as a parchment card: its name, the die that pays for it, what it does, and
@@ -2318,12 +2440,7 @@ pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts,
         }
         EffectFacts::Heal { wounds, reach } => {
             let noun = if *wounds == 1 { "wound" } else { "wounds" };
-            let who = match reach {
-                HealReach::SelfOnly => "on yourself".to_string(),
-                HealReach::Friends { max_distance } => {
-                    format!("on you and explorers up to {} away", hexes(*max_distance))
-                }
-            };
+            let who = heal_reach(*reach);
             let amount = format!("+{wounds}");
             draw_big_number(body, ["heal", &amount, noun], 0.82, fonts, s);
             let (lines, size) = fit_rows(&fonts.body, &who, body.w, 12.0 * s, 2);
@@ -2421,70 +2538,7 @@ fn draw_big_number(body: Rect, words: [&str; 3], scale: f32, fonts: &Fonts, s: f
 /// An attack's range bands as a small table, each with its dice and its hit and crit chances,
 /// then any extra attacks a high die buys and whether it attacks the whole hex.
 fn draw_attack_facts(body: Rect, a: &AttackFacts, fonts: &Fonts, s: f32) {
-    let n = a.bands.len().max(1);
-    let col = body.w / n as f32;
-    let head = Rect::new(body.x, body.y, body.w, 15.0 * s);
-    fill_round(head, 3.0 * s, INK);
-    for (k, band) in a.bands.iter().enumerate() {
-        let cx = body.x + (k as f32 + 0.5) * col;
-        if k > 0 {
-            let x = body.x + k as f32 * col;
-            draw_line(
-                x,
-                head.bottom() + 2.0 * s,
-                x,
-                body.y + 70.0 * s,
-                1.0 * s,
-                faded(INK, 0.2),
-            );
-        }
-        let distance = band.distance.split(' ').next().unwrap_or(&band.distance);
-        text_centered(
-            &fonts.body_bold,
-            distance,
-            cx,
-            head.y + 11.5 * s,
-            11.0 * s,
-            PARCHMENT,
-        );
-        let Some(roll) = &band.roll else {
-            text_centered(
-                &fonts.body,
-                "no attack",
-                cx,
-                body.y + 44.0 * s,
-                11.0 * s,
-                faded(INK, 0.6),
-            );
-            continue;
-        };
-        let dice = dice_label(roll.dice, &fonts.body_semibold, col - 4.0 * s, 11.0 * s);
-        text_centered(
-            &fonts.body_semibold,
-            &dice,
-            cx,
-            body.y + 28.0 * s,
-            11.0 * s,
-            faded(INK, 0.7),
-        );
-        let hit = format!("{}%", roll.hit.percent());
-        let size = fitted(&fonts.numbers_bold, &hit, col - 4.0 * s, 23.0 * s);
-        text_centered(&fonts.numbers_bold, &hit, cx, body.y + 50.0 * s, size, INK);
-        let crit = format!("{}% crit", roll.crit.percent());
-        let crit = if text_width_in(&fonts.numbers_bold, &crit, 12.0 * s) <= col - 2.0 * s {
-            crit
-        } else {
-            format!("{}%", roll.crit.percent())
-        };
-        text_centered(
-            &fonts.numbers_bold,
-            &crit,
-            cx,
-            body.y + 64.0 * s,
-            12.0 * s,
-            CRIMSON,
-        );
-    }
+    draw_attack_bands(body, a, fonts, s, 0.0);
     let mut y = body.y + 80.0 * s;
     if !a.volleys.is_empty() {
         let line = volley_line(&a.volleys);
@@ -2515,6 +2569,76 @@ fn draw_attack_facts(body: Rect, a: &AttackFacts, fonts: &Fonts, s: f32) {
             pill.y + 10.5 * s,
             size,
             PARCHMENT,
+        );
+    }
+}
+
+/// The range bands of `draw_attack_facts`: 66 tall at scale 1, with no text under `min_text`.
+fn draw_attack_bands(body: Rect, a: &AttackFacts, fonts: &Fonts, s: f32, min_text: f32) {
+    let n = a.bands.len().max(1);
+    let col = body.w / n as f32;
+    let head = Rect::new(body.x, body.y, body.w, 15.0 * s);
+    fill_round(head, 3.0 * s, INK);
+    for (k, band) in a.bands.iter().enumerate() {
+        let cx = body.x + (k as f32 + 0.5) * col;
+        if k > 0 {
+            let x = body.x + k as f32 * col;
+            draw_line(
+                x,
+                head.bottom() + 2.0 * s,
+                x,
+                body.y + 70.0 * s,
+                1.0 * s,
+                faded(INK, 0.2),
+            );
+        }
+        let distance = band.distance.split(' ').next().unwrap_or(&band.distance);
+        text_centered(
+            &fonts.body_bold,
+            distance,
+            cx,
+            head.y + 11.5 * s,
+            (11.0 * s).max(min_text),
+            PARCHMENT,
+        );
+        let small = (11.0 * s).max(min_text);
+        let Some(roll) = &band.roll else {
+            text_centered(
+                &fonts.body,
+                "no attack",
+                cx,
+                body.y + 44.0 * s,
+                small,
+                faded(INK, 0.6),
+            );
+            continue;
+        };
+        let dice = dice_label(roll.dice, &fonts.body_semibold, col - 4.0 * s, small);
+        text_centered(
+            &fonts.body_semibold,
+            &dice,
+            cx,
+            body.y + 28.0 * s,
+            small,
+            faded(INK, 0.7),
+        );
+        let hit = format!("{}%", roll.hit.percent());
+        let size = fitted(&fonts.numbers_bold, &hit, col - 4.0 * s, 23.0 * s);
+        text_centered(&fonts.numbers_bold, &hit, cx, body.y + 50.0 * s, size, INK);
+        let crit = format!("{}% crit", roll.crit.percent());
+        let small = (12.0 * s).max(min_text);
+        let crit = if text_width_in(&fonts.numbers_bold, &crit, small) <= col - 2.0 * s {
+            crit
+        } else {
+            format!("{}%", roll.crit.percent())
+        };
+        text_centered(
+            &fonts.numbers_bold,
+            &crit,
+            cx,
+            body.y + 64.0 * s,
+            small,
+            CRIMSON,
         );
     }
 }

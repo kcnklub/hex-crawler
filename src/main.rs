@@ -44,7 +44,7 @@ use encounter::{
 };
 use hud::{
     ABILITY_KEYS, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit, HudLayout, LogFeed,
-    LogScroll, StatsPage, ability_states,
+    LogScroll, Reading, StatsPage, ability_states, prompt,
 };
 use macroquad::prelude::*;
 use menu::{
@@ -832,7 +832,10 @@ async fn run_table(
         .ok()
         .map(|s| parse_stats_page(&s).expect("HEX_CRAWLER_STATS=total|<round from 1>"));
     // `HEX_CRAWLER_LOG_OPEN`: start with the log drawer open.
-    let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
+    let mut reading = match std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok() {
+        true => Reading::Log,
+        false => Reading::Nothing,
+    };
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut camera = None;
@@ -880,23 +883,14 @@ async fn run_table(
                 pick = CardPick::None;
             } else if end != EndView::Banner {
                 end = EndView::Banner;
-            } else if log_open {
-                log_open = false;
+            } else if reading != Reading::Nothing {
+                reading = Reading::Nothing;
             } else {
                 return None;
             }
         }
         let screen = vec2(screen_width(), screen_height());
-        if in_play {
-            let tab = HudLayout::for_input(screen, pointer.touching(), log_open)
-                .with_lift(lift)
-                .hit(cursor);
-            let tab_clicked = clicked && tab == Some(HudHit::LogTab) && end == EndView::Banner;
-            if is_key_pressed(KeyCode::L) || tab_clicked {
-                log_open = !log_open;
-            }
-        }
-        let hud = HudLayout::for_input(screen, pointer.touching(), log_open);
+        let hud = HudLayout::for_input(screen, pointer.touching(), reading);
         let mut deal = false;
         let mut command = None;
         clear_background(SKY);
@@ -996,10 +990,20 @@ async fn run_table(
                 }
 
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
-                let aim = match yours {
+                // On a phone nothing is aimed at once the finger lifts.
+                let aiming = !hud.is_phone() || touch.cursor.is_some();
+                let aim = match yours && aiming {
                     true => Aim::resolve(cursor, &hud, &view, encounter, &uses, held),
                     false => Aim::Nothing,
                 };
+                // `hud` keeps what was open until the next frame, so one click never both
+                // closes something and reaches the board under it.
+                if is_key_pressed(KeyCode::L) {
+                    reading = reading.toggled(Reading::Log);
+                } else if clicked && end == EndView::Banner {
+                    reading = hud.reading_after_click(cursor, pick, drawn_encounter);
+                }
+                reading = reading.checked(drawn_encounter);
                 let mut end_hover = None;
                 let over = matches!(encounter.phase, Phase::Over(_));
                 if over {
@@ -1073,11 +1077,26 @@ async fn run_table(
                     end_hover,
                     pick,
                     hovered_card,
+                    prompt: prompt(pick, hud.reading, aim, encounter).filter(|_| yours),
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, hovered, state);
-                draw_cursor_label(&aim.label(&uses, encounter), cursor, &hud, fonts);
+                if !hud.is_phone() {
+                    draw_cursor_label(&aim.label(&uses, encounter), cursor, &hud, fonts);
+                }
                 play_frames += 1;
                 if play_frames == 1 {
+                    // Nothing is tapped in a screenshot, so on a phone these hooks open what a
+                    // tap would.
+                    if let (true, Some(e), Some(slot)) = (
+                        hud.is_phone(),
+                        drawn_encounter.shown_explorer(),
+                        card_hover_hook.or(card_hook.filter(|c| !c.1).map(|c| c.0)),
+                    ) {
+                        reading = Reading::Ability {
+                            explorer: e.id,
+                            slot,
+                        };
+                    }
                     if let (Some(n), true) = (die_hook, yours) {
                         command = Some(Command::SelectDie(DieRef::Own(n)));
                     }

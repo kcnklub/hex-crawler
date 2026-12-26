@@ -5,7 +5,7 @@
 use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::ability::MAX_ABILITIES;
-use crate::hud::{HandCards, HandLift, HudLayout, TextSpot, TopText, TurnStrip};
+use crate::hud::{HandCards, HandLift, HudLayout, Reading, TextSpot, TopText, TurnStrip};
 
 /// Text smaller than this is hard to read at arm's length.
 const MIN_TEXT: f32 = 11.0;
@@ -36,6 +36,8 @@ struct Parts {
     name: Rect,
     destiny_label: Vec2,
     destiny_count_right: f32,
+    /// Where an opened ability card's rules show: over the portrait and the Destiny count.
+    facts: Rect,
     /// The ability cards and End Turn fill this, `columns` to a row.
     cards: Rect,
     columns: usize,
@@ -95,6 +97,12 @@ pub fn portrait(screen: Vec2, log_open: bool) -> HudLayout {
         ),
         destiny_label: vec2(explorer_x - 4.0 * s, destiny_y + 25.0 * s),
         destiny_count_right: explorer_right,
+        facts: Rect::new(
+            explorer_x - 4.0 * s,
+            dice.y - 18.0 * s,
+            explorer_right - explorer_x + 4.0 * s,
+            116.0 * s,
+        ),
         cards: Rect::new(pad, hand.y + 120.0 * s, screen.x - 2.0 * pad, 100.0 * s),
         columns: 3,
     };
@@ -149,6 +157,7 @@ pub fn landscape(screen: Vec2, log_open: bool) -> HudLayout {
         name: Rect::new(name_x, medallion.y, cards.right() - name_x, 30.0 * s),
         destiny_label: vec2(name_x, medallion.bottom()),
         destiny_count_right: name_x + 110.0 * s,
+        facts: Rect::new(x, 6.0 * s, DICE_W * s, dice.y - 16.0 * s),
         cards,
         columns: 2,
     };
@@ -215,6 +224,7 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
         }),
         cards: HandCards::Plaques {
             slots: std::array::from_fn(cell),
+            facts: parts.facts,
         },
         destiny: std::array::from_fn(|i| {
             Rect::new(
@@ -231,6 +241,13 @@ fn phone(screen: Vec2, parts: Parts, log_open: bool) -> HudLayout {
         log_tab,
         feed,
         feed_lines: 3,
+        prompt: Some(Rect::new(
+            feed.x,
+            stage.bottom() - 40.0 * s,
+            feed.w,
+            28.0 * s,
+        )),
+        reading: Reading::Nothing,
         log: log_open.then_some(drawer),
         lift: HandLift::default(),
         paying: Default::default(),
@@ -261,7 +278,7 @@ mod tests {
     fn phones() -> impl Iterator<Item = HudLayout> {
         PHONES
             .into_iter()
-            .map(|(w, h)| HudLayout::for_input(vec2(w, h), true, false))
+            .map(|(w, h)| HudLayout::for_input(vec2(w, h), true, Reading::Nothing))
     }
 
     fn inside(outer: Rect, r: Rect) -> bool {
@@ -287,7 +304,7 @@ mod tests {
     fn every_part_of_the_hand_is_inside_it_apart_from_the_rest_and_big_enough_to_tap() {
         for hud in phones() {
             let size = hud.screen;
-            let HandCards::Plaques { slots } = hud.cards else {
+            let HandCards::Plaques { slots, facts } = hud.cards else {
                 panic!("{size}: a phone shows plaques")
             };
             let mut taps: Vec<Rect> = hud.dice.into_iter().chain(hud.destiny).collect();
@@ -302,12 +319,24 @@ mod tests {
                 }
             }
             taps.push(hud.log_tab);
-            for r in taps {
+            for r in &taps {
                 let short = r.w.min(r.h) + 2.0 * hud.tap_margin;
                 assert!(short >= MIN_TAP, "{size}: {r:?} takes a {short} px tap");
             }
-            assert!(inside(hud.stage, hud.log_tab) && inside(hud.stage, hud.feed));
-            assert!(hud.feed.intersect(hud.log_tab).is_none(), "{size}");
+            for r in &taps {
+                assert!(
+                    facts.intersect(*r).is_none(),
+                    "{size}: the rules cover {r:?}"
+                );
+            }
+            assert!(facts.y >= hud.hand.y - 6.1 * hud.scale, "{size}");
+            let over_board = [hud.log_tab, hud.feed, hud.prompt.unwrap()];
+            for (i, a) in over_board.iter().enumerate() {
+                assert!(inside(hud.stage, *a), "{size}: {a:?} over the board");
+                for b in &over_board[i + 1..] {
+                    assert!(a.intersect(*b).is_none(), "{size}: {a:?} overlaps {b:?}");
+                }
+            }
         }
     }
 
