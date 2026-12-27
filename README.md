@@ -70,3 +70,12 @@ hex-crawler [host | join <room code>] [--name <name>]
 ```
 
 `hex-crawler host` opens a lobby straight away. `hex-crawler join KXPM --name Sam` joins one.
+
+## Work on the code
+
+Turn on the commit check once per clone. It stops a commit whose Rust code is not formatted, which
+CI would fail:
+
+```
+git config core.hooksPath .githooks
+```
