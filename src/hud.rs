@@ -1191,7 +1191,8 @@ impl Command {
 
 /// Acting card first, held by main.rs across frames: click an ability card, and the board
 /// lights its targets; click a target, and the pay banner lists the dice that can pay; click
-/// one to spend it there. Clicking a die in the hand still selects it, die first.
+/// one to spend it there. A selected die that can pay is spent on the target at once, whether
+/// it was selected before the card or after.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CardPick {
     #[default]
@@ -1257,22 +1258,36 @@ impl CardPick {
         };
         match (aim, explorer) {
             (Aim::Hud(HudHit::Card(slot)), _) => (self.after_card(slot, encounter), None),
-            (Aim::Hud(HudHit::PayDie(i)), _) => match (self, self.paying(encounter).get(i)) {
-                (CardPick::Target { chosen, .. }, Some(&die)) => {
-                    (CardPick::None, Some(Command::UseWith { die, chosen }))
-                }
-                _ => (self, None),
+            (Aim::Hud(HudHit::PayDie(i)), _) => match self.paying(encounter).get(i) {
+                Some(&die) => self.after_die(die, encounter),
+                None => (self, None),
             },
-            (Aim::Hud(HudHit::Die(die)), _) => (CardPick::None, Some(Command::SelectDie(die))),
+            (Aim::Hud(HudHit::Die(die)), _) => self.after_die(die, encounter),
             (
                 Aim::Board {
                     chosen: Some(chosen),
                     ..
                 },
                 Some(explorer),
-            ) => (CardPick::Target { explorer, chosen }, None),
+            ) => match encounter.selected_die_paying(chosen.ability) {
+                Some(die) => (CardPick::None, Some(Command::UseWith { die, chosen })),
+                None => (CardPick::Target { explorer, chosen }, None),
+            },
             (Aim::Board { .. }, Some(_)) => (self, None),
             _ => (self, aim.click()),
+        }
+    }
+
+    /// Choosing `die`, by click or key: it is spent if the card and its target are chosen, and
+    /// otherwise selected. A chosen card it cannot pay for goes back.
+    pub fn after_die(self, die: DieRef, encounter: &Encounter) -> (CardPick, Option<Command>) {
+        let pays = (self.ability()).is_some_and(|slot| encounter.dice_paying(slot).contains(&die));
+        match self {
+            CardPick::Target { chosen, .. } if pays => {
+                (CardPick::None, Some(Command::UseWith { die, chosen }))
+            }
+            CardPick::Card { .. } if pays => (self, Some(Command::SelectDie(die))),
+            _ => (CardPick::None, Some(Command::SelectDie(die))),
         }
     }
 
@@ -1875,13 +1890,76 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_die_click_drops_the_pick_and_still_selects_the_die() {
+    fn a_die_and_a_card_chosen_in_either_order_use_the_card_on_the_next_target() {
+        let dest = Hex::from_offset(3, 1);
+        let step = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(dest),
+        };
+        let (die, card) = (Aim::Hud(HudHit::Die(DieRef::Own(1))), card_hit(MOVE_SLOT));
+        for order in [[die, card], [card, die]] {
+            let mut encounter = explorer_turn();
+            let mut pick = CardPick::None;
+            for aim in order {
+                let command;
+                (pick, command) = pick.click(aim, &encounter);
+                if let Some(command) = command {
+                    command.apply(&mut encounter, &mut Zero);
+                }
+            }
+            assert_eq!(pick.ability(), Some(MOVE_SLOT), "{order:?}");
+            assert_eq!(encounter.selected_value(), Some(1), "{order:?}");
+            let (hud, view) = default_view(&encounter);
+            let clicked = click_at(pick, &encounter, &hud, ground_px(&encounter, &view, dest));
+            let spend = Command::UseWith {
+                die: DieRef::Own(1),
+                chosen: step,
+            };
+            assert_eq!(clicked, (CardPick::None, Some(spend)), "{order:?}");
+        }
+    }
+
+    #[test]
+    fn a_hand_die_is_spent_once_the_card_and_target_are_chosen() {
         let encounter = explorer_turn();
-        let pick = CardPick::None.click(card_hit(MOVE_SLOT), &encounter).0;
+        let chosen = AbilityUse {
+            ability: MOVE_SLOT,
+            target: Target::Hex(Hex::from_offset(3, 1)),
+        };
+        let pick = CardPick::Target {
+            explorer: 2,
+            chosen,
+        };
+        let die = DieRef::Own(1);
         assert_eq!(
-            pick.click(Aim::Hud(HudHit::Die(DieRef::Own(1))), &encounter),
-            (CardPick::None, Some(Command::SelectDie(DieRef::Own(1))))
+            pick.click(Aim::Hud(HudHit::Die(die)), &encounter),
+            (CardPick::None, Some(Command::UseWith { die, chosen }))
         );
+    }
+
+    #[test]
+    fn a_die_too_low_for_the_chosen_card_puts_the_card_back_or_is_asked_for_again() {
+        let mut encounter = explorer_turn();
+        let Phase::ExplorerActivation { dice, .. } = &mut encounter.phase else {
+            panic!("unit 2's activation")
+        };
+        dice[0].value = 6;
+        let (low, high) = (DieRef::Own(1), DieRef::Own(0));
+        let attack = CardPick::Card {
+            explorer: 2,
+            ability: ATTACK_SLOT,
+        };
+        assert_eq!(
+            attack.after_die(low, &encounter),
+            (CardPick::None, Some(Command::SelectDie(low)))
+        );
+        assert_eq!(
+            attack.after_die(high, &encounter),
+            (attack, Some(Command::SelectDie(high)))
+        );
+        encounter.select_die(low);
+        assert_eq!(encounter.selected_die_paying(ATTACK_SLOT), None);
+        assert_eq!(encounter.selected_die_paying(MOVE_SLOT), Some(low));
     }
 
     #[test]
@@ -2077,6 +2155,25 @@ mod tests {
     }
 
     #[test]
+    fn on_a_phone_a_die_and_a_card_in_either_order_then_a_target_move_in_three_taps() {
+        for (size, die_first) in PHONES.into_iter().flat_map(|s| [(s, true), (s, false)]) {
+            let mut encounter = explorer_turn();
+            let mut player = PhonePlayer::new(size);
+            let hud = player.hud(&encounter);
+            let die = hud.dice[1].center();
+            let card = hud.ability_cards()[MOVE_SLOT].center();
+            for at in if die_first { [die, card] } else { [card, die] } {
+                player.tap(at, &mut encounter);
+            }
+            assert_eq!(player.prompt(&encounter), "Move: tap a lit hex");
+            let dest = Hex::from_offset(2, 1);
+            let at = ground_px(&encounter, &player.view(&encounter), dest);
+            player.tap(at, &mut encounter);
+            assert_eq!(encounter.unit(2).unwrap().pos, dest, "{size:?} {die_first}");
+        }
+    }
+
+    #[test]
     fn on_a_phone_an_unusable_card_opens_to_say_why_and_a_second_tap_closes_it() {
         for size in PHONES {
             let mut encounter = explorer_turn();
@@ -2127,6 +2224,9 @@ mod tests {
             "Attack, 1 hex: 67% hit, 33% crit"
         );
         assert_eq!(player.prompt(&encounter), "Tap a lit hex or enemy");
+        if let Phase::ExplorerActivation { selected_die, .. } = &mut encounter.phase {
+            *selected_die = None;
+        }
         let attack = player.hud(&encounter).ability_cards()[ATTACK_SLOT].center();
         player.tap(attack, &mut encounter);
         assert_eq!(player.prompt(&encounter), "Attack: tap a lit enemy");

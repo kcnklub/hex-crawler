@@ -724,8 +724,8 @@ async fn run_table(
                 }
                 if !over && yours {
                     command = read_keyboard_command(encounter);
-                    if let Some(Command::SelectDie(_)) = command {
-                        pick = CardPick::None;
+                    if let Some(Command::SelectDie(die)) = command {
+                        (pick, command) = pick.after_die(die, encounter);
                     } else if clicked {
                         (pick, command) = pick.click(aim, encounter);
                     }

@@ -44,7 +44,8 @@ A phone has its own layout, upright or sideways. The line over the board says wh
 
 - Tap an ability card to read it and choose it. Tap a lit hex or enemy, then tap the die that
   pays.
-- Or tap a die first, then a lit hex or enemy.
+- Or tap a die first, then a lit hex or enemy. With both a die and a card chosen, in either
+  order, the target is the last tap.
 - Rest a finger on a lit enemy to see the odds. Slide away before lifting it to not attack.
 - Tap an enemy's card in the top bar to read it. Drag to scroll it, and tap it to close it.
 - Tap **Log** to open the log, and drag to scroll it.
