@@ -101,7 +101,7 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Right-drag or one finger orbits, middle-drag or two fingers pan, wheel or pinch zooms,
+/// Right-drag or two fingers orbit, middle-drag or one finger pans, wheel or pinch zooms,
 /// arrows orbit, WASD pans, `-`/`=` zoom. Pure device reads, no policy.
 fn read_camera_input(
     cursor: Vec2,
