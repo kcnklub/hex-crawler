@@ -24,12 +24,36 @@
         canvas:focus {
             outline: none;
         }
+        /* Seen through to the box the menu draws under it. */
+        .text-box {
+            position: absolute;
+            margin: 0;
+            padding: 0;
+            border: 0;
+            opacity: 0;
+            /* Safari zooms the page in on smaller text. */
+            font-size: 16px;
+            /* Safari types nothing into a box that cannot be selected. */
+            user-select: text;
+            -webkit-user-select: text;
+        }
+        /* With a mouse and keyboard the game reads the keys itself. */
+        @media not all and (pointer: coarse) {
+            .text-box {
+                display: none;
+            }
+        }
     </style>
 </head>
 <body>
     <canvas id="glcanvas" tabindex="1"></canvas>
+    <input id="name-box" class="text-box" aria-label="Your name" maxlength="16" hidden
+        enterkeyhint="done" autocapitalize="words" autocomplete="off" autocorrect="off" spellcheck="false">
+    <input id="code-box" class="text-box" aria-label="Room code" hidden
+        enterkeyhint="go" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false">
     <script src="gl.js"></script>
     <script src="net.js"></script>
+    <script src="text_box.js"></script>
     <script>
         // Right-drag orbits the camera, and gl.js leaves the browser's context menu on.
         document.getElementById("glcanvas")

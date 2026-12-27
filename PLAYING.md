@@ -37,9 +37,8 @@ full screen.
 - To put back an ability card you chose, tap it again.
 - When a game ends, tap **Play again**.
 
-The browser version shows no on-screen keyboard, so a tablet can't type a name or a room code.
-It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't join
-one.
+To change your name, tap the name box and the keyboard opens. Tapping **Join a Table** opens it for
+the room code. Tap anywhere else to close it.
 
 ## Close-ups
 
