@@ -38,27 +38,6 @@ and the stats card.
 
 Done when you have looked at each small shot and can say what it shows.
 
-## In the browser
-
-`scripts/web-play.sh` builds this checkout for the browser and plays it in headless Chromium. Use it
-when a change touches the browser build, touch input or a phone's layout.
-
-```sh
-scripts/web-play.sh shot:menu click:640,340 wait:1500 shot:play
-scripts/web-play.sh --size 390x664@2 --touch click:195,285 wait:2000 pinch:195,300,80,200 shot:zoomed
-```
-
-- Take a `shot` first to find what to click. Points are page pixels, before `@SCALE` enlarges the shot.
-- `--url` plays another address, such as a staging site. **Host** and **Join** need one with a
-  relay: a deployed site, or `npx wrangler@4 dev` in `relay-worker/`.
-- Each game has a new board, because the page cannot read `HEX_CRAWLER_SEED`.
-- Run it with no arguments for every option and step.
-
-It prints each screenshot's path, then every console message with its count. It exits 1 when the
-game crashes, freezes or a step fails.
-
-Done when it exits 0, you have looked at each shot, and you have reported any console errors.
-
 ## Hooks in main.rs
 
 Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FOCUS`,
@@ -106,3 +85,24 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
   before the die lands and one at 1.5 shows the wound. Export it before `scripts/screens.sh`.
 - `HEX_CRAWLER_STATS_DIR=<dir>` saves each finished game's stats file in `<dir>` instead of
   `hex-crawler-stats/` beside the executable.
+
+## In the browser
+
+`scripts/web-play.sh` builds this checkout for the browser and plays it in headless Chromium. Use it
+when a change touches the browser build, touch input or a phone's layout.
+
+```sh
+scripts/web-play.sh shot:menu click:640,340 wait:1500 shot:play
+scripts/web-play.sh --size 390x664@2 --touch click:195,285 wait:2000 pinch:195,300,80,200 shot:zoomed
+```
+
+- Take a `shot` first to find what to click. Points are page pixels, before `@SCALE` enlarges the shot.
+- `--url` plays another address, such as a staging site. **Host** and **Join** need one with a
+  relay: a deployed site, or `npx wrangler@4 dev` in `relay-worker/`.
+- Each game has a new board, because the page cannot read `HEX_CRAWLER_SEED`.
+- Run it with no arguments for every option and step.
+
+It prints each screenshot's path, then every console message with its count. It exits 1 when the
+game crashes, freezes or a step fails.
+
+Done when it exits 0, you have looked at each shot, and you have reported any console errors.
