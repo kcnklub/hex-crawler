@@ -11,7 +11,6 @@ mod attack;
 mod baked;
 mod board;
 mod board_model;
-mod close_up;
 mod deployment;
 mod drone;
 mod effects;
@@ -32,11 +31,11 @@ mod net;
 mod phone_hud;
 mod render;
 mod rng;
-mod roll_banner;
 mod roster;
 mod session;
 mod sky;
 mod stats;
+mod strike_playback;
 mod table;
 mod text_box;
 mod touch;
@@ -45,7 +44,6 @@ mod view;
 mod walls;
 
 use board_model::BoardModel;
-use close_up::CloseUp;
 use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, stats};
 use hooks::{FirstScreen, TableHooks};
 use hud::{
@@ -62,10 +60,10 @@ use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_close_up, draw_cursor_label, draw_hud,
     draw_lobby, draw_menu, draw_nameplates, draw_select, draw_waiting, draw_world,
 };
-use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party};
-use session::{Ended, MacroRng, Play, Screen, Session};
-use table::{Control, Deal};
+use session::{Ended, MacroRng, Screen, Session};
+use strike_playback::{BoardInput, StrikePlayback, roll_of};
+use table::Control;
 use touch::{Finger, FingerState, Pointer, PointerFrame, TouchFrame};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -497,7 +495,7 @@ async fn run_table(
     let mut log = LogScroll::default();
     let mut card_scroll = 0.0;
     let mut feed = LogFeed::default();
-    let mut banner = RollBanner::default();
+    let mut playback = StrikePlayback::default();
     // The clock the attack hook holds still.
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
@@ -576,12 +574,10 @@ async fn run_table(
                     turns = TurnCamera::default();
                     log = LogScroll::default();
                     feed = LogFeed::default();
-                    banner = RollBanner::past(encounter.strikes.len());
                     lift = HandLift::default();
                     pick = CardPick::None;
                     end = EndView::Banner;
                 }
-                banner.update(&encounter.strikes, now);
                 // The HUD as it was drawn last frame, which is what the player clicked.
                 let hud = hud.with_lift(lift).with_paying(&pick.paying(encounter));
                 let (scroll_px, pan_px) = hud.split_drag(&touch);
@@ -592,32 +588,19 @@ async fn run_table(
                     (EndView::Banner, _) => card_scroll = 0.0,
                 }
                 let touch = TouchFrame { pan_px, ..touch };
-                // The view was moving under the cursor, so a click or a camera move during a
-                // close-up only brings back the player's own view.
                 let mut input = read_camera_input(cursor, mouse, last_mouse, &touch);
                 let (log_rows, camera_wheel) = hud.split_wheel(cursor, input.wheel);
                 log.scroll(log_rows);
                 input.wheel = camera_wheel;
-                let in_close_up = (banner.shown(&encounter.strikes, now))
-                    .is_some_and(|frame| CloseUp::of(&frame).is_some());
                 let on_board = hud.hit(cursor).is_none() && !hud.covers_board();
-                let click_skips = clicked && in_close_up && on_board;
-                let clicked = clicked && !click_skips;
-                if click_skips || input.moves_camera() || is_key_pressed(KeyCode::Home) {
-                    banner.skip_close_ups();
-                }
-                let landed = banner.landed(&encounter.strikes, now);
-                let finished = banner.finished(&encounter.strikes, now);
-                // Input reads the real encounter; drawing shows it as the dice have revealed it.
-                let shown = (encounter.as_shown(landed, finished)).map(|encounter| Deal {
-                    number: play.deal.number,
-                    encounter,
-                    seats: play.deal.seats.clone(),
-                });
-                let drawn = Play {
-                    deal: shown.as_ref().unwrap_or(play.deal),
-                    ..play
+                let board_input = BoardInput {
+                    clicked: clicked && on_board,
+                    moved_camera: input.moves_camera() || is_key_pressed(KeyCode::Home),
                 };
+                let moment = playback.moment(play, now, board_input);
+                let clicked = clicked && !moment.took_click;
+                // Input reads the real encounter; drawing shows it as the dice have revealed it.
+                let drawn = moment.play();
                 let drawn_encounter = &drawn.deal.encounter;
                 feed.update(drawn_encounter.log.len(), now);
                 // The ownership gate: off your turn the cursor aims at nothing and no key
@@ -657,12 +640,7 @@ async fn run_table(
                         cam.apply(&input, get_frame_time(), &framing, hud.canvas());
                     }
                 }
-                let close_up = (banner.shown(&encounter.strikes, now))
-                    .and_then(|frame| CloseUp::of(&frame))
-                    .map(|close_up| {
-                        let look = close_up.look(drawn_encounter, hud.close_up_area());
-                        (close_up, look)
-                    });
+                let close_up = moment.close_up(hud.close_up_area());
                 let view = match &close_up {
                     Some((_, look)) => cam.close_view(&framing, hud.canvas(), look),
                     None => cam.view(&framing, hud.canvas()),
@@ -731,7 +709,6 @@ async fn run_table(
                     }
                 }
 
-                let hidden = close_up.as_ref().map_or(vec![], |(c, _)| c.hidden_units());
                 set_camera(&view);
                 board.draw(&drawn_encounter.board, view.matrix());
                 draw_world(
@@ -739,7 +716,7 @@ async fn run_table(
                     scenery,
                     &uses,
                     pick.ring(aim),
-                    &hidden,
+                    &moment.hidden_units(),
                     art,
                     &view,
                 );
@@ -757,21 +734,14 @@ async fn run_table(
                     None => Some(cursor),
                 };
                 let enemy = hover_at.and_then(|at| hud.enemy_to_read(drawn_encounter, at));
-                let roll = match &hooks.strike {
-                    Some((sample, seconds)) => {
-                        let sample = std::slice::from_ref(sample);
-                        let mut banner = RollBanner::default();
-                        banner.update(sample, 0.0);
-                        banner.shown(sample, *seconds)
-                    }
-                    None => banner.shown(&encounter.strikes, now),
-                };
+                let sample_roll =
+                    (hooks.strike.as_ref()).and_then(|(sample, seconds)| roll_of(sample, *seconds));
                 let state = HudState {
                     log: &mut log,
                     card_scroll: &mut card_scroll,
                     feed: &feed,
                     now,
-                    roll,
+                    roll: sample_roll.as_ref().or(moment.roll.as_ref()),
                     end,
                     end_hover,
                     pick,
@@ -835,7 +805,9 @@ async fn run_table(
         {
             hooks::strike_for_hook(encounter, hook);
             let now = get_time();
-            banner.update(&encounter.strikes, now);
+            if let Screen::Play(play) = session.screen() {
+                playback.moment(play, now, BoardInput::default());
+            }
             held = Some(now + hook.seconds);
         }
         if let Some(command) = command {

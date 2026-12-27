@@ -1,6 +1,6 @@
 //! The randomness interface (`Rng`), so the rules never touch a real random source. The live
 //! generator is `MacroRng` in session.rs; the test versions (always zero, scripted, seeded)
-//! live here.
+//! live here. Also `mixed`, for pictures that vary but draw the same every time.
 
 pub trait Rng {
     /// Uniform integer in `0..n`.
@@ -28,6 +28,13 @@ pub trait Rng {
             Some(&xs[self.below(xs.len() as u32) as usize])
         }
     }
+}
+
+/// A well-scrambled number from `x`, the same every time (SplitMix64's finaliser).
+pub fn mixed(x: u64) -> u64 {
+    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
 }
 
 #[cfg(test)]

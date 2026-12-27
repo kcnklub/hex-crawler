@@ -42,10 +42,23 @@ pub struct Lobby<'a> {
     pub code: Option<&'a str>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Play<'a> {
     pub table: &'a Table,
+    pub me: &'a str,
     pub deal: &'a Deal,
     pub control: Control<'a>,
+}
+
+impl<'a> Play<'a> {
+    /// This table as it was when its deal stood as `deal`, with who could act then.
+    pub fn showing(self, deal: &'a Deal) -> Play<'a> {
+        Play {
+            deal,
+            control: (self.table).control_during(&deal.encounter.phase, self.me),
+            ..self
+        }
+    }
 }
 
 /// Why a table ended, in words for the menu's notice line.
@@ -227,6 +240,7 @@ impl Session {
             }),
             Some(deal) => Screen::Play(Play {
                 table,
+                me: &self.me,
                 deal,
                 control,
             }),

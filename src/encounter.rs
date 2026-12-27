@@ -19,9 +19,9 @@ use crate::enemy_turn;
 use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
-use crate::roll_banner;
 use crate::roster::{Character, Party, Rgb};
 use crate::stats::{Ending, Event, Finished, Who};
+use crate::strike_playback;
 
 pub type UnitId = u32;
 pub type GroupId = u32;
@@ -362,7 +362,7 @@ impl Unit {
     }
 
     /// The unit with every wound taken, as the blow that destroys it leaves it.
-    fn with_every_wound(&self) -> Unit {
+    pub fn with_every_wound(&self) -> Unit {
         let health = match self.health {
             Health::Enemy(_) => Health::Enemy(stats(self.kind).max_wounds()),
             // An explorer is only removed once they have already taken every wound.
@@ -655,51 +655,6 @@ impl Encounter {
         }
         encounter.start_round(rng);
         encounter
-    }
-
-    /// The encounter as the board shows it while strikes still play. The first `landed` strikes
-    /// have every die down, so what they did shows; the later ones have not changed anything yet.
-    /// The first `finished` have played to the end. A strike between the two keeps a unit it
-    /// destroyed standing, with every wound taken, and keeps the encounter from showing as over.
-    /// `None` when every strike has finished.
-    pub fn as_shown(&self, landed: usize, finished: usize) -> Option<Encounter> {
-        let unfinished = self.strikes.get(finished..).filter(|s| !s.is_empty())?;
-        let (falling, rolling) = unfinished.split_at(landed.saturating_sub(finished));
-        let mut shown = self.clone();
-        if let Some(Strike { before, .. }) = rolling.first() {
-            shown.log.truncate(before.log);
-            shown.threat = before.threat;
-        }
-        if matches!(self.phase, Phase::Over(_))
-            && let Some(Strike { before, .. }) = rolling.first().or(falling.last())
-        {
-            shown.phase = before.phase.clone();
-        }
-        let mut restored = Vec::new();
-        for Strike { before, .. } in rolling {
-            if !restored.contains(&before.victim.id) {
-                restored.push(before.victim.id);
-                shown.stand(before.victim.clone());
-            }
-        }
-        for Strike { before, result, .. } in falling {
-            if *result == StrikeResult::Destroyed && !restored.contains(&before.victim.id) {
-                shown.stand(before.victim.with_every_wound());
-            }
-        }
-        Some(shown)
-    }
-
-    /// Puts `unit` on the board in place of the one with its id, or back in id order if that
-    /// one is gone.
-    fn stand(&mut self, unit: Unit) {
-        match self.units.iter_mut().find(|u| u.id == unit.id) {
-            Some(standing) => *standing = unit,
-            None => {
-                let at = self.units.partition_point(|u| u.id < unit.id);
-                self.units.insert(at, unit);
-            }
-        }
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
@@ -1357,7 +1312,7 @@ impl Encounter {
             result,
             before,
         };
-        self.dice_showing += roll_banner::play_seconds(&strike);
+        self.dice_showing += strike_playback::play_seconds(&strike);
         self.strikes.push(strike);
     }
 
@@ -1791,7 +1746,7 @@ mod tests {
         let mut encounter = drone_at(2);
         encounter.select_die(DieRef::Own(0));
         attack(&mut encounter, 2, &mut roll(3)).unwrap();
-        let dice = roll_banner::play_seconds(&encounter.strikes[0]);
+        let dice = strike_playback::play_seconds(&encounter.strikes[0]);
         encounter.end_activation(&mut Script(vec![]));
         assert_eq!(encounter.active_unit(), Some(2));
         let waiting = |encounter: &Encounter| {
@@ -1896,69 +1851,6 @@ mod tests {
     }
 
     #[test]
-    fn the_board_shows_a_hit_only_once_its_dice_have_landed() {
-        let mut encounter = drone_at(3);
-        encounter.select_die(DieRef::Own(0));
-        let lines_before = encounter.log.clone();
-        attack(&mut encounter, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&encounter, 2), 1);
-        let shown = encounter.as_shown(0, 0).expect("a strike still rolling");
-        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
-        assert_eq!(shown.log, lines_before, "no line about the hit yet");
-        assert!(
-            encounter
-                .as_shown(encounter.strikes.len(), encounter.strikes.len())
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn the_board_shows_a_kill_and_victory_only_once_its_dice_have_landed() {
-        let mut encounter = drone_at(1);
-        encounter.select_die(DieRef::Own(0));
-        let lines_before = encounter.log.clone();
-        attack(&mut encounter, 2, &mut roll(9)).unwrap();
-        assert_eq!(encounter.outcome(), Some(Ending::Victory));
-        let shown = encounter.as_shown(0, 0).expect("a strike still rolling");
-        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
-        assert_eq!(
-            shown.units.iter().map(|u| u.id).collect::<Vec<_>>(),
-            [1, 2],
-            "the drone is back in its place"
-        );
-        assert_eq!(shown.log, lines_before);
-        assert!(matches!(
-            shown.phase,
-            Phase::ExplorerActivation { unit: 1, .. }
-        ));
-        assert!(
-            encounter
-                .as_shown(encounter.strikes.len(), encounter.strikes.len())
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn each_strike_shows_once_its_own_dice_have_landed() {
-        let mut encounter = drone_at(3);
-        encounter.select_die(DieRef::Own(0));
-        attack(&mut encounter, 2, &mut roll(5)).unwrap();
-        let after_first = encounter.log.clone();
-        encounter.select_die(DieRef::Own(1));
-        attack(&mut encounter, 2, &mut roll(5)).unwrap();
-        assert_eq!(enemy_wounds(&encounter, 2), 2);
-        let shown = encounter
-            .as_shown(1, 1)
-            .expect("the second strike still rolling");
-        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(1));
-        assert_eq!(shown.log, after_first);
-        let shown = encounter
-            .as_shown(0, 0)
-            .expect("both strikes still rolling");
-        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(0));
-    }
-
-    #[test]
     fn a_strike_records_how_it_came_out_and_who_struck_with_what() {
         let shot = |face| {
             let mut encounter = drone_at(3);
@@ -2029,34 +1921,6 @@ mod tests {
         let strike = &encounter.strikes[0];
         assert_eq!(strike.result, StrikeResult::Destroyed);
         assert_eq!(strike.attacker, *encounter.unit(2).unwrap());
-    }
-
-    #[test]
-    fn a_destroyed_unit_stands_with_every_wound_until_the_strike_finishes_playing() {
-        let mut encounter = drone_at(1);
-        encounter.select_die(DieRef::Own(0));
-        attack(&mut encounter, 2, &mut roll(9)).unwrap();
-        let shown = encounter.as_shown(1, 0).expect("a strike still playing");
-        assert_eq!(shown.unit(2).unwrap().enemy_wounds(), Some(3));
-        assert_eq!(shown.log, encounter.log, "the log already tells of it");
-        assert_eq!(shown.threat, encounter.threat);
-        assert_eq!(shown.outcome(), None, "the end banner waits");
-        assert!(encounter.as_shown(1, 1).is_none());
-    }
-
-    #[test]
-    fn a_wounded_unit_shows_its_wound_while_the_strike_finishes_playing() {
-        let mut encounter = drone_at(3);
-        encounter.select_die(DieRef::Own(0));
-        attack(&mut encounter, 2, &mut roll(5)).unwrap();
-        encounter.select_die(DieRef::Own(1));
-        attack(&mut encounter, 2, &mut roll(5)).unwrap();
-        let wounds_shown = |landed, finished| {
-            let shown = encounter.as_shown(landed, finished).unwrap();
-            shown.unit(2).unwrap().enemy_wounds()
-        };
-        assert_eq!(wounds_shown(1, 0), Some(1), "the second has not landed");
-        assert_eq!(wounds_shown(2, 1), Some(2));
     }
 
     #[test]

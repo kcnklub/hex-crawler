@@ -52,6 +52,10 @@ _Avoid_: armour save, block, defense
 
 ## Dice
 
+**Strike**:
+One attack roll by one unit at another, with every die it brings (a re-roll, a defence roll, a wound save) and how it came out. One attack can make several strikes. The rules settle a strike at once; each window then plays it, and shows nothing it did until its dice land. `Strike` in encounter.rs, played by strike_playback.rs.
+_Avoid_: attack (what a weapon or ability does, which makes the strikes), hit (one way a strike can come out)
+
 **Destiny die**:
 One die of the pool every explorer shares in a round. At the start of each round the explorers roll 5d6, and every die showing a face that came up more than once is removed; the rest are the Destiny dice. On their own turn an explorer can spend one like their own action die, at most 2 per activation, even with every wound taken. A spent one is gone for everyone, and the next round's roll replaces the pool.
 _Avoid_: shared die, bonus die, pool die
