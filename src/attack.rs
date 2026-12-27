@@ -315,8 +315,30 @@ pub struct Volley {
     pub reroll_misses: bool,
 }
 
+/// What an attack is made with, for its close-up to show. It changes no rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WeaponKind {
+    /// A sword, a maul or anything else swung by hand.
+    Blade,
+    /// A gun or anything else that strikes from afar.
+    Gun,
+    Claws,
+    Flamer,
+}
+
+impl WeaponKind {
+    /// Whether the attacker throws itself at its victim.
+    pub const fn is_melee(self) -> bool {
+        match self {
+            WeaponKind::Blade | WeaponKind::Claws => true,
+            WeaponKind::Gun | WeaponKind::Flamer => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attack {
+    pub weapon: WeaponKind,
     pub table: AttackTable,
     pub hit_damage: usize,
     pub crit_damage: usize,

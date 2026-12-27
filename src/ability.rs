@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attack::{Attack, Chance, Dice};
 #[cfg(test)]
-use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Reach};
+use crate::attack::{AttackBand, AttackTable, D6, D8, D12, Reach, WeaponKind};
 use crate::encounter::UnitId;
 use crate::hex::Hex;
 use crate::hud::ABILITY_KEYS;
@@ -342,6 +342,7 @@ impl Loadout {
 
 #[cfg(test)]
 pub const EXPLORER_ATTACK: Attack = Attack {
+    weapon: WeaponKind::Gun,
     table: AttackTable::new(&[
         AttackBand {
             max_distance: Reach::Hexes(1),
@@ -394,6 +395,7 @@ pub const HEAVY_ATTACK: Ability = Ability {
     name: "Heavy attack",
     min_die: 3,
     effect: Effect::Attack(Attack {
+        weapon: WeaponKind::Blade,
         table: AttackTable::new(&[AttackBand {
             max_distance: Reach::Hexes(1),
             dice: Some(Dice::One(D12)),

@@ -3,7 +3,9 @@
 //! here; each one's stats are on its card (enemy.rs).
 
 use crate::ability::{self, Ability, Effect, HealReach, Loadout};
-use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley};
+use crate::attack::{
+    Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, Volley, WeaponKind,
+};
 use crate::encounter::Size;
 use crate::rng::Rng;
 
@@ -138,6 +140,7 @@ pub const JANUS_DRAIK: Character = Character {
             name: "Flurry of Attacks",
             min_die: 4,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Blade,
                 table: AttackTable::new(&[AttackBand {
                     max_distance: Reach::Hexes(1),
                     dice: Some(Dice::One(D8)),
@@ -163,6 +166,7 @@ pub const JANUS_DRAIK: Character = Character {
             name: "Pistol & Rapier",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -200,6 +204,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
             name: "Servo-stubber",
             min_die: 3,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -235,6 +240,7 @@ pub const TADDEUS_THE_PURIFIER: Character = Character {
             name: "Power Maul & Laspistol",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -280,6 +286,7 @@ pub const ESPERN_LOCARNO: Character = Character {
             name: "Force-Orb Cane",
             min_die: 4,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Blade,
                 table: AttackTable::new(&[AttackBand {
                     max_distance: Reach::Hexes(1),
                     dice: Some(Dice::One(D12)),
@@ -294,6 +301,7 @@ pub const ESPERN_LOCARNO: Character = Character {
             name: "The Third Eye",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -331,6 +339,7 @@ pub const PIOUS_VORNE: Character = Character {
             name: "Cleansing Flames",
             min_die: 6,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Flamer,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -351,6 +360,7 @@ pub const PIOUS_VORNE: Character = Character {
             name: "Vindictor Chainblade",
             min_die: 4,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Blade,
                 table: AttackTable::new(&[AttackBand {
                     max_distance: Reach::Hexes(1),
                     dice: Some(Dice::One(D12)),
@@ -365,6 +375,7 @@ pub const PIOUS_VORNE: Character = Character {
             name: "Vindictor Flamer",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Flamer,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -407,6 +418,7 @@ pub const UR_025: Character = Character {
             name: "Mk I Assault Cannon",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -447,6 +459,7 @@ pub const UR_025: Character = Character {
             name: "Power Claw",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Blade,
                 table: AttackTable::new(&[AttackBand {
                     max_distance: Reach::Hexes(1),
                     dice: Some(Dice::BestOfTwo(D8)),
@@ -474,6 +487,7 @@ pub const DAHYAK_GREKH: Character = Character {
             name: "Pistol and Rifle Blade",
             min_die: 4,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Blade,
                 table: AttackTable::new(&[AttackBand {
                     max_distance: Reach::Hexes(1),
                     dice: Some(Dice::BestOfTwo(D8)),
@@ -488,6 +502,7 @@ pub const DAHYAK_GREKH: Character = Character {
             name: "Kroot Rifle",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -525,6 +540,7 @@ pub const AMALLYN_SHADOWGUIDE: Character = Character {
             name: "Long Rifle",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Gun,
                 table: AttackTable::new(&[
                     AttackBand {
                         max_distance: Reach::Hexes(1),
@@ -560,6 +576,7 @@ pub const AMALLYN_SHADOWGUIDE: Character = Character {
             name: "Power Blade",
             min_die: 1,
             effect: Effect::Attack(Attack {
+                weapon: WeaponKind::Blade,
                 table: AttackTable::new(&[AttackBand {
                     max_distance: Reach::Hexes(1),
                     dice: Some(Dice::BestOfTwo(D8)),

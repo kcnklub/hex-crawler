@@ -201,6 +201,22 @@ impl HudLayout {
         }
     }
 
+    /// The roll banner's card over the top of the board, wide enough for `content_w` of dice
+    /// or title where the window allows.
+    pub fn roll_banner(&self, content_w: f32) -> Rect {
+        let s = self.scale;
+        let stage = self.canvas().stage;
+        let w = (content_w + 64.0 * s).min(stage.w - 24.0 * s);
+        Rect::new(stage.center().x - w / 2.0, stage.y + 14.0 * s, w, 214.0 * s)
+    }
+
+    /// The part of the board the roll banner leaves free, where a close-up shows its strike.
+    pub fn close_up_area(&self) -> Rect {
+        let stage = self.canvas().stage;
+        let top = self.roll_banner(0.0).bottom();
+        Rect::new(stage.x, top, stage.w, (stage.bottom() - top).max(1.0))
+    }
+
     /// One rect per card in `lift`, left to right and centred in `cards`, each raised by its
     /// lift. They share the room up to `MAX_CARD_W` each, and overlap once they would be
     /// narrower than `MIN_CARD_W`.

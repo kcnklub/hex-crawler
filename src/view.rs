@@ -1,5 +1,5 @@
-//! Pure 3D view math: world mapping, orbit camera, projection, picking, and the camera
-//! glide to the unit whose turn it is.
+//! Pure 3D view math: world mapping, orbit camera, projection, picking, the camera glide to
+//! the unit whose turn it is, and the close view of a unit being struck.
 //! Depends on `macroquad::math` types only, so every test here runs without a window.
 
 use macroquad::camera::Camera;
@@ -7,7 +7,7 @@ use macroquad::math::{DMat4, DVec3, Mat4, Rect, Vec2, Vec3, Vec4, vec2, vec3};
 use macroquad::prelude::RenderPass;
 
 use crate::board::{Board, Terrain};
-use crate::encounter::{Encounter, HEX_SHARES, Side, Size, UnitId, stats};
+use crate::encounter::{Encounter, HEX_SHARES, Side, Size, Unit, UnitId, stats};
 use crate::hex::{Edge, Hex};
 
 /// Tile centre-to-corner radius in world units. Board lies on y = 0, +Y is up.
@@ -39,6 +39,22 @@ const KEY_PAN_SCREENS_PER_S: f32 = 0.8;
 const GLIDE_RATE: f32 = 5.0;
 /// A glide within this world distance of its goal snaps there and stops.
 const GLIDE_DONE: f32 = 0.02;
+
+/// The close view looks down no more steeply than this, so the cards stand tall.
+const CLOSE_MAX_PITCH: f32 = 20.0 * std::f32::consts::PI / 180.0;
+/// How much of the free area's height the struck unit's card fills in the close view. The
+/// figure on it stands on the card's bottom edge and is about two thirds as tall, so it fills
+/// 60% and leaves the room above for the unit's nameplate.
+const CLOSE_CARD_HEIGHT: f32 = 0.92;
+/// A neighbouring attacker's card may stick out above the free area until only this much of it
+/// is inside, since the figure is on its lower part.
+const CLOSE_ATTACKER_HEIGHT: f32 = 0.72;
+/// How much of the free area's width the cards may fill in the close view.
+const CLOSE_CARDS_WIDTH: f32 = 0.9;
+/// Units closer than this stand on neighbouring hexes, so the close view shows both.
+const MAX_NEIGHBOUR_DISTANCE: f32 = 2.6 * HEX_R;
+/// How far from the struck unit toward a neighbouring attacker the close view aims.
+const CLOSE_AIM_TOWARD_ATTACKER: f32 = 0.4;
 
 /// World position of a hex centre (on the tile top, y = 0). The only hex -> world mapping.
 pub fn world_of(h: Hex) -> Vec3 {
@@ -135,6 +151,20 @@ pub fn placements(encounter: &Encounter) -> Vec<Placement> {
     out
 }
 
+/// Where `unit` stands on the board, or the middle of its hex if it has since moved or fallen.
+pub fn placement_of(encounter: &Encounter, unit: &Unit) -> Placement {
+    placements(encounter)
+        .into_iter()
+        .find(|p| p.id == unit.id && p.hex == unit.pos)
+        .unwrap_or(Placement {
+            id: unit.id,
+            hex: unit.pos,
+            slot: 0,
+            base: world_of(unit.pos),
+            radius: unit_radius(stats(unit.kind).size),
+        })
+}
+
 fn row(sizes: &[Size]) -> Vec<(f32, f32)> {
     let part = |s: Size| TILE_SPAN * f32::from(s.shares()) / f32::from(HEX_SHARES);
     let mut x = -sizes.iter().map(|&s| part(s)).sum::<f32>() / 2.0;
@@ -200,7 +230,7 @@ pub struct Canvas {
 }
 
 /// Raw per-frame camera input, already gathered from devices by the shell.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraInput {
     /// Cursor this frame, or the midpoint of a pinch. Zoom keeps the floor point under it fixed.
     pub cursor: Vec2,
@@ -220,6 +250,18 @@ pub struct CameraInput {
     /// Held pan keys, the way the view travels: x = right(+)/left(-), y = down(+)/up(-),
     /// each in -1..=1. Same axes as `key_orbit`.
     pub key_pan: Vec2,
+}
+
+impl CameraInput {
+    /// Whether the player is moving the camera this frame.
+    pub fn moves_camera(&self) -> bool {
+        let CameraInput { cursor, .. } = *self;
+        *self
+            != CameraInput {
+                cursor,
+                ..CameraInput::default()
+            }
+    }
 }
 
 impl Default for CameraInput {
@@ -374,23 +416,120 @@ impl OrbitCamera {
     }
 
     pub fn view(&self, f: &Framing, c: Canvas) -> View {
-        let target = self.target(f);
-        let dist = Self::fit_distance(f, &c) / self.zoom;
+        self.look(f, &c).view(c)
+    }
+
+    fn look(&self, f: &Framing, c: &Canvas) -> Look {
+        Look {
+            target: self.target(f),
+            yaw: self.yaw,
+            pitch: self.pitch,
+            distance: Self::fit_distance(f, c) / self.zoom,
+            centre: c.stage.center(),
+        }
+    }
+
+    /// The view part of the way from the player's own to a close one of the struck unit, seen
+    /// from low down with the attacker beside it. The camera itself stays where it is.
+    pub fn close_view(&self, f: &Framing, c: Canvas, close: &CloseLook) -> View {
+        let own = self.look(f, &c);
+        let CloseLook {
+            victim, attacker, ..
+        } = close;
+        let height = card_height(victim.radius);
+        let gap = attacker.base - victim.base;
+        let neighbours = gap.length() < MAX_NEIGHBOUR_DISTANCE;
+        let aside = match neighbours {
+            true => CLOSE_AIM_TOWARD_ATTACKER * gap,
+            false => Vec3::ZERO,
+        };
+        let tallest = match neighbours {
+            true => height.max(CLOSE_ATTACKER_HEIGHT * card_height(attacker.radius)),
+            false => height,
+        };
+        let aim = victim.base + aside + vec3(0.0, tallest / 2.0, 0.0);
+        let pitch = own.pitch.min(CLOSE_MAX_PITCH);
+
+        // Unit art is square, so the struck unit's card is as wide as it is tall. Of a
+        // neighbouring attacker the figure has to fit, but not the empty edge of its card.
+        let half_width = match neighbours {
+            true => {
+                let attacker_edge = (gap - aside).length() + attacker.radius;
+                attacker_edge.max(aside.length() + height / 2.0)
+            }
+            false => height / 2.0,
+        };
+        let px_at_distance_1 = c.size.y.max(1.0) / (2.0 * (FOVY / 2.0).tan());
+        let tall = tallest * pitch.cos() / (CLOSE_CARD_HEIGHT * close.area.h);
+        let wide = 2.0 * half_width / (CLOSE_CARDS_WIDTH * close.area.w);
+        let distance = (px_at_distance_1 * tall.max(wide)).min(own.distance);
+
+        // From straight across the line between the two, on the side the player is already on.
+        let across = match gap.length_squared() > 1e-6 {
+            true => gap.z.atan2(-gap.x),
+            false => own.yaw,
+        };
+        let turn = |yaw: f32| {
+            (yaw - own.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI
+        };
+        let (a, b) = (turn(across), turn(across + std::f32::consts::PI));
+        let yaw_change = if a.abs() <= b.abs() { a } else { b };
+
+        let push = close.push;
+        let nearer = (distance / own.distance).powf(push);
+        let centre = close.area.center();
+        Look {
+            // Slowed by how near the camera is, so the struck unit slides straight to its place
+            // on screen and never swings out of the window on the way.
+            target: own.target + (aim - own.target) * (1.0 - (1.0 - push) * nearer),
+            yaw: own.yaw + yaw_change * push,
+            pitch: own.pitch + (pitch - own.pitch) * push,
+            distance: own.distance * nearer,
+            centre: own.centre + (centre - own.centre) * push + close.jolt * close.area.h,
+        }
+        .view(c)
+    }
+}
+
+/// The close view of a strike at one moment.
+#[derive(Clone, Copy, Debug)]
+pub struct CloseLook {
+    pub victim: Placement,
+    pub attacker: Placement,
+    /// How far in the camera is: 0 is the player's own view, 1 all the way close.
+    pub push: f32,
+    /// How far a blow has knocked the picture off its place, in heights of `area`.
+    pub jolt: Vec2,
+    /// The part of the window the struck unit is shown in.
+    pub area: Rect,
+}
+
+/// Where a camera is looking from and at, and the window point its target lands on.
+struct Look {
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    centre: Vec2,
+}
+
+impl Look {
+    fn view(self, c: Canvas) -> View {
         let dir = vec3(
             self.pitch.cos() * self.yaw.sin(),
             self.pitch.sin(),
             self.pitch.cos() * self.yaw.cos(),
         );
-        let eye = target + dir * dist;
+        let eye = self.target + dir * self.distance;
         let aspect = c.size.x.max(1.0) / c.size.y.max(1.0);
         let proj = Mat4::perspective_rh_gl(FOVY, aspect, Z_NEAR, Z_FAR);
-        let look = Mat4::look_at_rh(eye, target, Vec3::Y);
-        // Slide the picture so the orbit target lands on the stage centre. Pre-multiplying a
+        let look = Mat4::look_at_rh(eye, self.target, Vec3::Y);
+        // Slide the picture so the orbit target lands on `centre`. Pre-multiplying a
         // clip-space translation adds shift * w to x/y, i.e. a constant NDC shift at any depth.
-        let sc = c.stage.center();
         let shift = vec3(
-            sc.x / c.size.x * 2.0 - 1.0,
-            1.0 - sc.y / c.size.y * 2.0,
+            self.centre.x / c.size.x * 2.0 - 1.0,
+            1.0 - self.centre.y / c.size.y * 2.0,
             0.0,
         );
         let view_proj = Mat4::from_translation(shift) * proj * look;
@@ -399,6 +538,7 @@ impl OrbitCamera {
             view_proj,
             inv: view_proj.as_dmat4().inverse(),
             canvas: c,
+            depth: true,
         }
     }
 }
@@ -462,6 +602,8 @@ pub struct View {
     /// f64 so unprojected floor points stay within 1e-3 of where they render at any zoom.
     inv: DMat4,
     canvas: Canvas,
+    /// Whether nearer things hide what is behind them.
+    depth: bool,
 }
 
 impl Camera for View {
@@ -469,7 +611,7 @@ impl Camera for View {
         self.view_proj
     }
     fn depth_enabled(&self) -> bool {
-        true
+        self.depth
     }
     fn render_pass(&self) -> Option<RenderPass> {
         None
@@ -480,6 +622,14 @@ impl Camera for View {
 }
 
 impl View {
+    /// The same view for drawing over the board: nothing already drawn hides what comes next.
+    pub fn over_everything(self) -> View {
+        View {
+            depth: false,
+            ..self
+        }
+    }
+
     /// Clip space -> world, for shaders that turn a screen point back into a ray.
     pub fn unproject(&self) -> Mat4 {
         self.inv.as_mat4()
@@ -548,7 +698,8 @@ fn ray_ground(ray: &Ray) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::board::Cell;
-    use crate::encounter::{Kind, Phase, Unit, fits};
+    use crate::encounter::{Kind, Phase, fits};
+    use crate::hud::HudLayout;
     use crate::map;
     use crate::rng::doubles::{Lcg, Zero};
 
@@ -702,6 +853,159 @@ mod tests {
         turns.stop();
         settle(&mut turns, &mut cam, &f);
         assert_eq!(cam, OrbitCamera::default());
+    }
+
+    /// A strike between neighbours and one from afar, each along a different line on the board.
+    fn strikes() -> Vec<CloseLook> {
+        let victim = Hex::from_offset(3, 3);
+        let from = |hex| {
+            let encounter = encounter_with(vec![
+                Unit::new(1, Kind::Explorer, victim),
+                Unit::new(2, Kind::NEGAVOLT, hex),
+            ]);
+            let on = |id| placement_of(&encounter, encounter.unit(id).unwrap());
+            CloseLook {
+                victim: on(1),
+                attacker: on(2),
+                push: 1.0,
+                jolt: Vec2::ZERO,
+                area: Rect::default(),
+            }
+        };
+        victim
+            .neighbors()
+            .into_iter()
+            .chain([Hex::from_offset(8, 5)])
+            .map(from)
+            .collect()
+    }
+
+    /// The view all the way in on `strike` at window size `w` by `h`, and the free area it uses.
+    fn all_the_way_in(cam: OrbitCamera, strike: CloseLook, w: f32, h: f32) -> (View, Rect) {
+        let hud = HudLayout::new(vec2(w, h), false);
+        let area = hud.close_up_area();
+        let f = Framing::of(&Board::dungeon());
+        let view = cam.close_view(&f, hud.canvas(), &CloseLook { area, ..strike });
+        (view, area)
+    }
+
+    /// The corners of the card of the unit at `p`, as drawn: square and facing the camera.
+    fn card_corners(view: &View, p: &Placement) -> Vec<Vec2> {
+        let height = card_height(p.radius);
+        let right = screen_right(facing(p.base, view.eye)) * height / 2.0;
+        let up = vec3(0.0, height, 0.0);
+        [-right, right, up - right, up + right]
+            .map(|corner| view.project(p.base + corner).unwrap())
+            .to_vec()
+    }
+
+    #[test]
+    fn a_close_view_not_pushed_in_is_the_players_own_view() {
+        let f = Framing::of(&Board::dungeon());
+        for (w, h) in SCREENS {
+            let c = canvas(w, h);
+            for cam in cameras() {
+                for strike in strikes() {
+                    let still = CloseLook {
+                        push: 0.0,
+                        area: c.stage,
+                        ..strike
+                    };
+                    let close = cam.close_view(&f, c, &still);
+                    assert_eq!(close.matrix(), cam.view(&f, c).matrix(), "{cam:?} {w}x{h}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_struck_units_card_is_large_and_wholly_in_the_free_area() {
+        for (w, h) in SCREENS {
+            for yaw in 0..8 {
+                let cam = OrbitCamera::posed(yaw as f32 * 0.8, DEFAULT_PITCH, 1.0);
+                for strike in strikes() {
+                    let (view, area) = all_the_way_in(cam, strike, w, h);
+                    let corners = card_corners(&view, &strike.victim);
+                    for &corner in &corners {
+                        assert!(area.contains(corner), "{w}x{h} {corner:?} not in {area:?}");
+                    }
+                    let tall = (corners[0].y - corners[2].y) / area.h;
+                    assert!(tall > 0.33, "{w}x{h}: only {tall} of the free height");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_neighbouring_attacker_stands_beside_the_unit_it_strikes_and_in_the_window() {
+        for (w, h) in SCREENS {
+            for yaw in 0..8 {
+                let cam = OrbitCamera::posed(yaw as f32 * 0.8, DEFAULT_PITCH, 1.0);
+                for strike in &strikes()[..6] {
+                    let (view, area) = all_the_way_in(cam, *strike, w, h);
+                    let struck = view.project(strike.victim.base).unwrap();
+                    let by = view.project(strike.attacker.base).unwrap();
+                    let apart = (by - struck).abs();
+                    assert!(apart.y < 0.05 * apart.x, "{w}x{h} yaw {yaw}: {apart:?}");
+                    let side = screen_right(facing(strike.attacker.base, view.eye));
+                    for edge in [-1.0, 1.0] {
+                        let edge = strike.attacker.base + side * edge * strike.attacker.radius;
+                        let edge = view.project(edge).unwrap();
+                        assert!((0.0..=w).contains(&edge.x), "{w}x{h} {edge:?}");
+                    }
+                    assert!(apart.x > 0.2 * area.h);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pushing_in_never_loses_a_struck_unit_the_player_could_see() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        for cam in cameras() {
+            for strike in strikes() {
+                let middle = |push| {
+                    let close = CloseLook {
+                        push,
+                        area: c.stage,
+                        ..strike
+                    };
+                    cam.close_view(&f, c, &close).project(
+                        strike.victim.base
+                            + vec3(0.0, card_height(strike.victim.radius) / 2.0, 0.0),
+                    )
+                };
+                if !middle(0.0).is_some_and(|p| c.stage.contains(p)) {
+                    continue;
+                }
+                for step in 1..=20 {
+                    let at = middle(step as f32 / 20.0);
+                    assert!(
+                        at.is_some_and(|p| on_window(p, &c)),
+                        "{cam:?} step {step}: {at:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoomed_in_player_is_never_moved_back() {
+        let f = Framing::of(&Board::dungeon());
+        let c = canvas(1280.0, 800.0);
+        let cam = OrbitCamera::posed(0.0, DEFAULT_PITCH, ZOOM_RANGE.1);
+        for strike in strikes() {
+            let close = CloseLook {
+                area: c.stage,
+                ..strike
+            };
+            let middle =
+                strike.victim.base + vec3(0.0, card_height(strike.victim.radius) / 2.0, 0.0);
+            let near = cam.close_view(&f, c, &close).eye.distance(middle);
+            let own = cam.view(&f, c).eye.distance(cam.target(&f));
+            assert!(near < own + 1.0, "{near} vs {own}");
+        }
     }
 
     #[test]

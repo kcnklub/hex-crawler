@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach};
+use crate::attack::{Attack, AttackBand, AttackTable, D6, D8, D12, Dice, Reach, WeaponKind};
 use crate::encounter::Size;
 use crate::enemy::{Card, Column::*, Weapon};
 use crate::enemy_turn::{
@@ -75,6 +75,7 @@ pub const ALERT: Action = Action {
 /// found gives the card's exact profile, so this table is a house rule.
 const fn pulse(table: AttackTable) -> Attack {
     Attack {
+        weapon: WeaponKind::Gun,
         table,
         hit_damage: 1,
         crit_damage: 2,

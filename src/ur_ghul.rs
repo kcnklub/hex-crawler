@@ -1,7 +1,7 @@
 //! The Ur-Ghul card: its d20 behaviour table, its Pounce action, its claws and its Frenzied
 //! rule.
 
-use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach};
+use crate::attack::{Attack, AttackBand, AttackTable, D8, Dice, Reach, WeaponKind};
 use crate::encounter::Size;
 use crate::enemy::{Card, Column::*, Weapon};
 use crate::enemy_turn::{Action, CHARGE, Condition, FALL_BACK, HOLD, ONSLAUGHT, RUSH, SNEAK, Step};
@@ -9,6 +9,7 @@ use crate::enemy_turn::{Action, CHARGE, Condition, FALL_BACK, HOLD, ONSLAUGHT, R
 /// A house rule: no source gives the Ur-Ghul card's weapon. Claws reach an adjacent explorer and
 /// roll one d8, 1 damage on a hit and 2 on a crit.
 const CLAWS: Attack = Attack {
+    weapon: WeaponKind::Claws,
     table: AttackTable::new(&[AttackBand {
         max_distance: Reach::Hexes(1),
         dice: Some(Dice::One(D8)),
