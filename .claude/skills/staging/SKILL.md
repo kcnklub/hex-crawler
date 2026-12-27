@@ -39,8 +39,8 @@ Work in the branch's worktree with everything committed. For a stack, use the to
    HEX_CRAWLER_RELAY=wss://$url cargo test --locked -p hex-crawler-relay --test protocol
    ```
    A new address can take a minute to answer.
-4. Open the page in a browser, start a solo game and use what the branch changed. Read the
-   console too, and report any errors in it.
+4. Play it with the `play-test` skill, using `--url https://$url`: start a solo game and use what
+   the branch changed.
 
 Done when the build matches, the relay tests pass and you have seen the change working at that
 address. Give the owner the link, the commit it runs, and anything you did not try. The link is
