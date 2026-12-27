@@ -5,6 +5,7 @@
 
 (function () {
     const ENTER = 257;
+    const GAP_ABOVE_KEYBOARD_PX = 16;
     // In the order of menu.rs's Field.
     const boxes = ["name-box", "code-box"].map(function (id) {
         return { input: document.getElementById(id), edited: false };
@@ -20,8 +21,16 @@
     for (const box of boxes) {
         const input = box.input;
         const edited = () => { box.edited = true; };
-        input.addEventListener("focus", edited);
+        input.addEventListener("focus", function () {
+            edited();
+            // Some browsers shrink the page to fit the keyboard, which would cut the menu short.
+            document.documentElement.style.height = innerHeight + "px";
+        });
         input.addEventListener("input", edited);
+        input.addEventListener("blur", function () {
+            document.documentElement.style.height = "";
+            document.body.style.transform = "";
+        });
         // The menu draws its caret after the last letter.
         input.addEventListener("click", function () {
             input.setSelectionRange(input.value.length, input.value.length);
@@ -35,8 +44,18 @@
             wasm_exports.key_up(ENTER, 0);
         });
     }
-    // gl.js cancels touches on the canvas, so they do not take the focus by themselves.
-    canvas.addEventListener("touchend", close_keyboard);
+    // gl.js cancels touches on the canvas, so they do not take the focus by themselves. It must
+    // read where the finger lifted before the page slides back, or the tap looks like a drag.
+    canvas.addEventListener("touchend", () => setTimeout(close_keyboard));
+    // The height kept while typing is wrong once the phone turns.
+    window.addEventListener("orientationchange", close_keyboard);
+
+    // The browser can leave the box behind the keyboard, so this slides the whole page up.
+    function keep_above_keyboard(box_bottom) {
+        const keyboard_top = visualViewport.pageTop + visualViewport.height;
+        const covered = Math.max(0, box_bottom + GAP_ABOVE_KEYBOARD_PX - keyboard_top);
+        document.body.style.transform = covered ? `translateY(${-covered}px)` : "";
+    }
 
     function show(field, x, y, w, h, ptr, len) {
         const input = boxes[field].input;
@@ -46,7 +65,9 @@
         input.style.width = w + "px";
         input.style.height = h + "px";
         // Writing to a box while it is typed in breaks a phone keyboard's word suggestions.
-        if (input !== document.activeElement) {
+        if (input === document.activeElement) {
+            keep_above_keyboard(y + h);
+        } else {
             input.value = new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len));
         }
     }
