@@ -1309,6 +1309,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-play"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"

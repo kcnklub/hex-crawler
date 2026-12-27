@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["relay", "relay-worker"]
+members = ["relay", "relay-worker", "web-play"]
 
 [dependencies]
 gltf = "1.4.1"
