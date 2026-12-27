@@ -1,12 +1,15 @@
 //! Everything solid on the board, floor, walls and cover, as one lit model kept on the GPU. It
 //! is built again only when the board changes.
 
+use macroquad::Error;
 use macroquad::math::{Mat4, Quat, Vec3, Vec4, vec3};
 
+use crate::assets::{self, AssetFile};
 use crate::baked::{Chunks, LitPipeline, Paint, Source};
 use crate::board::Board;
 use crate::floor::FloorTiles;
 use crate::lighting::place_lights;
+use crate::loading::all;
 use crate::view::{HEX_R, wall_span};
 use crate::walls::WallModels;
 
@@ -24,14 +27,21 @@ pub struct BoardModel {
 }
 
 impl BoardModel {
-    pub fn load() -> BoardModel {
-        BoardModel {
+    /// Fails only in the browser, when a model does not download.
+    pub async fn load() -> Result<BoardModel, Error> {
+        let models = [assets::FLOOR, assets::WALL_LATTICE, assets::WALL_SENTINEL];
+        let models: Result<Vec<_>, _> =
+            all(models.map(AssetFile::load)).await.into_iter().collect();
+        let [floor, lattice, sentinel] = &models?[..] else {
+            unreachable!("one result per model")
+        };
+        Ok(BoardModel {
             pipeline: LitPipeline::load(),
-            floor: FloorTiles::load(),
-            walls: WallModels::load(),
+            floor: FloorTiles::load(floor).await,
+            walls: WallModels::load(lattice, sentinel).await,
             cover: Chunks::plain(),
             built_for: None,
-        }
+        })
     }
 
     pub fn draw(&mut self, board: &Board, projection: Mat4) {

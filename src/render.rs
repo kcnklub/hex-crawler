@@ -3,7 +3,6 @@
 //! close-up of a strike while one plays, 2D HUD.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -15,7 +14,6 @@ use crate::ability::{
 };
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::attack::{Dice, Outcome};
-use crate::board_model::BoardModel;
 use crate::close_up::CloseUp;
 use crate::effects::{Blow, EffectLight};
 use crate::encounter::{
@@ -29,6 +27,7 @@ use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
 };
+use crate::loading::all;
 use crate::menu::{
     Field, JoinRow, LobbyLayout, Menu, MenuHit, MenuLayout, PartyMode, PartyPick, SelectHit,
     SelectLayout,
@@ -44,9 +43,9 @@ use crate::view::{
     placements, screen_right, world_of,
 };
 
-/// Unit art by label. Drawn from the art compiled into the exe, or from the PNGs in
-/// `HEX_CRAWLER_ART_DIR` when it is set. A missing or unreadable file there leaves no entry,
-/// and drawing falls back to a card in the roster colour.
+/// Unit art by label. Drawn from the game's own art, or from the PNGs in `HEX_CRAWLER_ART_DIR`
+/// when it is set. A missing or unreadable file leaves no entry, and drawing falls back to a
+/// card in the roster colour.
 #[derive(Default)]
 pub struct Art {
     portraits: std::collections::HashMap<&'static str, Texture2D>,
@@ -56,40 +55,46 @@ pub struct Art {
 }
 
 impl Art {
-    pub fn load() -> Art {
+    pub async fn load() -> Art {
         let dir = std::env::var("HEX_CRAWLER_ART_DIR").ok();
-        let mut art = Art::default();
-        for e in EXPLORERS.iter().chain(&ENEMIES) {
-            for (suffix, embedded, map) in [
-                ("portrait", e.portrait, &mut art.portraits),
-                ("figure", e.figure, &mut art.figures),
-            ] {
-                let png: Cow<[u8]> = match &dir {
-                    None => embedded.into(),
-                    Some(dir) => {
-                        let path = format!("{dir}/{}_{suffix}.png", e.label);
-                        match std::fs::read(&path) {
-                            Ok(png) => png.into(),
-                            Err(err) => {
-                                eprintln!("no art at {path} ({err}), using the roster colour");
-                                continue;
-                            }
-                        }
-                    }
+        let files = EXPLORERS.iter().chain(&ENEMIES).flat_map(|e| {
+            [
+                (e.label, "portrait", e.portrait),
+                (e.label, "figure", e.figure),
+            ]
+        });
+        let pngs = all(files.map(|(label, suffix, embedded)| {
+            let path = (dir.as_ref()).map(|dir| format!("{dir}/{label}_{suffix}.png"));
+            async move {
+                let png = match path {
+                    None => embedded.load().await.map_err(|err| err.to_string()),
+                    Some(path) => std::fs::read(&path)
+                        .map(Cow::from)
+                        .map_err(|err| format!("{path}: {err}")),
                 };
-                match Image::from_file_with_format(&png, Some(ImageFormat::Png)) {
-                    Ok(image) => {
-                        let t = Texture2D::from_image(&image);
-                        t.set_filter(FilterMode::Linear);
-                        map.insert(e.label, t);
-                        if suffix == "figure" {
-                            art.figure_heights.insert(e.label, figure_height(&image));
-                        }
+                (label, suffix, png)
+            }
+        }))
+        .await;
+        let mut art = Art::default();
+        for (label, suffix, png) in pngs {
+            let image = png.and_then(|png| {
+                Image::from_file_with_format(&png, Some(ImageFormat::Png))
+                    .map_err(|err| err.to_string())
+            });
+            match image {
+                Ok(image) => {
+                    let t = Texture2D::from_image(&image);
+                    t.set_filter(FilterMode::Linear);
+                    if suffix == "figure" {
+                        art.figure_heights.insert(label, figure_height(&image));
+                        art.figures.insert(label, t);
+                    } else {
+                        art.portraits.insert(label, t);
                     }
-                    Err(err) => eprintln!(
-                        "bad {} {suffix} art ({err}), using the roster colour",
-                        e.label
-                    ),
+                }
+                Err(err) => {
+                    eprintln!("no {label} {suffix} art ({err}), using the roster colour");
                 }
             }
         }
@@ -232,9 +237,8 @@ fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
     );
 }
 
-/// The meshes and shaders the 3D pass draws with, loaded once.
+/// What the 3D pass draws around the board, loaded once.
 pub struct Scenery {
-    board: RefCell<BoardModel>,
     sky: Sky,
     effects: EffectLight,
 }
@@ -242,17 +246,17 @@ pub struct Scenery {
 impl Scenery {
     pub fn load() -> Scenery {
         Scenery {
-            board: RefCell::new(BoardModel::load()),
             sky: Sky::load(),
             effects: EffectLight::load(),
         }
     }
 }
 
-/// Pass 1, under `set_camera(view)`. Draws solid things (floor, cover, walls), then the sky
-/// where they leave gaps, so no pixel pays for both. See-through things (hints, shadows, rings)
-/// come last, because everything else writes the depth buffer and a see-through mark drawn early
-/// would hide what is behind it. Units in `hidden` are left out, for `draw_close_up` to draw.
+/// Pass 1, under `set_camera(view)`, after `BoardModel::draw` has drawn everything solid. Draws
+/// the sky where the board leaves gaps, so no pixel pays for both. See-through things (hints,
+/// shadows, rings) come last, because everything else writes the depth buffer and a see-through
+/// mark drawn early would hide what is behind it. Units in `hidden` are left out, for
+/// `draw_close_up` to draw.
 pub fn draw_world(
     encounter: &Encounter,
     scenery: &Scenery,
@@ -267,7 +271,6 @@ pub fn draw_world(
         sides: 6,
         ..Default::default()
     };
-    (scenery.board.borrow_mut()).draw(&encounter.board, view.matrix());
     scenery.sky.draw(view);
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
@@ -3787,12 +3790,11 @@ pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &
     }
 }
 
-/// One line while a joiner dials or waits for the host's first table.
-pub fn draw_connecting(code: &str, screen: Vec2, fonts: &Fonts) {
+/// One line while the board loads, or while a joiner dials or waits for the host's first table.
+pub fn draw_waiting(line: &str, screen: Vec2, fonts: &Fonts) {
     let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
     let at = screen / 2.0;
-    let line = format!("Joining table {code}");
-    text_centered(&fonts.display, &line, at.x, at.y, 30.0 * s, PARCHMENT);
+    text_centered(&fonts.display, line, at.x, at.y, 30.0 * s, PARCHMENT);
     draw_rule(vec2(at.x, at.y + 20.0 * s), 120.0 * s, s);
     text_centered(
         &fonts.body,
