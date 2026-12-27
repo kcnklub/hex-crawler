@@ -37,6 +37,7 @@ mod session;
 mod sky;
 mod stats;
 mod table;
+mod text_box;
 mod touch;
 mod ur_ghul;
 mod view;
@@ -346,6 +347,9 @@ async fn run_menu(
                 select_frame(menu, screen, cursor, enter, clicked, loading.art(), fonts)
             }
         };
+        if choice.is_some() || !matches!(menu.screen(), MenuScreen::Title) {
+            text_box::hide();
+        }
         frames += 1;
         if let Some(path) = shot
             && frames == hooks::SHOT_FRAME
@@ -392,6 +396,11 @@ fn title_frame(
     if is_key_pressed(KeyCode::Escape) {
         menu.close_join();
     }
+    for field in [Field::Name, Field::Code] {
+        if let Some(text) = text_box::edited(field) {
+            menu.edit(field, &text);
+        }
+    }
     let layout = MenuLayout::new(screen, menu.joining());
     let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
     while let Some(c) = get_char_pressed() {
@@ -426,6 +435,9 @@ fn title_frame(
     if matches!(menu.screen(), MenuScreen::Title) {
         let layout = MenuLayout::new(screen, menu.joining());
         draw_menu(menu, &layout, hover, fonts);
+        let [name_box, code_box] = layout.text_boxes();
+        text_box::show(Field::Name, name_box, menu.name());
+        text_box::show(Field::Code, code_box, menu.code());
     }
     choice
 }

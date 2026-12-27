@@ -257,6 +257,21 @@ impl Menu {
         }
     }
 
+    /// A tap or typing in the phone's own text box for `field`, which now holds `text`.
+    pub fn edit(&mut self, field: Field, text: &str) {
+        self.focus = field;
+        match field {
+            Field::Name => self.name.clear(),
+            Field::Code => {
+                self.joining = true;
+                self.code.clear();
+            }
+        }
+        for c in text.chars() {
+            self.type_char(c);
+        }
+    }
+
     pub fn backspace(&mut self) {
         match self.focus {
             Field::Name => self.name.pop(),
@@ -402,6 +417,16 @@ impl MenuLayout {
             name_box: rect(-80.0, 666.0, 270.0, 38.0),
             help: at(0.0, 770.0),
         }
+    }
+
+    /// Where a tap opens the phone's keyboard, for the name and then the room code. The Join
+    /// button counts as the room code box, so one tap both opens the box and starts typing.
+    pub fn text_boxes(&self) -> [Rect; 2] {
+        let code_box = match self.join {
+            JoinRow::Button(button) => button,
+            JoinRow::Code { code_box, .. } => code_box,
+        };
+        [self.name_box, code_box]
     }
 
     pub fn hit(&self, mouse: Vec2) -> Option<MenuHit> {
@@ -622,6 +647,35 @@ mod tests {
         menu.backspace();
         assert_eq!(menu.code(), "");
         assert_eq!(menu.name(), "Kyle");
+    }
+
+    #[test]
+    fn a_phone_box_replaces_the_text_and_keeps_the_typing_rules() {
+        let mut menu = Menu::new("Player");
+        menu.edit(Field::Name, "Sir ");
+        assert_eq!(menu.name(), "Sir ", "a space before the next word stays");
+        menu.edit(Field::Name, &"n".repeat(40));
+        assert_eq!(menu.name().len(), MAX_NAME_LEN);
+        menu.edit(Field::Code, "k1xpmz");
+        assert_eq!(menu.code(), "KXPM");
+        menu.edit(Field::Code, "kx");
+        assert_eq!(menu.code(), "KX", "deleting on the phone deletes here");
+    }
+
+    #[test]
+    fn a_tap_on_join_opens_the_room_code_box_ready_to_type() {
+        let mut menu = Menu::new("Player");
+        let screen = vec2(390.0, 664.0);
+        let layout = MenuLayout::new(screen, menu.joining());
+        let [_, over_join] = layout.text_boxes();
+        assert_eq!(layout.hit(over_join.center()), Some(MenuHit::Join));
+        menu.edit(Field::Code, "");
+        assert!(menu.joining());
+        assert_eq!(menu.focus(), Field::Code);
+        let layout = MenuLayout::new(screen, menu.joining());
+        for (at, field) in layout.text_boxes().iter().zip([Field::Name, Field::Code]) {
+            assert_eq!(layout.hit(at.center()), Some(MenuHit::Field(field)));
+        }
     }
 
     #[test]

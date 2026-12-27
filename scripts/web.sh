@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the browser version into target/web: web/index.html and web/net.js, miniquad's gl.js
+# Builds the browser version into target/web: the files in web/, miniquad's gl.js
 # loader at the version Cargo.lock pins, the wasm, and the models and unit art it downloads once
 # the menu is up. With --serve, also serves that folder at http://127.0.0.1:8000 (Host and Join
 # need the relay, which serves it in production).
@@ -24,7 +24,7 @@ if [[ ! -f $miniquad/js/gl.js ]]; then
 fi
 rm -rf target/web
 mkdir -p target/web
-cp web/index.html web/net.js "$miniquad/js/gl.js" target/web/
+cp web/index.html web/net.js web/text_box.js "$miniquad/js/gl.js" target/web/
 cp target/wasm32-unknown-unknown/release/hex-crawler.wasm target/web/
 cp --parents assets/*/*.glb assets/{explorers,enemies}/*.png target/web/
 echo "target/web"
