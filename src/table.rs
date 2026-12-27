@@ -12,9 +12,18 @@ use crate::roster::Party;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub name: String,
-    /// False once their connection drops. Their explorers fall to the host until they come
-    /// back under the same name.
-    pub connected: bool,
+    pub presence: Presence,
+}
+
+/// Whether a player is at the table and, if not, who plays their explorers. Joining again under
+/// the same name makes them `Here`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Presence {
+    Here,
+    /// Their connection dropped. The table waits on their explorers' turns.
+    Away,
+    /// Their connection dropped and the host took over their explorers.
+    Covered,
 }
 
 /// One encounter in progress and who plays what in it.
@@ -71,6 +80,11 @@ impl TryFrom<TableParts> for Table {
 pub enum Control<'a> {
     You,
     Waiting(&'a str),
+    /// Nobody may act: it is the turn of a player who is away. Only the host can take over.
+    Away {
+        player: &'a str,
+        can_take_over: bool,
+    },
     Enemies,
 }
 
@@ -82,7 +96,7 @@ impl Table {
         Table {
             players: vec![Player {
                 name: host,
-                connected: true,
+                presence: Presence::Here,
             }],
             deal: None,
         }
@@ -109,15 +123,15 @@ impl Table {
     /// connected already is refused, so nobody can act as another player.
     pub fn seat(&mut self, name: &str) -> Result<(), NameTaken> {
         match self.players.iter_mut().find(|p| p.name == name) {
-            Some(p) if p.connected => Err(NameTaken),
+            Some(p) if p.presence == Presence::Here => Err(NameTaken),
             Some(p) => {
-                p.connected = true;
+                p.presence = Presence::Here;
                 Ok(())
             }
             None => {
                 self.players.push(Player {
                     name: name.to_string(),
-                    connected: true,
+                    presence: Presence::Here,
                 });
                 Ok(())
             }
@@ -127,14 +141,27 @@ impl Table {
     /// A player's connection closed. The host never drops: the table ends with them.
     pub fn drop_player(&mut self, name: &str) {
         if let Some(p) = self.players[1..].iter_mut().find(|p| p.name == name) {
-            p.connected = false;
+            p.presence = Presence::Away;
+        }
+    }
+
+    /// The host takes over the explorers of the away player whose turn it is, until that player
+    /// comes back. Does nothing on any other turn.
+    pub fn take_over(&mut self) {
+        let Some(away) = self.active_owner().map(|p| p.name.clone()) else {
+            return;
+        };
+        for p in &mut self.players {
+            if p.name == away && p.presence == Presence::Away {
+                p.presence = Presence::Covered;
+            }
         }
     }
 
     /// Starts an encounter, from the lobby or after one ends. Drops disconnected players, then
     /// deals `party`'s explorers, in id order, to the players in join order, round-robin.
     pub fn deal_new_encounter(&mut self, party: Party, rng: &mut impl Rng) {
-        self.players.retain(|p| p.connected);
+        self.players.retain(|p| p.presence == Presence::Here);
         let encounter = Encounter::new(party, rng);
         let mut explorers: Vec<UnitId> = encounter
             .units
@@ -154,7 +181,8 @@ impl Table {
     }
 
     /// The one player who may act now: the host in the lobby and after an encounter ends, the owner
-    /// of the active explorer (or the host while the owner is away), nobody while enemies act.
+    /// of the active explorer (or the host once they took over), nobody while that owner is away
+    /// or enemies act.
     pub fn controller(&self) -> Option<&str> {
         let Some(deal) = &self.deal else {
             return Some(self.host());
@@ -162,19 +190,36 @@ impl Table {
         match &deal.encounter.phase {
             Phase::Over(_) => Some(self.host()),
             Phase::EnemyActivation { .. } => None,
-            Phase::ExplorerActivation { unit, .. } => {
-                let owner = deal.seats.get(unit).map(String::as_str);
-                let present = owner.filter(|&o| self.is_connected(o));
-                Some(present.unwrap_or(self.host()))
+            Phase::ExplorerActivation { .. } => {
+                let owner = self.active_owner()?;
+                match owner.presence {
+                    Presence::Here => Some(&owner.name),
+                    Presence::Away => None,
+                    Presence::Covered => Some(self.host()),
+                }
             }
         }
     }
 
+    /// The player who was dealt the explorer whose turn it is, here or not.
+    pub fn active_owner(&self) -> Option<&Player> {
+        let deal = self.deal.as_ref()?;
+        let Phase::ExplorerActivation { unit, .. } = &deal.encounter.phase else {
+            return None;
+        };
+        let name = deal.seats.get(unit)?;
+        self.players.iter().find(|p| p.name == *name)
+    }
+
     pub fn control_for(&self, name: &str) -> Control<'_> {
-        match self.controller() {
-            Some(p) if p == name => Control::You,
-            Some(p) => Control::Waiting(p),
-            None => Control::Enemies,
+        match (self.controller(), self.active_owner()) {
+            (Some(p), _) if p == name => Control::You,
+            (Some(p), _) => Control::Waiting(p),
+            (None, Some(owner)) => Control::Away {
+                player: &owner.name,
+                can_take_over: name == self.host(),
+            },
+            (None, None) => Control::Enemies,
         }
     }
 
@@ -192,10 +237,6 @@ impl Table {
     /// Whether the host applies a command from `sender` sent for the activation `stamp`.
     pub fn accepts(&self, sender: &str, stamp: Stamp) -> bool {
         self.controller() == Some(sender) && self.stamp() == Some(stamp)
-    }
-
-    fn is_connected(&self, name: &str) -> bool {
-        self.players.iter().any(|p| p.connected && p.name == name)
     }
 }
 
@@ -310,6 +351,39 @@ mod tests {
         table.seat("a").unwrap();
         assert_eq!(table.control_for("a"), Control::You);
         assert_eq!(seats(&table).join(","), before);
+    }
+
+    #[test]
+    fn the_host_takes_over_an_away_player_until_they_are_back() {
+        let mut table = table_of(&["host", "a", "b"]);
+        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        let ids: Vec<UnitId> = table.deal().unwrap().seats.keys().copied().collect();
+        activate(&mut table, ids[1]);
+        table.take_over();
+        assert_eq!(table.control_for("a"), Control::You, "a is here");
+
+        table.drop_player("a");
+        table.drop_player("b");
+        for (name, can_take_over) in [("host", true), ("b", false)] {
+            let away = Control::Away {
+                player: "a",
+                can_take_over,
+            };
+            assert_eq!(table.control_for(name), away);
+        }
+        table.take_over();
+        assert_eq!(table.control_for("host"), Control::You);
+        assert!(table.accepts("host", table.stamp().unwrap()));
+
+        activate(&mut table, ids[2]);
+        assert_ne!(table.control_for("host"), Control::You, "b's turn waits");
+
+        activate(&mut table, ids[1]);
+        assert_eq!(table.control_for("host"), Control::You, "a's next turn");
+        table.seat("a").unwrap();
+        assert_eq!(table.control_for("a"), Control::You);
+        table.drop_player("a");
+        assert_ne!(table.control_for("host"), Control::You, "away again");
     }
 
     #[test]

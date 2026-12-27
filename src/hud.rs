@@ -429,6 +429,29 @@ impl HudLayout {
         }
     }
 
+    /// The banner that offers the host an away player's explorers, over the bottom of the board.
+    /// It is clear of the End button, so a second click never ends the turn just taken over.
+    pub fn take_over_banner(&self) -> TakeOverBanner {
+        let s = match self.is_phone() {
+            true => 1.0,
+            false => self.scale,
+        };
+        let (w, h) = (300.0 * s, 102.0 * s);
+        let bottom = self.stage.bottom() - 48.0 * s;
+        let card = Rect::new(self.stage.center().x - w / 2.0, bottom - h, w, h);
+        TakeOverBanner {
+            card,
+            scale: s,
+            line_y: card.y + 30.0 * s,
+            button: Rect::new(
+                card.center().x - 80.0 * s,
+                card.y + 44.0 * s,
+                160.0 * s,
+                44.0 * s,
+            ),
+        }
+    }
+
     /// The part of the window left for the 3D picture, between the bars.
     pub fn canvas(&self) -> Canvas {
         Canvas {
@@ -924,6 +947,16 @@ pub struct PayBanner {
     pub card: Rect,
     pub line_y: Option<f32>,
     pub dice: Vec<Rect>,
+}
+
+/// The banner that offers the host an away player's explorers: its card, the baseline of its
+/// line of text, and the button.
+#[derive(Clone, Copy, Debug)]
+pub struct TakeOverBanner {
+    pub card: Rect,
+    pub scale: f32,
+    pub line_y: f32,
+    pub button: Rect,
 }
 
 /// The stats card: a tab per page along its top, a close button, the page's facts, and a
@@ -2113,6 +2146,24 @@ mod tests {
         (844.0, 340.0),
         (667.0, 320.0),
     ];
+
+    #[test]
+    fn the_take_over_banner_stays_on_the_board_clear_of_the_end_button() {
+        let desktops = [(1280.0, 800.0), (800.0, 600.0), (2560.0, 1440.0)];
+        let layouts =
+            (desktops.map(|size| (size, false)).into_iter()).chain(PHONES.map(|size| (size, true)));
+        for ((w, h), touching) in layouts {
+            let hud = HudLayout::for_input(vec2(w, h), touching, Reading::Nothing);
+            let TakeOverBanner { card, button, .. } = hud.take_over_banner();
+            for (inner, outer) in [(button, card), (card, hud.stage)] {
+                assert!(
+                    outer.contains(inner.point()) && outer.contains(inner.point() + inner.size()),
+                    "{w}x{h}: {inner:?} in {outer:?}"
+                );
+            }
+            assert!(!card.overlaps(&hud.end_button), "{w}x{h}");
+        }
+    }
 
     #[test]
     fn on_a_phone_a_die_then_a_target_moves_in_two_taps() {

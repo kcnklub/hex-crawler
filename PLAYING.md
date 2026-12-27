@@ -20,9 +20,12 @@ needs the same version of the game.
 3. Once everyone is listed, the host clicks **Start**. Explorers are dealt to the players in
    the order they joined. On someone else's turn you watch; on yours you play.
 
-After a game the host clicks **Play again** or presses **R** for a new one. If a friend's
-connection drops, the host plays their explorers until they join again under the same name. Esc
-leaves the table. If the host leaves, the table ends for everyone.
+After a game the host clicks **Play again** or presses **R** for a new one. Esc leaves the
+table. If the host leaves, the table ends for everyone.
+
+If a friend's connection drops, which can take 20 seconds to notice, the game waits when it is
+their turn. They can join again under the same name and carry on. If they aren't coming back, the
+host clicks **Take Over** and plays their explorers until they join again.
 
 A copy of the game built without a relay address can only play alone; Host and Join say so.
 

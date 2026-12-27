@@ -1,5 +1,5 @@
 //! The one owner of the table on this machine. main.rs builds a `Session` from the menu choice
-//! and then only calls `tick`, `screen`, `submit` and `deal`.
+//! and then only calls `tick`, `screen`, `submit`, `take_over` and `deal`.
 //!
 //! Playing alone is hosting with no relay, so solo play runs the host's code. A joiner never
 //! runs the encounter: it sends commands and shows the last table the host sent. The host also saves
@@ -260,6 +260,14 @@ impl Session {
         }
     }
 
+    /// The host takes over the explorers of the away player whose turn it is. Does nothing for
+    /// a joiner.
+    pub fn take_over(&mut self) {
+        if let Role::Host(host) = &mut self.role {
+            host.table.take_over();
+        }
+    }
+
     /// The host starts an encounter from the lobby, or a new one after an encounter ends. Does
     /// nothing for a joiner or mid-encounter.
     pub fn deal(&mut self) {
@@ -504,6 +512,7 @@ mod tests {
 
     use super::*;
     use crate::encounter::{Die, DieRef, UnitId};
+    use crate::table::Presence;
 
     /// The host's room code, once its table is open on the relay.
     fn code(session: &Session) -> Option<String> {
@@ -557,9 +566,10 @@ mod tests {
         };
         players
             .iter()
-            .map(|p| match p.connected {
-                true => p.name.clone(),
-                false => format!("{} (away)", p.name),
+            .map(|p| match p.presence {
+                Presence::Here => p.name.clone(),
+                Presence::Away => format!("{} (away)", p.name),
+                Presence::Covered => format!("{} (covered)", p.name),
             })
             .collect()
     }
@@ -850,6 +860,10 @@ mod tests {
         host.submit(Command::SelectDie(DieRef::Own(0)));
         host.submit(Command::EndActivation);
         assert_eq!(shown_phase(&host), alices_turn);
+
+        host.take_over();
+        host.submit(Command::SelectDie(DieRef::Own(0)));
+        assert!(die_selected(&shown_phase(&host)), "once Kyle takes over");
 
         let mut alice = invite.join("Alice");
         pump(&mut [&mut host, &mut alice], |s| {
