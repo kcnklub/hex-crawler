@@ -25,6 +25,7 @@ use crate::encounter::{
 use crate::enemy::Card;
 use crate::enemy_sheet::Sheet;
 use crate::floor::FLOOR_TOP;
+use crate::full_screen::FullScreen;
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FEED_LINES, HudHit, HudLayout, LogFeed,
     LogScroll, StatsPage, StatsTable, ability_states, deal_cards, visible_log_rows, wrap,
@@ -3167,6 +3168,22 @@ fn draw_button(rect: Rect, label: &str, hovered: bool, kind: ButtonKind, fonts: 
         size,
         text,
     );
+}
+
+/// Four corner marks: pointing out to fill the screen, or in to leave full screen.
+pub fn draw_full_screen_button(rect: Rect, now: FullScreen, hovered: bool) {
+    fill_round(rect, 6.0, faded(FELT_DARK, 0.92));
+    stroke_round(rect, 6.0, 1.0, if hovered { GOLD } else { EDGE });
+    let (corner, arm) = match now {
+        FullScreen::On => (4.0, 7.0),
+        FullScreen::Off | FullScreen::HomeScreenOnly => (11.0, -7.0),
+    };
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = rect.center() + vec2(x, y) * corner;
+        for end in [at + vec2(x * arm, 0.0), at + vec2(0.0, y * arm)] {
+            draw_line(at.x, at.y, end.x, end.y, 2.0, PARCHMENT);
+        }
+    }
 }
 
 /// A box to type in; `placeholder` shows dimmed while it is empty.

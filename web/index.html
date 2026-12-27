@@ -34,6 +34,18 @@
         // Right-drag orbits the camera, and gl.js leaves the browser's context menu on.
         document.getElementById("glcanvas")
             .addEventListener("contextmenu", (event) => event.preventDefault());
+        // For src/full_screen.rs: 0 nothing to offer, 1 off, 2 on, 3 only from the home screen.
+        // Only Apple's touch browsers have navigator.standalone, false until opened from there.
+        miniquad_add_plugin({
+            register_plugin: function (importObject) {
+                importObject.env.hex_full_screen = function () {
+                    if (document.fullscreenEnabled) return document.fullscreenElement ? 2 : 1;
+                    return navigator.standalone === false ? 3 : 0;
+                };
+            },
+            name: "hex_full_screen",
+            version: 1,
+        });
         load("hex-crawler.wasm");
     </script>
 </body>

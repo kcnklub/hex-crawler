@@ -26,10 +26,13 @@ leaves the table. If the host leaves, the table ends for everyone.
 
 A copy of the game built without a relay address can only play alone; Host and Join say so.
 
-## On a tablet
+## On a phone or tablet
 
-Open https://hex.kylemiller.io in the tablet's browser. Adding it to the home screen opens it
-full screen.
+Open https://hex.kylemiller.io in the browser.
+
+For full screen, tap the button with four corner marks. It is at the top right of the title
+screen, and above **Log** while you play. Tap it again to leave. An iPhone can't do this from the
+browser: tap **Share**, then **Add to Home Screen**, and open the game from there.
 
 - Tap to do anything you would click: a die, a card, a hex, a button.
 - Drag one finger to slide the board.
@@ -37,9 +40,9 @@ full screen.
 - To put back an ability card you chose, tap it again.
 - When a game ends, tap **Play again**.
 
-The browser version shows no on-screen keyboard, so a tablet can't type a name or a room code.
-It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't join
-one.
+The browser version shows no on-screen keyboard, so a phone or tablet can't type a name or a room
+code. It can **Play Solo**, or **Host a Table** for friends on computers, as `Player`. It can't
+join one.
 
 ## Close-ups
 

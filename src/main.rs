@@ -20,6 +20,7 @@ mod enemy;
 mod enemy_sheet;
 mod enemy_turn;
 mod floor;
+mod full_screen;
 mod hex;
 mod hooks;
 mod hud;
@@ -43,6 +44,7 @@ mod walls;
 
 use close_up::CloseUp;
 use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, stats};
+use full_screen::FullScreen;
 use hooks::{FirstScreen, TableHooks};
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
@@ -55,7 +57,8 @@ use menu::{
 };
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_close_up, draw_connecting,
-    draw_cursor_label, draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
+    draw_cursor_label, draw_full_screen_button, draw_hud, draw_lobby, draw_menu, draw_nameplates,
+    draw_select, draw_world,
 };
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party};
@@ -369,8 +372,16 @@ fn title_frame(
         menu.click(MenuHit::Field(other));
     }
     let hover = layout.hit(cursor);
+    let full_screen = FullScreen::now().map(|now| (now, full_screen::title_button(screen)));
+    let on_full_screen = full_screen.filter(|(_, button)| button.contains(cursor));
     let choice = if enter {
         menu.enter()
+    } else if let (Some((now, _)), true) = (on_full_screen, clicked) {
+        now.toggle();
+        if now == FullScreen::HomeScreenOnly {
+            menu.set_notice(full_screen::HOME_SCREEN_HINT.to_string());
+        }
+        None
     } else if clicked {
         hover.and_then(|hit| menu.click(hit))
     } else {
@@ -379,6 +390,9 @@ fn title_frame(
     if matches!(menu.screen(), MenuScreen::Title) {
         let layout = MenuLayout::new(screen, menu.joining());
         draw_menu(menu, &layout, hover, fonts);
+        if let Some((now, button)) = full_screen {
+            draw_full_screen_button(button, now, on_full_screen.is_some());
+        }
     }
     choice
 }
@@ -526,6 +540,19 @@ async fn run_table(
                 let hud = hud
                     .with_lift(lift)
                     .with_paying(pick.paying(encounter).len());
+                // Off once the game ends, when the stats card can cover it, and on an iPhone,
+                // where only the menu can say what to do instead.
+                let full_screen = FullScreen::now()
+                    .filter(|&now| now != FullScreen::HomeScreenOnly)
+                    .filter(|_| !matches!(encounter.phase, Phase::Over(_)))
+                    .and_then(|now| Some((now, full_screen::play_button(&hud)?)));
+                // The HUD is drawn over the button, so it takes the click first.
+                let on_full_screen = full_screen
+                    .filter(|(_, button)| button.contains(cursor) && hud.hit(cursor).is_none());
+                if let (Some((now, _)), true) = (on_full_screen, clicked) {
+                    now.toggle();
+                }
+                let clicked = clicked && on_full_screen.is_none();
                 // The view was moving under the cursor, so a click or a camera move during a
                 // close-up only brings back the player's own view.
                 let mut input = read_camera_input(cursor, mouse, last_mouse, &touch);
@@ -618,7 +645,9 @@ async fn run_table(
                 };
                 // A click on the board during a close-up only skips it, so nothing there lights.
                 let aim = match aim {
-                    Aim::Board { .. } if close_up.is_some() => Aim::Nothing,
+                    Aim::Board { .. } if close_up.is_some() || on_full_screen.is_some() => {
+                        Aim::Nothing
+                    }
                     aim => aim,
                 };
                 let mut end_hover = None;
@@ -690,6 +719,9 @@ async fn run_table(
                     }
                     None => banner.shown(&encounter.strikes, now),
                 };
+                if let Some((now, button)) = full_screen {
+                    draw_full_screen_button(button, now, on_full_screen.is_some());
+                }
                 let state = HudState {
                     log: &mut log,
                     feed: &feed,
