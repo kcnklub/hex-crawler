@@ -1,7 +1,7 @@
 //! Opens the window and runs the frame loops: the menu, then one table at a time. Reads
 //! keyboard, mouse and touch, passes them to `Menu`, `Session`, `hud::Aim` and `hud::CardPick`,
-//! and calls render.rs to draw. Makes no rules decisions. Also sets up the crash log and the
-//! `HEX_CRAWLER_*` hooks for screenshots and smoke tests.
+//! and calls render.rs to draw. Makes no rules decisions. Also sets up the crash log. The
+//! `HEX_CRAWLER_*` variables for screenshots and smoke tests are read in hooks.rs.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -19,6 +19,7 @@ mod enemy_sheet;
 mod enemy_turn;
 mod floor;
 mod hex;
+mod hooks;
 mod hud;
 mod lighting;
 mod map;
@@ -38,57 +39,30 @@ mod ur_ghul;
 mod view;
 mod walls;
 
-use attack::{ActionDie, Outcome};
-use encounter::{
-    Before, DESTINY_DICE, DieRef, Encounter, Kind, Phase, Side, Strike, Throw, Unit, stats,
-};
+use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, stats};
+use hooks::{FirstScreen, TableHooks};
 use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
-    HudLayout, LogFeed, LogScroll, StatsPage, ability_states,
+    HudLayout, LogFeed, LogScroll, ability_states,
 };
 use macroquad::prelude::*;
 use menu::{
-    Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PartyPick, PickFor,
-    SelectLayout, Start, default_name, parse_args,
+    Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PickFor, SelectLayout,
+    Start, default_name, parse_args,
 };
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_connecting, draw_cursor_label,
     draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
 };
 use roll_banner::RollBanner;
-use roster::{MAX_ACTION_DICE, Party, ROSTER};
+use roster::{MAX_ACTION_DICE, Party};
 use session::{Ended, MacroRng, Play, Screen, Session};
-use stats::{Ending, Event, Who};
 use table::{Control, Deal};
 use touch::{Finger, FingerState, Pointer, PointerFrame, TouchFrame};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
-/// `HEX_CRAWLER_SIZE=<w>x<h>` opens the window at that size instead of 1280x800.
-fn window_size() -> (i32, i32) {
-    std::env::var("HEX_CRAWLER_SIZE")
-        .ok()
-        .map(|s| parse_size(&s).expect("HEX_CRAWLER_SIZE=<w>x<h>"))
-        .unwrap_or((1280, 800))
-}
-
-fn parse_stats_page(s: &str) -> Option<StatsPage> {
-    match s.trim() {
-        "total" => Some(StatsPage::Total),
-        n => n
-            .parse::<usize>()
-            .ok()?
-            .checked_sub(1)
-            .map(StatsPage::Round),
-    }
-}
-
-fn parse_size(s: &str) -> Option<(i32, i32)> {
-    let (w, h) = s.trim().split_once('x')?;
-    Some((w.parse().ok()?, h.parse().ok()?))
-}
-
 fn window_conf() -> Conf {
-    let (window_width, window_height) = window_size();
+    let (window_width, window_height) = hooks::window_size().unwrap_or((1280, 800));
     Conf {
         window_title: "Hex Crawler".into(),
         window_width,
@@ -159,27 +133,6 @@ fn read_pointer(pointer: &mut Pointer) -> PointerFrame {
     )
 }
 
-/// `HEX_CRAWLER_PROBE="yaw,pitch,zoom"` (degrees, degrees, magnification) pins the camera so a
-/// screenshot shows a known pose; synthetic input cannot reach the window to orbit it.
-fn parse_probe(s: &str) -> Option<OrbitCamera> {
-    let v: Vec<f32> = s
-        .split(',')
-        .map(|p| p.trim().parse().ok())
-        .collect::<Option<_>>()?;
-    let [yaw, pitch, zoom] = v[..] else {
-        return None;
-    };
-    Some(OrbitCamera::posed(
-        yaw.to_radians(),
-        pitch.to_radians(),
-        zoom,
-    ))
-}
-
-fn parse_seed(s: &str) -> Option<u64> {
-    s.trim().parse().ok()
-}
-
 /// Keyboard shortcuts exist only on the explorer's activation, like the dice they drive.
 fn read_keyboard_command(encounter: &Encounter) -> Option<Command> {
     if !matches!(encounter.phase, Phase::ExplorerActivation { .. }) {
@@ -242,9 +195,7 @@ async fn play() {
     // A finger is read as a touch only, so landing one does not click before it can drag.
     simulate_mouse_with_touch(false);
     let mut pointer = Pointer::new(mouse_position().into());
-    let probe = std::env::var("HEX_CRAWLER_PROBE")
-        .ok()
-        .map(|s| parse_probe(&s).expect("HEX_CRAWLER_PROBE=yaw,pitch,zoom"));
+    let probe = hooks::probe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&args).unwrap_or_else(|usage| {
         eprintln!("{usage}");
@@ -256,45 +207,26 @@ async fn play() {
     let mut menu = Menu::new(&args.name.unwrap_or_else(|| default_name(login)));
     let me = menu.name().to_string();
     // The screenshot and smoke-test hooks look at a solo encounter, so they skip the menu.
-    let solo_hooks = [
-        "HEX_CRAWLER_ATTACK",
-        "HEX_CRAWLER_CARD",
-        "HEX_CRAWLER_DIE",
-        "HEX_CRAWLER_END",
-        "HEX_CRAWLER_HOVER",
-        "HEX_CRAWLER_LOG_OPEN",
-        "HEX_CRAWLER_LOG_SCROLL",
-        "HEX_CRAWLER_PICKCHECK",
-        "HEX_CRAWLER_PROBE",
-        "HEX_CRAWLER_SHOT",
-        "HEX_CRAWLER_STACK",
-        "HEX_CRAWLER_STRIKE",
-    ]
-    .iter()
-    .any(|key| std::env::var_os(key).is_some());
-    let screen_hook = std::env::var("HEX_CRAWLER_SCREEN").ok();
-    let mut start = match (args.start, screen_hook.as_deref()) {
+    let solo_hooks = hooks::skips_menu();
+    let first_screen = hooks::first_screen();
+    let mut start = match (args.start, first_screen) {
         (Some(Start::Host), _) => Some(Choice::Host(me, Party::Random)),
         (Some(Start::Join(code)), _) => Some(Choice::Join(me, code)),
-        (None, Some("menu")) => None,
-        (None, Some("join")) => {
+        (None, Some(FirstScreen::Menu)) => None,
+        (None, Some(FirstScreen::Join)) => {
             menu.click(MenuHit::Join);
             None
         }
-        (None, Some("select")) => {
-            menu.open_select(sample_pick(), PickFor::Alone);
+        (None, Some(FirstScreen::Select)) => {
+            menu.open_select(hooks::sample_pick(), PickFor::Alone);
             None
         }
-        (None, Some("lobby")) => Some(Choice::Host(me, Party::Random)),
-        (None, Some(_)) => panic!("HEX_CRAWLER_SCREEN=menu|join|select|lobby"),
+        (None, Some(FirstScreen::Lobby)) => Some(Choice::Host(me, Party::Random)),
         (None, None) => solo_hooks.then_some(Choice::Alone(me, Party::Random)),
     };
     let relay = net::relay_address();
     let no_relay = "This copy of the game has no relay address, so it can only play alone.";
-    let menu_shot = screen_hook
-        .is_some()
-        .then(|| std::env::var("HEX_CRAWLER_SHOT").ok())
-        .flatten();
+    let menu_shot = first_screen.and_then(|_| hooks::shot_path());
     loop {
         let choice = match start.take() {
             Some(choice) => choice,
@@ -324,22 +256,8 @@ async fn play() {
                 }
             },
         };
-        if std::env::var("HEX_CRAWLER_STACK").is_ok()
-            && let Some(encounter) = session.solo_encounter_mut()
-        {
-            stack_first_two(encounter);
-        }
-        // `HEX_CRAWLER_END=victory|defeat`: start the solo encounter already over, to see the
-        // banner.
-        if let Ok(end) = std::env::var("HEX_CRAWLER_END")
-            && let Some(encounter) = session.solo_encounter_mut()
-        {
-            let outcome = match end.as_str() {
-                "victory" => Ending::Victory,
-                "defeat" => Ending::Defeat,
-                _ => panic!("HEX_CRAWLER_END=victory|defeat"),
-            };
-            play_sample_rounds(encounter, outcome);
+        if let Some(encounter) = session.solo_encounter_mut() {
+            hooks::set_up_encounter(encounter);
         }
         if let Some(why) = run_table(session, &mut pointer, &scenery, &art, &fonts, probe).await {
             menu.set_notice(why);
@@ -351,22 +269,9 @@ fn clock() -> u64 {
     (macroquad::miniquad::date::now() * 1e9) as u64
 }
 
-/// `HEX_CRAWLER_SCREEN=select`: two explorers picked and the second shown, so the seats, the
-/// numbers and the detail all show.
-fn sample_pick() -> PartyPick {
-    let mut pick = PartyPick::default();
-    for c in &ROSTER.characters()[..2] {
-        pick.toggle(c);
-    }
-    pick
-}
-
 /// `HEX_CRAWLER_SEED`, else the clock. Only a host rolls dice, so only a host uses it.
 fn seed() -> u64 {
-    let seed = std::env::var("HEX_CRAWLER_SEED")
-        .ok()
-        .map(|s| parse_seed(&s).expect("HEX_CRAWLER_SEED=<u64>"))
-        .unwrap_or_else(clock);
+    let seed = hooks::seed().unwrap_or_else(clock);
     eprintln!("seed {seed}");
     seed
 }
@@ -374,8 +279,8 @@ fn seed() -> u64 {
 /// Where the host saves each finished encounter's stats: `HEX_CRAWLER_STATS_DIR`, else a
 /// `hex-crawler-stats` folder beside the executable. `None` when neither is known.
 fn stats_dir() -> Option<std::path::PathBuf> {
-    match std::env::var_os("HEX_CRAWLER_STATS_DIR") {
-        Some(dir) => Some(dir.into()),
+    match hooks::stats_dir() {
+        Some(dir) => Some(dir),
         None => Some(
             std::env::current_exe()
                 .ok()?
@@ -385,149 +290,8 @@ fn stats_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-/// Screenshot hook: put the second explorer on the first one's hex.
-fn stack_first_two(encounter: &mut Encounter) {
-    let explorers: Vec<usize> = (0..encounter.units.len())
-        .filter(|&i| view::is_explorer(encounter, encounter.units[i].id))
-        .collect();
-    encounter.units[explorers[1]].pos = encounter.units[explorers[0]].pos;
-}
-
-/// Screenshot hook: three rounds of made-up attacks, wounds and a heal by the units on the
-/// board, recorded as events, then the end, so the stats card has counts to show.
-fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
-    let side = |side| -> Vec<(Who, &'static str)> {
-        (encounter.units.iter())
-            .filter(|u| stats(u.kind).side() == side)
-            .map(|u| {
-                let first = stats(u.kind).loadout().map(|l| l.abilities()[0].name);
-                (encounter.who(u.id), first.unwrap_or(""))
-            })
-            .collect()
-    };
-    let (explorers, enemies) = (side(Side::Explorers), side(Side::Enemies));
-    let mut events = Vec::new();
-    for round in 1..=3 {
-        if round > 1 {
-            events.push(Event::RoundStarted {
-                number: round,
-                destiny: vec![2, 5, 6][..round as usize].to_vec(),
-            });
-        }
-        for (i, (explorer, ability)) in explorers.iter().enumerate() {
-            events.push(Event::Activated {
-                unit: explorer.clone(),
-                dice: vec![4; 4],
-            });
-            for k in 0..2 {
-                let n = 2 * i + k + round as usize;
-                events.push(Event::AbilityUsed {
-                    unit: explorer.clone(),
-                    ability: ability.to_string(),
-                    die: 4,
-                    destiny: n.is_multiple_of(5),
-                });
-                sample_attack(&mut events, explorer, &enemies[n % enemies.len()].0, n);
-            }
-        }
-        for (j, (enemy, _)) in enemies.iter().enumerate() {
-            events.push(Event::Activated {
-                unit: enemy.clone(),
-                dice: Vec::new(),
-            });
-            let n = j + round as usize;
-            sample_attack(&mut events, enemy, &explorers[n % explorers.len()].0, n);
-        }
-        if round == 2 {
-            let (healer, hurt) = (&explorers[0].0, &explorers[explorers.len() - 1].0);
-            events.push(Event::Healed {
-                unit: hurt.clone(),
-                by: healer.clone(),
-                wounds: 1,
-            });
-            events.push(Event::ThreatRaised { level: 1 });
-        }
-    }
-    let (fallen, winners) = match outcome {
-        Ending::Victory => (&enemies, &explorers),
-        Ending::Defeat => (&explorers, &enemies),
-    };
-    for (k, (unit, _)) in fallen.iter().enumerate() {
-        events.push(Event::Destroyed {
-            unit: unit.clone(),
-            by: winners[k % winners.len()].0.clone(),
-        });
-    }
-    encounter.events.extend(events);
-    encounter.end(outcome);
-}
-
-/// One made-up attack for `play_sample_rounds`: the n-th of a fixed run of hits, misses and
-/// crits, with the wound it gives.
-fn sample_attack(events: &mut Vec<Event>, by: &Who, at: &Who, n: usize) {
-    let rolls = [
-        Outcome::Hit,
-        Outcome::Miss,
-        Outcome::Crit,
-        Outcome::Hit,
-        Outcome::Miss,
-    ];
-    let outcome = rolls[n % rolls.len()];
-    events.push(Event::Attacked {
-        attacker: by.clone(),
-        victim: at.clone(),
-        outcome,
-        rerolled: false,
-        distance: 2,
-    });
-    if outcome != Outcome::Miss {
-        events.push(Event::Wounded {
-            unit: at.clone(),
-            by: by.clone(),
-            wounds: 1,
-            grievous: outcome == Outcome::Crit,
-        });
-    }
-}
-
-/// The camera a new deal starts with: the probe pose, aimed at the explorers when
-/// `HEX_CRAWLER_FOCUS` is set. `None` frames the board on the first frame, when the live size
-/// is known.
-fn probe_camera(probe: Option<OrbitCamera>, encounter: &Encounter) -> Option<OrbitCamera> {
-    let mut cam = probe?;
-    if std::env::var("HEX_CRAWLER_FOCUS").is_ok() {
-        let at = view::placements(encounter)
-            .iter()
-            .filter(|p| view::is_explorer(encounter, p.id))
-            .map(|p| p.base)
-            .fold((Vec3::ZERO, 0.0), |(sum, n), b| (sum + b, n + 1.0));
-        cam.focus(&Framing::of(&encounter.board), at.0 / at.1);
-    }
-    Some(cam)
-}
-
-/// Smoke test for release builds: print what a click on each unit's card hits, then quit.
-fn pick_check(encounter: &Encounter, view: &view::View) -> ! {
-    for p in view::placements(encounter) {
-        let at = p.base + vec3(0.0, 0.6 * view::card_height(p.radius), 0.0);
-        let hit = view.project(at).and_then(|px| view.pick(px, encounter));
-        eprintln!("pickcheck unit {} -> {:?}", p.id, hit);
-    }
-    std::process::exit(0);
-}
-
-/// Play frames drawn before `HEX_CRAWLER_SHOT` saves one, so the capture is not the start-up
-/// frame.
-const SHOT_FRAME: u32 = 10;
-
 /// How far the cursor may move between a right press and release for it to count as a click.
 const RIGHT_CLICK_SLOP_PX: f32 = 4.0;
-
-/// `HEX_CRAWLER_SHOT=<path.png>`: save the screen as drawn so far, HUD included, then quit.
-fn save_shot(path: &str) -> ! {
-    get_screen_data().export_png(path);
-    std::process::exit(0);
-}
 
 /// The menu until the player opens a table. Device reads only; `Menu` decides. `shot` saves
 /// the screen after `SHOT_FRAME` frames and quits.
@@ -556,9 +320,9 @@ async fn run_menu(
         };
         frames += 1;
         if let Some(path) = shot
-            && frames == SHOT_FRAME
+            && frames == hooks::SHOT_FRAME
         {
-            save_shot(path);
+            hooks::save_shot(path);
         }
         next_frame().await;
         if let Some(choice) = choice {
@@ -644,150 +408,6 @@ fn select_frame(
     choice
 }
 
-/// `<n>` or `<n>,target`, as `HEX_CRAWLER_CARD` takes.
-fn parse_card_hook(s: &str) -> Option<(usize, bool)> {
-    let (n, target) = match s.trim().split_once(',') {
-        Some((n, "target")) => (n, true),
-        Some(_) => return None,
-        None => (s.trim(), false),
-    };
-    Some((n.parse().ok()?, target))
-}
-
-/// `HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]`: a made-up strike shown in the roll
-/// banner with its clock stopped `seconds` in, for screenshots. It changes nothing in the encounter.
-fn strike_hook() -> Option<(Strike, f64)> {
-    let hook = std::env::var("HEX_CRAWLER_STRIKE").ok()?;
-    let usage = "HEX_CRAWLER_STRIKE=<seconds>[,hit|best|save|reroll|defence]";
-    let (seconds, kind) = hook.split_once(',').unwrap_or((&hook, "hit"));
-    let seconds: f64 = seconds.trim().parse().expect(usage);
-    let attack = |die: ActionDie, face, set_aside, reroll| Throw::Attack {
-        face,
-        set_aside,
-        outcome: die.outcome(face),
-        reroll,
-    };
-    let strike = |attacker: &str, victim: &str, die, throws| Strike {
-        attacker: attacker.to_string(),
-        victim: victim.to_string(),
-        die,
-        throws,
-        before: Before {
-            victim: Unit::new(0, Kind::Enemy(&drone::CARD), hex::Hex::new(0, 0)),
-            log: 0,
-            phase: Phase::Over(stats::Finished::new(Ending::Defeat, &[])),
-            threat: drone::Threat::default(),
-        },
-    };
-    let (d6, d8, d12) = (ActionDie::D6, ActionDie::D8, ActionDie::D12);
-    let sample = match kind.trim() {
-        "hit" => strike(
-            "Janus Draik",
-            "Spindle Drone 2",
-            d6,
-            vec![attack(d6, 5, None, false)],
-        ),
-        "best" => strike(
-            "Taddeus the Purifier",
-            "Ur-Ghul 3",
-            d8,
-            vec![attack(d8, 7, Some(3), false)],
-        ),
-        "save" => strike(
-            "Janus Draik",
-            "Negavolt Cultist 4",
-            d12,
-            vec![
-                attack(d12, 10, None, false),
-                Throw::Save {
-                    face: 17,
-                    bonus: 4,
-                    min_total: 20,
-                    negated: true,
-                },
-            ],
-        ),
-        "defence" => strike(
-            "Ur-Ghul 3",
-            "Espern Locarno",
-            d8,
-            vec![
-                attack(d8, 8, None, false),
-                Throw::Defence {
-                    die: d8,
-                    face: 6,
-                    set_aside: None,
-                    attack: attack::Outcome::Crit,
-                    left: attack::Outcome::Hit,
-                },
-            ],
-        ),
-        "reroll" => strike(
-            "Negavolt Cultist 4",
-            "Espern Locarno",
-            d8,
-            vec![attack(d8, 2, None, false), attack(d8, 8, None, true)],
-        ),
-        _ => panic!("{usage}"),
-    };
-    Some((sample, seconds))
-}
-
-/// `HEX_CRAWLER_ATTACK=<seconds>[,<face>]`: on the first play frame the active explorer, else
-/// the first one, strikes the closest enemy with its first attack, in reach or not, every die
-/// showing `face` (6 if left out). The clock then stops `seconds` into that strike's roll
-/// banner, for screenshots of the board while the dice roll and after they land.
-fn attack_hook() -> Option<(f64, u8)> {
-    let hook = std::env::var("HEX_CRAWLER_ATTACK").ok()?;
-    let usage = "HEX_CRAWLER_ATTACK=<seconds>[,<face>]";
-    let (seconds, face) = hook.split_once(',').unwrap_or((&hook, "6"));
-    Some((
-        seconds.trim().parse().expect(usage),
-        face.trim().parse().expect(usage),
-    ))
-}
-
-/// Every roll comes up `face`.
-struct Always(u8);
-
-impl rng::Rng for Always {
-    fn below(&mut self, n: u32) -> u32 {
-        (self.0 as u32).clamp(1, n) - 1
-    }
-}
-
-fn strike_closest_enemy(encounter: &mut Encounter, face: u8) {
-    let explorer = |id| view::is_explorer(encounter, id);
-    let attacker = (encounter.active_unit().filter(|&id| explorer(id)))
-        .or_else(|| {
-            encounter
-                .units
-                .iter()
-                .map(|u| u.id)
-                .find(|&id| explorer(id))
-        })
-        .and_then(|id| encounter.unit(id))
-        .expect("an explorer");
-    let (id, pos) = (attacker.id, attacker.pos);
-    let attack = (stats(attacker.kind).loadout().into_iter())
-        .flat_map(|l| l.abilities())
-        .find_map(|a| match a.effect {
-            ability::Effect::Attack(attack) => Some(attack),
-            _ => None,
-        })
-        .expect("an explorer with an attack");
-    let (distance, victim) = (encounter.units.iter())
-        .filter(|u| !explorer(u.id))
-        .map(|u| (u.pos.distance(pos), u.id))
-        .min()
-        .expect("an enemy");
-    let dice = (0..=distance)
-        .rev()
-        .find_map(|d| attack.table.dice_at(d))
-        .expect("dice at some distance");
-    encounter.strike(id, victim, attack, dice, false, &mut Always(face));
-}
-
 /// One table, from its first frame until Esc (`None`) or the table ending (`Some(why)`).
 /// Dropping the session closes its connections.
 async fn run_table(
@@ -798,36 +418,8 @@ async fn run_table(
     fonts: &Fonts,
     probe: Option<OrbitCamera>,
 ) -> Option<String> {
-    let pickcheck = std::env::var("HEX_CRAWLER_PICKCHECK").is_ok();
-    let shot = std::env::var("HEX_CRAWLER_SHOT").ok();
-    // `HEX_CRAWLER_HOVER=<n>`: the n-th initiative card shown, from 0, counts as hovered.
-    let hover_hook: Option<usize> = std::env::var("HEX_CRAWLER_HOVER")
-        .ok()
-        .map(|s| s.trim().parse().expect("HEX_CRAWLER_HOVER=<n>"));
-    // `HEX_CRAWLER_CARD_HOVER=<n>`: ability card n, from 0, counts as hovered.
-    let card_hover_hook: Option<usize> = std::env::var("HEX_CRAWLER_CARD_HOVER")
-        .ok()
-        .map(|s| s.trim().parse().expect("HEX_CRAWLER_CARD_HOVER=<n>"));
-    // `HEX_CRAWLER_DIE=<n>`: select own die n, from 0, on the first play frame.
-    let die_hook: Option<usize> = std::env::var("HEX_CRAWLER_DIE")
-        .ok()
-        .map(|s| s.trim().parse().expect("HEX_CRAWLER_DIE=<n>"));
-    // `HEX_CRAWLER_CARD=<n>[,target]`: choose ability card n, from 0, card first on the first
-    // play frame, and with `target` its first target too, so the pay banner opens.
-    let card_hook: Option<(usize, bool)> = std::env::var("HEX_CRAWLER_CARD")
-        .ok()
-        .map(|s| parse_card_hook(&s).expect("HEX_CRAWLER_CARD=<n>[,target]"));
-    // `HEX_CRAWLER_LOG_SCROLL=<n>`: scroll the log up n rows once it has been drawn.
-    let log_hook: Option<i32> = std::env::var("HEX_CRAWLER_LOG_SCROLL")
-        .ok()
-        .map(|s| s.trim().parse().expect("HEX_CRAWLER_LOG_SCROLL=<n>"));
-    // `HEX_CRAWLER_STATS=total|<round>`: open a finished encounter's stats at that page on the
-    // first play frame.
-    let stats_hook: Option<StatsPage> = std::env::var("HEX_CRAWLER_STATS")
-        .ok()
-        .map(|s| parse_stats_page(&s).expect("HEX_CRAWLER_STATS=total|<round from 1>"));
-    // `HEX_CRAWLER_LOG_OPEN`: start with the log drawer open.
-    let mut log_open = std::env::var("HEX_CRAWLER_LOG_OPEN").is_ok();
+    let hooks = TableHooks::read();
+    let mut log_open = hooks.log_open;
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut camera = None;
@@ -835,8 +427,6 @@ async fn run_table(
     let mut log = LogScroll::default();
     let mut feed = LogFeed::default();
     let mut banner = RollBanner::default();
-    let strike_hook = strike_hook();
-    let attack_hook = attack_hook();
     // The clock the attack hook holds still.
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
@@ -908,10 +498,10 @@ async fn run_table(
                 deal = lobby.control == Control::You && start;
                 draw_lobby(&lobby, &layout, on_start, fonts);
                 lobby_frames += 1;
-                if let Some(path) = &shot
-                    && lobby_frames == SHOT_FRAME
+                if let Some(path) = &hooks.shot
+                    && lobby_frames == hooks::SHOT_FRAME
                 {
-                    save_shot(path);
+                    hooks::save_shot(path);
                 }
             }
             Screen::Play(play) => {
@@ -919,7 +509,7 @@ async fn run_table(
                 let encounter = &play.deal.encounter;
                 if framed_deal != Some(play.deal.number) {
                     framed_deal = Some(play.deal.number);
-                    camera = probe_camera(probe, encounter);
+                    camera = hooks::probe_camera(probe, encounter);
                     turns = TurnCamera::default();
                     log = LogScroll::default();
                     feed = LogFeed::default();
@@ -949,7 +539,7 @@ async fn run_table(
                 let yours = play.control == Control::You;
                 pick = pick.checked(encounter, yours);
                 let uses = pick.uses(encounter);
-                let hovered_card = (card_hover_hook)
+                let hovered_card = (hooks.hovered_ability_card)
                     .or_else(|| hud.with_lift(lift).hovered_card(cursor))
                     .filter(|_| yours);
                 let states = ability_states(encounter, &encounter.uses(), pick, hovered_card);
@@ -965,7 +555,7 @@ async fn run_table(
                     })
                     .collect();
                 // A screenshot is taken a few frames in, too soon for a card to finish rising.
-                match shot {
+                match hooks.shot {
                     Some(_) => lift = HandLift::settled(&raise),
                     None => lift.step(&raise, get_frame_time()),
                 }
@@ -993,8 +583,8 @@ async fn run_table(
                     cam.apply(&input, get_frame_time(), &framing, hud.canvas());
                 }
                 let view = cam.view(&framing, hud.canvas());
-                if pickcheck {
-                    pick_check(encounter, &view);
+                if hooks.pick_check {
+                    hooks::pick_check(encounter, &view);
                 }
 
                 let held = ABILITY_KEYS.iter().position(|&(key, _)| is_key_down(key));
@@ -1041,7 +631,7 @@ async fn run_table(
                 draw_world(drawn_encounter, scenery, &uses, pick.ring(aim), art, &view);
                 set_default_camera();
                 draw_nameplates(&drawn, &view, &hud, fonts);
-                let hover_at = match hover_hook {
+                let hover_at = match hooks.hovered_initiative_card {
                     Some(n) => hud
                         .initiative_cards(drawn_encounter)
                         .nth(n)
@@ -1049,7 +639,7 @@ async fn run_table(
                     None => Some(cursor),
                 };
                 let hovered = hover_at.and_then(|at| hud.hovered_enemy(drawn_encounter, at));
-                let roll = match &strike_hook {
+                let roll = match &hooks.strike {
                     Some((sample, seconds)) => {
                         let sample = std::slice::from_ref(sample);
                         let mut banner = RollBanner::default();
@@ -1072,10 +662,10 @@ async fn run_table(
                 draw_cursor_label(&aim.label(&uses, encounter), cursor, &hud, fonts);
                 play_frames += 1;
                 if play_frames == 1 {
-                    if let (Some(n), true) = (die_hook, yours) {
+                    if let (Some(n), true) = (hooks.die, yours) {
                         command = Some(Command::SelectDie(DieRef::Own(n)));
                     }
-                    if let (Some((n, target)), true) = (card_hook, yours) {
+                    if let (Some((n, target)), true) = (hooks.card, yours) {
                         pick = pick.click(Aim::Hud(HudHit::Card(n)), encounter).0;
                         let first = encounter.uses_of(n).into_iter().min_by_key(|u| u.target);
                         if let (CardPick::Card { explorer, .. }, Some(chosen), true) =
@@ -1084,25 +674,25 @@ async fn run_table(
                             pick = CardPick::Target { explorer, chosen };
                         }
                     }
-                    log.scroll(log_hook.unwrap_or(0));
-                    if let Some(page) = stats_hook {
+                    log.scroll(hooks.log_scroll.unwrap_or(0));
+                    if let Some(page) = hooks.stats_page {
                         end = EndView::Stats(page);
                     }
                 }
-                if let Some(path) = &shot
-                    && play_frames == SHOT_FRAME
+                if let Some(path) = &hooks.shot
+                    && play_frames == hooks::SHOT_FRAME
                 {
-                    save_shot(path);
+                    hooks::save_shot(path);
                 }
             }
         }
         last_mouse = mouse;
-        if let Some((seconds, face)) = attack_hook
+        if let Some((seconds, face)) = hooks.attack
             && play_frames == 1
             && held.is_none()
             && let Some(encounter) = session.solo_encounter_mut()
         {
-            strike_closest_enemy(encounter, face);
+            hooks::strike_closest_enemy(encounter, face);
             let now = get_time();
             banner.update(&encounter.strikes, now);
             held = Some(now + seconds);
@@ -1114,58 +704,5 @@ async fn run_table(
             session.deal();
         }
         next_frame().await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn probe_parses_degrees_and_rejects_malformed_input() {
-        let cam = parse_probe("120, 25, 3").unwrap();
-        assert_eq!(
-            cam,
-            OrbitCamera::posed(120f32.to_radians(), 25f32.to_radians(), 3.0)
-        );
-        assert_ne!(cam, OrbitCamera::posed(120.0, 25.0, 3.0));
-        for bad in ["", "1,2", "1,2,3,4", "a,b,c"] {
-            assert_eq!(parse_probe(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn stats_page_parses_total_or_a_round_from_1() {
-        assert_eq!(parse_stats_page("total"), Some(StatsPage::Total));
-        assert_eq!(parse_stats_page(" 2 "), Some(StatsPage::Round(1)));
-        for bad in ["", "0", "-1", "all"] {
-            assert_eq!(parse_stats_page(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn card_hook_parses_a_slot_and_an_optional_target() {
-        assert_eq!(parse_card_hook("0"), Some((0, false)));
-        assert_eq!(parse_card_hook(" 2,target"), Some((2, true)));
-        for bad in ["", "x", "1,hex", "1,"] {
-            assert_eq!(parse_card_hook(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn size_parses_width_x_height() {
-        assert_eq!(parse_size(" 800x600 "), Some((800, 600)));
-        for bad in ["", "800", "800x", "ax600", "800*600"] {
-            assert_eq!(parse_size(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn seed_parses_a_u64_and_rejects_anything_else() {
-        assert_eq!(parse_seed(" 42 "), Some(42));
-        assert_eq!(parse_seed("18446744073709551615"), Some(u64::MAX));
-        for bad in ["", "-1", "4.2", "0x10", "18446744073709551616"] {
-            assert_eq!(parse_seed(bad), None, "{bad:?}");
-        }
     }
 }
