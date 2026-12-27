@@ -5,7 +5,6 @@ use std::f32::consts::PI;
 
 use macroquad::math::{Quat, Vec3, Vec4, vec3};
 
-use crate::assets;
 use crate::baked::{Chunks, Glb, Paint, Source, hash};
 use crate::board::Board;
 use crate::view::world_of;
@@ -29,13 +28,14 @@ pub struct FloorTiles {
 }
 
 impl FloorTiles {
-    pub fn load() -> FloorTiles {
-        let glb = Glb::parse(assets::FLOOR);
+    /// `glb` holds the bytes of `assets::FLOOR`.
+    pub async fn load(glb: &[u8]) -> FloorTiles {
+        let glb = Glb::parse(glb);
         let mut meshes = glb.meshes();
         let mut take = |name| meshes.remove(name).expect("floor mesh");
         FloorTiles {
             tiles: [take("Floor_Tri"), take("Floor_Rhombus")],
-            chunks: Chunks::textured(&glb),
+            chunks: Chunks::textured(&glb).await,
         }
     }
 

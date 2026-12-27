@@ -24,6 +24,7 @@ mod hex;
 mod hooks;
 mod hud;
 mod lighting;
+mod loading;
 mod map;
 mod menu;
 mod negavolt;
@@ -41,6 +42,7 @@ mod ur_ghul;
 mod view;
 mod walls;
 
+use board_model::BoardModel;
 use close_up::CloseUp;
 use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, stats};
 use hooks::{FirstScreen, TableHooks};
@@ -48,14 +50,15 @@ use hud::{
     ABILITY_KEYS, AbilityState, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit,
     HudLayout, LogFeed, LogScroll, ability_states,
 };
+use loading::Loading;
 use macroquad::prelude::*;
 use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PickFor, SelectLayout,
     Start, default_name, parse_args,
 };
 use render::{
-    Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_close_up, draw_connecting,
-    draw_cursor_label, draw_hud, draw_lobby, draw_menu, draw_nameplates, draw_select, draw_world,
+    Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_close_up, draw_cursor_label, draw_hud,
+    draw_lobby, draw_menu, draw_nameplates, draw_select, draw_waiting, draw_world,
 };
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party};
@@ -191,8 +194,14 @@ fn main() {
 
 async fn play() {
     let scenery = Scenery::load();
-    let art = Art::load();
     let fonts = Fonts::load();
+    let mut loading = Loading::start();
+    // Outside the browser the files are already here, and a screenshot of the menu needs the art.
+    #[cfg(not(target_arch = "wasm32"))]
+    while !loading.is_ready() {
+        loading.update();
+        next_frame().await;
+    }
     // Seeds the select screen's random fill; a table reseeds when it opens.
     macroquad::rand::srand(clock());
     // A finger is read as a touch only, so landing one does not click before it can drag.
@@ -235,8 +244,22 @@ async fn play() {
             Some(choice) => choice,
             None => {
                 let shot = menu_shot.as_deref();
-                run_menu(&mut menu, &mut pointer, &scenery, &art, &fonts, shot).await
+                run_menu(
+                    &mut menu,
+                    &mut pointer,
+                    &scenery,
+                    &mut loading,
+                    &fonts,
+                    shot,
+                )
+                .await
             }
+        };
+        let Some((art, board)) = wait_for_board(&mut loading, &scenery, &fonts).await else {
+            if loading.failed() {
+                menu.set_notice("The board did not download. Try again.".to_string());
+            }
+            continue;
         };
         let mut session = match choice {
             // A hook's encounter is made up, so it saves no stats file to mix in with real
@@ -262,7 +285,8 @@ async fn play() {
         if let Some(encounter) = session.solo_encounter_mut() {
             hooks::set_up_encounter(encounter);
         }
-        if let Some(why) = run_table(session, &mut pointer, &scenery, &art, &fonts, probe).await {
+        let table = run_table(session, &mut pointer, &scenery, board, art, &fonts, probe);
+        if let Some(why) = table.await {
             menu.set_notice(why);
         }
     }
@@ -302,7 +326,7 @@ async fn run_menu(
     menu: &mut Menu,
     pointer: &mut Pointer,
     scenery: &Scenery,
-    art: &Art,
+    loading: &mut Loading,
     fonts: &Fonts,
     shot: Option<&str>,
 ) -> Choice {
@@ -313,12 +337,13 @@ async fn run_menu(
             cursor, clicked, ..
         } = read_pointer(pointer);
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        loading.update();
         clear_background(SKY);
         draw_backdrop(scenery, screen, get_time());
         let choice = match menu.screen() {
             MenuScreen::Title => title_frame(menu, screen, cursor, enter, clicked, fonts),
             MenuScreen::Select { .. } => {
-                select_frame(menu, screen, cursor, enter, clicked, art, fonts)
+                select_frame(menu, screen, cursor, enter, clicked, loading.art(), fonts)
             }
         };
         frames += 1;
@@ -332,6 +357,28 @@ async fn run_menu(
             return choice;
         }
     }
+}
+
+/// Shows a waiting screen until the board has loaded. `None` if it fails to load, or if the
+/// player leaves with Esc.
+async fn wait_for_board<'a>(
+    loading: &'a mut Loading,
+    scenery: &Scenery,
+    fonts: &Fonts,
+) -> Option<(&'a Art, &'a mut BoardModel)> {
+    loading.retry();
+    while !loading.is_ready() {
+        loading.update();
+        if loading.failed() || is_key_pressed(KeyCode::Escape) {
+            return None;
+        }
+        let screen = vec2(screen_width(), screen_height());
+        clear_background(SKY);
+        draw_backdrop(scenery, screen, get_time());
+        draw_waiting("Loading the board", screen, fonts);
+        next_frame().await;
+    }
+    loading.ready()
 }
 
 fn title_frame(
@@ -417,6 +464,7 @@ async fn run_table(
     mut session: Session,
     pointer: &mut Pointer,
     scenery: &Scenery,
+    board: &mut BoardModel,
     art: &Art,
     fonts: &Fonts,
     probe: Option<OrbitCamera>,
@@ -490,7 +538,7 @@ async fn run_table(
         match session.screen() {
             Screen::Connecting(code) => {
                 draw_backdrop(scenery, hud.screen, get_time());
-                draw_connecting(code, hud.screen, fonts);
+                draw_waiting(&format!("Joining table {code}"), hud.screen, fonts);
             }
             Screen::Lobby(lobby) => {
                 draw_backdrop(scenery, hud.screen, get_time());
@@ -658,6 +706,7 @@ async fn run_table(
 
                 let hidden = close_up.as_ref().map_or(vec![], |(c, _)| c.hidden_units());
                 set_camera(&view);
+                board.draw(&drawn_encounter.board, view.matrix());
                 draw_world(
                     drawn_encounter,
                     scenery,

@@ -4,7 +4,6 @@ use std::f32::consts::PI;
 
 use macroquad::math::{Quat, Vec3, Vec4, vec3, vec4};
 
-use crate::assets;
 use crate::baked::{Chunks, Glb, Paint, Source, hash};
 use crate::board::{Board, Terrain};
 use crate::hex::Hex;
@@ -20,13 +19,10 @@ pub struct WallModels {
 }
 
 impl WallModels {
-    pub fn load() -> WallModels {
+    /// `lattice` and `sentinel` hold the bytes of the two wall files in `assets`.
+    pub async fn load(lattice: &[u8], sentinel: &[u8]) -> WallModels {
         WallModels {
-            models: [assets::WALL_LATTICE, assets::WALL_SENTINEL].map(|bytes| {
-                let glb = Glb::parse(bytes);
-                let source = glb.meshes().into_values().next().expect("wall mesh");
-                (source, Chunks::textured(&glb))
-            }),
+            models: [load_wall(lattice).await, load_wall(sentinel).await],
         }
     }
 
@@ -48,6 +44,12 @@ impl WallModels {
     pub fn chunks(&self) -> impl Iterator<Item = &Chunks> {
         self.models.iter().map(|(_, chunks)| chunks)
     }
+}
+
+async fn load_wall(glb: &[u8]) -> (Source, Chunks) {
+    let glb = Glb::parse(glb);
+    let source = glb.meshes().into_values().next().expect("wall mesh");
+    (source, Chunks::textured(&glb).await)
 }
 
 /// Which model stands on blocked hex `h` (0 Lattice, 1 Sentinel) and how it is turned.

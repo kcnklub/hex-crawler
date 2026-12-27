@@ -11,7 +11,7 @@ use macroquad::miniquad::{
     VertexFormat,
 };
 use macroquad::prelude::{
-    FilterMode, ImageFormat, Mat4, Quat, Texture2D, Vec2, Vec3, Vec4, get_internal_gl,
+    FilterMode, ImageFormat, Mat4, Quat, Texture2D, Vec2, Vec3, Vec4, get_internal_gl, next_frame,
 };
 
 use crate::hex::Hex;
@@ -122,16 +122,16 @@ impl Source {
     }
 }
 
-/// One `.glb` compiled into the exe: its meshes, and the PNG bytes of its one material's
-/// colour and glow textures.
-pub struct Glb {
+/// One `.glb` file: its meshes, and the PNG bytes of its one material's colour and glow
+/// textures.
+pub struct Glb<'a> {
     doc: gltf::Document,
-    bin: &'static [u8],
+    bin: &'a [u8],
 }
 
-impl Glb {
-    /// Panics on a malformed file. Every embedded `.glb` is parsed by a test.
-    pub fn parse(bytes: &'static [u8]) -> Glb {
+impl<'a> Glb<'a> {
+    /// Panics on a malformed file. A test parses every `.glb` the game uses.
+    pub fn parse(bytes: &'a [u8]) -> Glb<'a> {
         let glb = gltf::Glb::from_slice(bytes).expect("glb container");
         let root = gltf::json::Root::from_slice(&glb.json).expect("glb json");
         let doc = gltf::Document::from_json(root).expect("glb document");
@@ -165,13 +165,13 @@ impl Glb {
             .collect()
     }
 
-    pub fn albedo(&self) -> &'static [u8] {
+    pub fn albedo(&self) -> &'a [u8] {
         let material = self.material();
         let info = material.pbr_metallic_roughness().base_color_texture();
         self.png(info.expect("albedo texture").texture())
     }
 
-    pub fn emission(&self) -> &'static [u8] {
+    pub fn emission(&self) -> &'a [u8] {
         let info = self.material().emissive_texture();
         self.png(info.expect("emission texture").texture())
     }
@@ -180,7 +180,7 @@ impl Glb {
         self.doc.materials().next().expect("glb material")
     }
 
-    fn png(&self, texture: gltf::Texture) -> &'static [u8] {
+    fn png(&self, texture: gltf::Texture) -> &'a [u8] {
         let gltf::image::Source::View { view, .. } = texture.source().source() else {
             panic!("texture image is not inside the glb")
         };
@@ -229,11 +229,12 @@ pub struct Chunks {
 }
 
 impl Chunks {
-    pub fn textured(glb: &Glb) -> Chunks {
-        Chunks::new(
-            mipmapped_texture(glb.albedo()),
-            mipmapped_texture(glb.emission()),
-        )
+    /// Decodes one texture a frame, so the menu keeps moving while the models load.
+    pub async fn textured(glb: &Glb<'_>) -> Chunks {
+        next_frame().await;
+        let albedo = mipmapped_texture(glb.albedo());
+        next_frame().await;
+        Chunks::new(albedo, mipmapped_texture(glb.emission()))
     }
 
     /// For meshes coloured by their `Paint` alone.
