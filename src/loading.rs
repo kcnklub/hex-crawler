@@ -118,6 +118,7 @@ pub async fn all<T>(jobs: impl IntoIterator<Item = impl Future<Output = T>>) -> 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::pin::pin;
 
     use super::*;
 
@@ -141,7 +142,7 @@ mod tests {
     #[test]
     fn all_starts_every_job_at_once_and_keeps_their_order() {
         let seen = RefCell::new(String::new());
-        let mut together = Box::pin(all([
+        let mut together = pin!(all([
             job('a', 3, &seen),
             job('b', 1, &seen),
             job('c', 2, &seen),
