@@ -1,7 +1,7 @@
-//! What fingers on a touch screen mean: a tap clicks, one finger dragged turns the camera, two
-//! fingers pinch to zoom and move together to pan. Also `Pointer`, which merges the fingers
-//! with the mouse into one cursor and one click per frame. Depends on `macroquad::math` types
-//! only, so every test here runs without a window.
+//! What fingers on a touch screen mean: a tap clicks, one finger dragged pans the board, two
+//! fingers pinch to zoom and move together to turn the camera. Also `Pointer`, which merges the
+//! fingers with the mouse into one cursor and one click per frame. Depends on `macroquad::math`
+//! types only, so every test here runs without a window.
 
 use macroquad::math::Vec2;
 
@@ -30,9 +30,10 @@ pub enum Gesture {
     Idle,
     /// One finger, still near where it landed: a tap if it lifts here.
     Press { id: u64, start: Vec2 },
-    /// One finger moved too far to tap: it turns the camera.
+    /// One finger moved too far to tap: it pans the board.
     Drag { id: u64, last: Vec2 },
-    /// Two fingers: the change in the gap between them zooms, and their midpoint's motion pans.
+    /// Two fingers: the change in the gap between them zooms, and their midpoint's motion turns
+    /// the camera.
     Pinch {
         a: u64,
         b: u64,
@@ -40,7 +41,7 @@ pub enum Gesture {
         last_gap: f32,
     },
     /// A drag or pinch ended with a finger still down. Nothing happens until every finger
-    /// lifts, so lifting one finger of a pinch does not turn the camera.
+    /// lifts, so lifting one finger of a pinch does not pan the board.
     Spent,
 }
 
@@ -118,7 +119,7 @@ impl Gesture {
                     None if f.at.distance(start) > MAX_TAP_TRAVEL_PX => (
                         Gesture::Drag { id, last: f.at },
                         TouchFrame {
-                            orbit_px: f.at - start,
+                            pan_px: f.at - start,
                             ..TouchFrame::at(f.at)
                         },
                     ),
@@ -145,7 +146,7 @@ impl Gesture {
                     None => (
                         Gesture::Drag { id, last: f.at },
                         TouchFrame {
-                            orbit_px: f.at - last,
+                            pan_px: f.at - last,
                             ..TouchFrame::at(f.at)
                         },
                     ),
@@ -171,7 +172,7 @@ impl Gesture {
                             last_gap: gap,
                         },
                         TouchFrame {
-                            pan_px: mid - last_mid,
+                            orbit_px: mid - last_mid,
                             zoom: gap / last_gap,
                             ..TouchFrame::at(mid)
                         },
@@ -294,6 +295,10 @@ mod tests {
         out.iter().map(|f| f.orbit_px).sum()
     }
 
+    fn pan(out: &[TouchFrame]) -> Vec2 {
+        out.iter().map(|f| f.pan_px).sum()
+    }
+
     #[test]
     fn a_finger_lifted_where_it_landed_taps_there_once() {
         let p = vec2(200.0, 150.0);
@@ -302,11 +307,11 @@ mod tests {
         assert_eq!(taps(&out), vec![wobble]);
         assert_eq!(out[0].cursor, Some(p), "the finger aims while it is down");
         assert_eq!(out[2].cursor, Some(wobble), "the tap aims where it lifted");
-        assert_eq!(orbit(&out), Vec2::ZERO);
+        assert_eq!(pan(&out), Vec2::ZERO);
     }
 
     #[test]
-    fn a_drag_past_the_slop_orbits_by_the_finger_s_travel_and_never_taps() {
+    fn a_drag_past_the_slop_pans_by_the_finger_s_travel_and_never_taps() {
         let p = vec2(100.0, 100.0);
         let out = run(&[
             &[down(1, p)],
@@ -315,7 +320,8 @@ mod tests {
             &[lifted(1, p)],
         ]);
         assert!(taps(&out).is_empty());
-        assert_eq!(orbit(&out), vec2(50.0, 10.0));
+        assert_eq!(pan(&out), vec2(50.0, 10.0));
+        assert_eq!(orbit(&out), Vec2::ZERO);
     }
 
     #[test]
@@ -352,7 +358,7 @@ mod tests {
         ]);
         assert!((out[1].zoom - 2.0).abs() < 1e-5, "{:?}", out[1]);
         assert_eq!(out[1].cursor, Some(c));
-        assert_eq!(out[1].pan_px, Vec2::ZERO);
+        assert_eq!(out[1].orbit_px, Vec2::ZERO);
 
         let out = run(&[
             &[down(1, c - vec2(100.0, 0.0)), down(2, c + vec2(100.0, 0.0))],
@@ -362,16 +368,16 @@ mod tests {
     }
 
     #[test]
-    fn two_fingers_moving_together_pan_without_zooming_or_orbiting() {
+    fn two_fingers_moving_together_orbit_without_zooming_or_panning() {
         let (a, b) = (vec2(100.0, 100.0), vec2(200.0, 100.0));
         let step = vec2(15.0, -20.0);
         let out = run(&[
             &[down(1, a), down(2, b)],
             &[down(1, a + step), down(2, b + step)],
         ]);
-        assert_eq!(out[1].pan_px, step);
+        assert_eq!(orbit(&out), step);
         assert!((out[1].zoom - 1.0).abs() < 1e-5);
-        assert_eq!(orbit(&out), Vec2::ZERO);
+        assert_eq!(pan(&out), Vec2::ZERO);
         assert!(taps(&out).is_empty());
     }
 
@@ -386,11 +392,11 @@ mod tests {
         ]);
         assert!(out[2].zoom > 1.0);
         assert!(taps(&out).is_empty());
-        assert_eq!(orbit(&out), Vec2::ZERO);
+        assert_eq!(pan(&out), Vec2::ZERO);
     }
 
     #[test]
-    fn a_second_finger_during_a_drag_stops_the_orbit_and_pinches() {
+    fn a_second_finger_during_a_drag_stops_the_pan_and_pinches() {
         let a = vec2(100.0, 100.0);
         let b = vec2(300.0, 100.0);
         let out = run(&[
@@ -399,16 +405,12 @@ mod tests {
             &[down(1, a + vec2(40.0, 0.0)), down(2, b)],
             &[down(1, a + vec2(60.0, 0.0)), down(2, b + vec2(20.0, 0.0))],
         ]);
-        assert_eq!(
-            orbit(&out),
-            vec2(40.0, 0.0),
-            "only the one-finger part orbits"
-        );
-        assert_eq!(out[3].pan_px, vec2(20.0, 0.0));
+        assert_eq!(pan(&out), vec2(40.0, 0.0), "only the one-finger part pans");
+        assert_eq!(orbit(&out), vec2(20.0, 0.0));
     }
 
     #[test]
-    fn lifting_one_pinch_finger_neither_orbits_nor_taps_until_all_lift() {
+    fn lifting_one_pinch_finger_does_nothing_until_all_lift() {
         let (a, b) = (vec2(100.0, 100.0), vec2(200.0, 100.0));
         let far = b + vec2(200.0, 80.0);
         let out = run(&[
@@ -417,13 +419,10 @@ mod tests {
             &[down(2, far)],
             &[lifted(2, far)],
         ]);
+        assert_eq!(pan(&out), Vec2::ZERO);
         assert_eq!(orbit(&out), Vec2::ZERO);
         assert!(taps(&out).is_empty());
-        assert!(
-            out[1..]
-                .iter()
-                .all(|f| f.pan_px == Vec2::ZERO && f.zoom == 1.0)
-        );
+        assert!(out.iter().all(|f| f.zoom == 1.0));
     }
 
     #[test]

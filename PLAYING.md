@@ -32,8 +32,8 @@ Open https://hex.kylemiller.io in the tablet's browser. Adding it to the home sc
 full screen.
 
 - Tap to do anything you would click: a die, a card, a hex, a button.
-- Drag one finger to turn the camera.
-- Pinch two fingers to zoom, and move two fingers together to slide the board.
+- Drag one finger to slide the board.
+- Pinch two fingers to zoom, and move two fingers together to turn the camera.
 - To put back an ability card you chose, tap it again.
 - When a game ends, tap **Play again**.
 
