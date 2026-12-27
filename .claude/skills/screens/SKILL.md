@@ -38,7 +38,7 @@ and the stats card.
 
 Done when you have looked at each small shot and can say what it shows.
 
-## Hooks in main.rs
+## Hooks in hooks.rs
 
 Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FOCUS`,
 `HEX_CRAWLER_SIZE`, `HEX_CRAWLER_SCREEN`, `HEX_CRAWLER_STATS` and `HEX_CRAWLER_STATS_DIR`.

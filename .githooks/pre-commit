@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Stops a commit that has Rust files when `cargo fmt --all --check` fails, the same check CI runs.
+# Turn it on once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+git diff --cached --quiet --diff-filter=d -- '*.rs' && exit 0
+if ! cargo fmt --all --check >/dev/null; then
+  echo "Not committed: the Rust code is not formatted. Run cargo fmt --all, stage the result, and commit again." >&2
+  exit 1
+fi
