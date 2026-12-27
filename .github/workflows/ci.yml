@@ -65,7 +65,7 @@ jobs:
 
       - name: Format
         if: ${{ !cancelled() }}
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
   web:
     runs-on: ubuntu-latest
