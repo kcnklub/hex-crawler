@@ -32,18 +32,21 @@ Work in the branch's worktree with everything committed. For a stack, use the to
      --message "$branch $(git rev-parse --short HEAD)")
    ```
    If Wrangler is not signed in, ask the owner to run `! cd relay-worker && npx wrangler@4 login`.
-3. Check the address serves this build and its relay works:
+3. Send the owner the link now, before any check, so they can try it while you work. Write it as
+   text before your next tool call: the full `https://` address, the commit it runs, and that your
+   checks are still running.
+4. Check the address serves this build and its relay works:
    ```sh
    url=$name.kylemiller.workers.dev
    curl -s "https://$url/hex-crawler.wasm" | cmp - target/web/hex-crawler.wasm && echo same build
    HEX_CRAWLER_RELAY=wss://$url cargo test --locked -p hex-crawler-relay --test protocol
    ```
    A new address can take a minute to answer.
-4. Play it with the `play-test` skill, using `--url https://$url`: start a solo game and use what
+5. Play it with the `play-test` skill, using `--url https://$url`: start a solo game and use what
    the branch changed.
 
 Done when the build matches, the relay tests pass and you have seen the change working at that
-address. Give the owner the link, the commit it runs, and anything you did not try. The link is
+address. Then tell the owner what the checks found and anything you did not try. The link is
 public, and later commits show up only after another deploy.
 
 ## Delete
