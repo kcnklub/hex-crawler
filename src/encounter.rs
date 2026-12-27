@@ -954,6 +954,14 @@ impl Encounter {
             .collect()
     }
 
+    /// The selected die, if its face pays the ability in loadout slot `ability`.
+    pub fn selected_die_paying(&self, ability: usize) -> Option<DieRef> {
+        let Phase::ExplorerActivation { selected_die, .. } = &self.phase else {
+            return None;
+        };
+        selected_die.filter(|die| self.dice_paying(ability).contains(die))
+    }
+
     /// The explorer whose hand the HUD shows: the acting one, else the lowest id alive.
     pub fn shown_explorer(&self) -> Option<&Unit> {
         let explorer = |u: &&Unit| stats(u.kind).side() == Side::Explorers;

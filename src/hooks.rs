@@ -113,6 +113,12 @@ pub fn window_size() -> Option<(i32, i32)> {
     read("HEX_CRAWLER_SIZE", "<w>x<h>", parse_size)
 }
 
+/// `HEX_CRAWLER_TOUCH=1` starts as if a finger had been used, so a phone-sized window shows the
+/// phone HUD.
+pub fn starts_touched() -> bool {
+    is_set("HEX_CRAWLER_TOUCH")
+}
+
 /// `HEX_CRAWLER_SEED=<u64>` fixes the board and dice.
 pub fn seed() -> Option<u64> {
     read("HEX_CRAWLER_SEED", "<u64>", parse_seed)
