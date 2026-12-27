@@ -297,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_player_is_covered_by_the_host_and_rejoins_with_their_seats() {
+    fn a_dropped_players_turn_waits_for_them_and_they_rejoin_with_their_seats() {
         let mut table = table_of(&["host", "a"]);
         table.deal_new_encounter(Party::Random, &mut Lcg(1));
         let before = seats(&table).join(",");
@@ -305,9 +305,10 @@ mod tests {
         activate(&mut table, a_explorer);
 
         table.drop_player("a");
-        assert_eq!(table.controller(), Some("host"));
+        assert_ne!(table.control_for("host"), Control::You);
+        assert!(!table.accepts("host", table.stamp().unwrap()));
         table.seat("a").unwrap();
-        assert_eq!(table.controller(), Some("a"));
+        assert_eq!(table.control_for("a"), Control::You);
         assert_eq!(seats(&table).join(","), before);
     }
 

@@ -839,14 +839,17 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_joiners_explorer_falls_to_the_host_until_they_rejoin() {
+    fn the_host_cannot_play_a_dropped_joiners_explorer_and_they_can_rejoin_to_play_it() {
         let (mut host, alice, ids, invite) = dealt_pair();
         activate(&mut host, ids[1]);
         drop(alice);
         pump(&mut [&mut host], |s| {
             names(s[0]) == ["Kyle", "Alice (away)"]
         });
-        assert_eq!(control(&host), "You");
+        let alices_turn = shown_phase(&host);
+        host.submit(Command::SelectDie(DieRef::Own(0)));
+        host.submit(Command::EndActivation);
+        assert_eq!(shown_phase(&host), alices_turn);
 
         let mut alice = invite.join("Alice");
         pump(&mut [&mut host, &mut alice], |s| {
