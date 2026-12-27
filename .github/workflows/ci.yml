@@ -34,7 +34,7 @@ jobs:
       - name: Module docs
         # head -3 src/*.rs is how agents map the code, so every file opens with what it does.
         run: |
-          missing=$(for f in src/*.rs relay/src/*.rs relay/src/bin/*.rs relay-worker/src/*.rs web-play/src/*.rs; do
+          missing=$(for f in src/*.rs relay/src/*.rs relay/src/bin/*.rs relay-worker/src/*.rs; do
             head -1 "$f" | grep -q '^//!' || echo "$f"
           done)
           if [ -n "$missing" ]; then
@@ -49,14 +49,6 @@ jobs:
 
       - name: Test
         run: cargo test --locked
-
-      - name: Test the browser player
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p web-play
-
-      - name: Clippy for the browser player
-        if: ${{ !cancelled() }}
-        run: cargo clippy --all-targets --locked -p web-play -- -D warnings
 
       - name: Clippy
         # Still lint when tests fail, so one run reports both.

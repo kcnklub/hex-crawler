@@ -36,8 +36,7 @@ A branch that has not merged goes to staging instead: use the `staging` skill.
    curl -s https://hex.kylemiller.io/hex-crawler.wasm | cmp - target/web/hex-crawler.wasm && echo same build
    HEX_CRAWLER_RELAY=wss://hex.kylemiller.io cargo test --locked -p hex-crawler-relay --test protocol
    ```
-   Then start a solo game with `scripts/web-play.sh --url https://hex.kylemiller.io step ...` and look
-   at the shots. The `screens` skill explains the steps.
+   Then start a solo game there with the `play-test` skill, using `--url https://hex.kylemiller.io`.
 
 Done when the build matches, the relay tests pass and the game starts. If the site is broken, put
 the version from step 2 back with `npx wrangler@4 rollback <version-id>` in `relay-worker/`, then
