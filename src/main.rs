@@ -758,14 +758,19 @@ async fn run_table(
                 let strike_playing = moment.roll.is_some();
                 let round = encounter.round.number;
                 let round = round_banner.frame(play.deal.number, round, strike_playing, now);
+                // A screenshot is taken while the round 1 banner still fades in, so it shows only
+                // the one its hook asks for.
+                let sample_round = (hooks.round).map(|round| round_banner::Frame {
+                    round,
+                    opacity: 1.0,
+                });
                 let state = HudState {
                     log: &mut log,
                     card_scroll: &mut card_scroll,
                     feed: &feed,
                     now,
                     roll: sample_roll.as_ref().or(moment.roll.as_ref()),
-                    // It would still be fading in when a screenshot is taken.
-                    round: round.filter(|_| hooks.shot.is_none()),
+                    round: sample_round.or(round.filter(|_| hooks.shot.is_none())),
                     end,
                     end_hover,
                     pick,

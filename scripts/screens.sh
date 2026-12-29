@@ -101,6 +101,8 @@ if [[ -n $all_screens ]]; then
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_CARD_HOVER=2
   shoot screen-play-log "play, log drawer open and scrolled up 3 rows" "${common[@]}" \
     HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_LOG_OPEN=1 HEX_CRAWLER_LOG_SCROLL=3
+  shoot screen-round "play, the banner that announces round 2" "${common[@]}" \
+    HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_ROUND=2
   for end in victory defeat; do
     shoot "screen-$end" "$end banner" "${common[@]}" HEX_CRAWLER_PROBE="${poses[0]}" HEX_CRAWLER_END="$end"
   done
