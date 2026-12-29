@@ -156,14 +156,20 @@ impl Table {
     /// The one player who may act now: the host in the lobby and after an encounter ends, the owner
     /// of the active explorer (or the host while the owner is away), nobody while enemies act.
     pub fn controller(&self) -> Option<&str> {
-        let Some(deal) = &self.deal else {
-            return Some(self.host());
-        };
-        match &deal.encounter.phase {
+        match &self.deal {
+            Some(deal) => self.controller_during(&deal.encounter.phase),
+            None => Some(self.host()),
+        }
+    }
+
+    fn controller_during(&self, phase: &Phase) -> Option<&str> {
+        match phase {
             Phase::Over(_) => Some(self.host()),
             Phase::EnemyActivation { .. } => None,
             Phase::ExplorerActivation { unit, .. } => {
-                let owner = deal.seats.get(unit).map(String::as_str);
+                let owner = (self.deal.as_ref())
+                    .and_then(|deal| deal.seats.get(unit))
+                    .map(String::as_str);
                 let present = owner.filter(|&o| self.is_connected(o));
                 Some(present.unwrap_or(self.host()))
             }
@@ -171,7 +177,17 @@ impl Table {
     }
 
     pub fn control_for(&self, name: &str) -> Control<'_> {
-        match self.controller() {
+        Table::control(self.controller(), name)
+    }
+
+    /// What `name` could do while the encounter was in `phase`. The board can still show a phase
+    /// that has passed, while the dice that ended it play.
+    pub fn control_during(&self, phase: &Phase, name: &str) -> Control<'_> {
+        Table::control(self.controller_during(phase), name)
+    }
+
+    fn control<'a>(controller: Option<&'a str>, name: &str) -> Control<'a> {
+        match controller {
             Some(p) if p == name => Control::You,
             Some(p) => Control::Waiting(p),
             None => Control::Enemies,

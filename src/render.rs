@@ -14,7 +14,6 @@ use crate::ability::{
 };
 use crate::assets::{self, ENEMIES, EXPLORERS};
 use crate::attack::{Dice, Outcome};
-use crate::close_up::CloseUp;
 use crate::effects::{Blow, EffectLight};
 use crate::encounter::{
     AbilityUse, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip, Throw, Turn,
@@ -34,11 +33,12 @@ use crate::menu::{
     SelectLayout,
 };
 use crate::phone_hud::{STATS_COUNTS, STATS_FACES};
-use crate::roll_banner::{self, Frame, Showing};
+use crate::rng::mixed;
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
 use crate::stats::{Ending, Finished, KindTally, Tally};
+use crate::strike_playback::{CloseUp, Frame, Showing, faces};
 use crate::table::Control;
 use crate::view::{
     Canvas, CloseLook, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing,
@@ -453,7 +453,7 @@ fn draw_broken_card(corners: [Vec3; 4], paint: Color, figure: Option<&Texture2D>
     for n in 0..PIECES * PIECES {
         let (column, row) = (n % PIECES, n / PIECES);
         let (u, v) = (column as f32 * step, row as f32 * step);
-        let random = |k: u64| (roll_banner::mixed(n * 7 + k + 1) % 1000) as f32 / 1000.0;
+        let random = |k: u64| (mixed(n * 7 + k + 1) % 1000) as f32 / 1000.0;
         let far_side = if from_right { 1.0 - u } else { u };
         let starts = 0.5 * far_side + 0.2 * random(0);
         let gone = ((look.broken - starts) / 0.3).clamp(0.0, 1.0);
@@ -1006,7 +1006,7 @@ pub struct HudState<'a> {
     pub card_scroll: &'a mut f32,
     pub feed: &'a LogFeed,
     pub now: f64,
-    pub roll: Option<Frame<'a>>,
+    pub roll: Option<&'a Frame<'a>>,
     pub end: EndView,
     pub end_hover: Option<EndInput>,
     /// The card-first pick, for the chosen card and the pay banner.
@@ -1051,7 +1051,7 @@ pub fn draw_hud(
     }
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
-    if let Some(frame) = &state.roll {
+    if let Some(frame) = state.roll {
         draw_roll_banner(frame, hud, fonts);
     }
     if let Phase::Over(finished) = &encounter.phase {
@@ -2192,7 +2192,7 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     {
         let col_cx = x + col_w(throw) / 2.0;
         x += col_w(throw) + col_gap;
-        let sides = roll_banner::faces(strike, throw);
+        let sides = faces(strike, throw);
         let left = col_cx - dice_w(throw) / 2.0;
         let kept = Rect::new(left, die_y, die, die);
         let other = Rect::new(
