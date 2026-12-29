@@ -2772,7 +2772,7 @@ mod tests {
         }
     }
 
-    const STEPS: [&[Step]; 3] = [&[], &[Step::Return], &[Step::PressOn, Step::Return]];
+    const STEPS: [&[Step]; 3] = [&[], &[Step::NewCampaign], &[Step::PressOn, Step::Return]];
 
     #[test]
     fn the_end_banner_has_one_button_for_each_step_the_player_can_take() {

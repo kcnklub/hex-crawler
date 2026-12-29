@@ -1,5 +1,5 @@
 //! The one owner of the table on this machine. main.rs builds a `Session` from the menu choice
-//! and then only calls `tick`, `screen`, `submit`, `take_over` and `take`.
+//! and then only calls `tick`, `screen`, `submit`, `take_over`, `take` and `replace`.
 //!
 //! Playing alone is hosting with no relay, so solo play runs the host's code. A joiner never
 //! runs the encounter: it sends commands and shows the last table the host sent. The host also saves
@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::encounter::{Encounter, Phase};
+use crate::encounter::{Encounter, Kind, Phase, UnitId};
 use crate::hud::Command;
 use crate::net::{Dial, Link, Listener};
 use crate::precipice::Precipice;
@@ -80,6 +80,20 @@ pub struct AtPrecipice<'a> {
     pub control: Control<'a>,
 }
 
+impl AtPrecipice<'_> {
+    /// Whether this window's player acts for the explorer in place `visitor`, from 0.
+    pub fn may_act_for(&self, visitor: usize) -> bool {
+        self.table.may_act_for(self.me, visitor as UnitId + 1)
+    }
+
+    /// Who replaces the dead explorer in place `visitor`, from 0, when this window's player
+    /// clicks there. `None` when there is nobody else or it is not theirs to choose.
+    pub fn next_replacement(&self, visitor: usize) -> Option<Kind> {
+        let next = self.precipice.next_replacement(visitor as UnitId + 1);
+        next.filter(|_| self.may_act_for(visitor))
+    }
+}
+
 /// Why a table ended, in words for the menu's notice line.
 #[derive(Debug)]
 pub struct Ended(pub String);
@@ -140,8 +154,19 @@ enum Connection {
 
 #[derive(Serialize, Deserialize)]
 enum ToHost {
-    Hello { version: String, name: String },
-    Command { stamp: Stamp, command: Command },
+    Hello {
+        version: String,
+        name: String,
+    },
+    Command {
+        stamp: Stamp,
+        command: Command,
+    },
+    /// Choose `kind` to replace the explorer who died in place `unit`, at Precipice.
+    Replace {
+        unit: UnitId,
+        kind: Kind,
+    },
 }
 
 /// Generic so the host sends a borrowed table and the joiner reads an owned one.
@@ -317,6 +342,19 @@ impl Session {
         }
     }
 
+    /// This window's player chooses `kind` to replace the explorer who died in place `unit`. A
+    /// joiner asks the host, whose next table shows it.
+    pub fn replace(&mut self, unit: UnitId, kind: Kind) {
+        match &mut self.role {
+            Role::Host(host) => host.table.replace(&self.me, unit, kind),
+            Role::Join(join) => {
+                if let Connection::Open(link) = &mut join.connection {
+                    link.send_line(&encode(&ToHost::Replace { unit, kind }));
+                }
+            }
+        }
+    }
+
     /// The encounter itself when playing alone, for the screenshot hooks. `None` at a shared table.
     pub fn solo_encounter_mut(&mut self) -> Option<&mut Encounter> {
         match &mut self.role {
@@ -413,6 +451,13 @@ impl Host {
                         // Always answered, so a joiner's guessed die selection never outlives
                         // a refusal.
                         *sent = None;
+                    }
+                }
+                Ok(ToHost::Replace { unit, kind })
+                    if matches!(guest.state, GuestState::Seated { .. }) =>
+                {
+                    if let GuestState::Seated { name, .. } = &guest.state {
+                        self.table.replace(name, unit, kind);
                     }
                 }
                 _ => {
@@ -544,7 +589,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::encounter::{Die, DieRef, UnitId};
+    use crate::encounter::{Die, DieRef, UnitId, Wound};
     use crate::table::Presence;
 
     /// The host's room code, once its table is open on the relay.
@@ -732,8 +777,7 @@ mod tests {
                 .collect();
             assert_eq!(names, picked.map(|c| c.name));
             solo.solo_encounter_mut().unwrap().end(Ending::Defeat);
-            solo.take(Step::Return);
-            solo.take(Step::Begin);
+            solo.take(Step::NewCampaign);
         }
     }
 
@@ -955,10 +999,20 @@ mod tests {
     }
 
     #[test]
-    fn a_joiner_goes_to_precipice_and_back_out_with_the_host() {
+    fn a_joiner_goes_to_precipice_replaces_their_dead_and_sets_out_with_the_host() {
         let (mut host, mut alice, _, _) = dealt_pair();
+        let party = &mut host_table(&mut host).encounter_mut().unwrap();
+        let by = party.units.last().unwrap().id;
+        while party.unit(2).is_some() {
+            party.wound(2, Wound::Grievous, by);
+        }
         win(&mut host);
-        host.take(Step::Return);
+        let Role::Host(kyle) = &mut host.role else {
+            unreachable!()
+        };
+        let mut lowest_rolls = crate::rng::doubles::Script(vec![]);
+        kyle.table
+            .take(Step::Return, Party::Random, &mut lowest_rolls);
         pump(&mut [&mut host, &mut alice], |s| {
             matches!(s[1].screen(), Screen::Precipice(_))
         });
@@ -967,7 +1021,19 @@ mod tests {
         };
         assert_eq!(at.control, Control::Waiting("Kyle"));
         let found = |v: &crate::precipice::Visitor| v.member.pack.archeotech;
-        assert!(at.precipice.visitors.iter().all(|v| found(v) >= 1));
+        let mut others = at.precipice.visitors.iter().filter(|v| !v.died());
+        assert!(others.all(|v| found(v) >= 1));
+        let here = |s: &Session| match s.screen() {
+            Screen::Precipice(at) => at.precipice.visitors[1].member.kind,
+            _ => panic!("at Precipice"),
+        };
+        let next = at.next_replacement(1).expect("her explorer died");
+        alice.replace(2, next);
+        pump(&mut [&mut host, &mut alice], |s| here(s[1]) == next);
+        let Screen::Precipice(at) = host.screen() else {
+            panic!("the host is at Precipice");
+        };
+        assert!(at.next_replacement(1).is_none(), "not Kyle's to choose");
         host.take(Step::Begin);
         pump(&mut [&mut host, &mut alice], same_table);
         assert_eq!(deal_number(&alice), 2);

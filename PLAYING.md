@@ -75,16 +75,23 @@ to 4 finds archeotech worth 1, a 5 finds 2 and a 6 finds 3. Then choose:
   the wounds it has left. An explorer removed during an encounter stays out.
 - **Go to Precipice** (P). The expedition ends and the party goes home.
 
-Losing an encounter ends the expedition too, and the party goes to Precipice.
+If every explorer falls in an encounter, the campaign is lost. Click **New campaign** or press N
+to start over: everything the party carried is gone and everyone can be played again.
 
 ## Precipice
 
-Precipice is the station your party returns to between expeditions. Every wound heals there,
-grievous ones too, and each explorer keeps the archeotech they found.
+Precipice is the station your party returns to between expeditions. Going there is not a full
+heal. Everyone alive makes one vitality roll, just as when you press on: a 4 or more heals one
+normal wound. Grievous wounds never heal. Wounds left go on the next expedition, and so does the
+archeotech each explorer found.
 
-An explorer removed during the expedition makes a recovery roll first: a d20. If it shows their
-number of grievous wounds or less, they die. Everything they carried is lost, and a new explorer
-takes their place. If it shows more, they come back healed with everything they had.
+An explorer removed during the expedition makes a recovery roll first: a d20. If it shows more
+than their number of grievous wounds, they live, with the wounds they had, and make their
+vitality roll. Otherwise they die and everything they carried is lost.
+
+A dead explorer never comes back in this campaign. Click their card to choose who replaces them,
+from the explorers who are neither dead nor in the party. There are seven explorers and an
+expedition needs four, so the fourth death loses the campaign.
 
 Click **Begin expedition** or press Enter to set out again. Your party and what it carries last
 as long as the table is open: leaving the table starts you over.

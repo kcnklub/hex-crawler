@@ -1,12 +1,12 @@
 //! An expedition: encounters played one after another by one party, until the players return to
-//! Precipice after a win or an encounter ends in defeat. When they press on after a win, every
+//! Precipice after a win or a defeat loses the campaign. When they press on after a win, every
 //! explorer still standing makes a vitality roll to heal normal wounds, then goes into the next
 //! encounter with the wounds left. An explorer removed during an encounter is out until the
 //! party is back at Precipice (precipice.rs). Pure; table.rs deals each encounter.
 
 use serde::{Deserialize, Serialize};
 
-use crate::encounter::{Encounter, Member, stats};
+use crate::encounter::{Encounter, Kind, Member, stats};
 use crate::rng::Rng;
 
 /// A vitality die heals one normal wound on this face or higher.
@@ -21,9 +21,11 @@ pub struct Expedition {
     pub recovery: Vec<VitalityRoll>,
     /// The whole party as it went into the encounter now being played, removed members too.
     pub party: Vec<Member>,
+    /// Everyone who died earlier in the campaign.
+    pub dead: Vec<Kind>,
 }
 
-/// One explorer's vitality roll between two encounters.
+/// One explorer's vitality roll, made before the next encounter or on the return to Precipice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VitalityRoll {
     pub explorer: String,
@@ -32,6 +34,21 @@ pub struct VitalityRoll {
 }
 
 impl VitalityRoll {
+    /// `member` rolls their vitality dice and heals.
+    pub fn make(member: &mut Member, rng: &mut impl Rng) -> VitalityRoll {
+        let s = stats(member.kind);
+        let count = s.vitality_dice().expect("an explorer has vitality dice");
+        let dice: Vec<u8> = (0..count).map(|_| rng.d6()).collect();
+        let heals = dice.iter().filter(|&&d| d >= VITALITY_HEALS_ON).count();
+        let healed = heals.min(member.wounds.normal);
+        member.wounds.normal -= healed;
+        VitalityRoll {
+            explorer: s.name.to_string(),
+            dice,
+            healed,
+        }
+    }
+
     /// The roll for the log, such as "Janus Draik's vitality roll: 5. 1 wound healed."
     pub fn line(&self) -> String {
         let faces: Vec<String> = self.dice.iter().map(u8::to_string).collect();
@@ -49,11 +66,12 @@ impl VitalityRoll {
 }
 
 impl Expedition {
-    pub fn begin(party: Vec<Member>) -> Expedition {
+    pub fn begin(party: Vec<Member>, dead: Vec<Kind>) -> Expedition {
         Expedition {
             cleared: 0,
             recovery: Vec::new(),
             party,
+            dead,
         }
     }
 
@@ -84,25 +102,14 @@ impl Expedition {
     /// The expedition one encounter on after `won`, an encounter the party won: the explorers
     /// still standing keep what their vitality rolls leave of their wounds.
     pub fn press_on(&self, won: &Encounter, rng: &mut impl Rng) -> Expedition {
-        let mut recovery = Vec::new();
         let mut party = self.party_after(won);
-        for member in party.iter_mut().filter(|m| !m.removed) {
-            let s = stats(member.kind);
-            let count = s.vitality_dice().expect("an explorer has vitality dice");
-            let dice: Vec<u8> = (0..count).map(|_| rng.d6()).collect();
-            let heals = dice.iter().filter(|&&d| d >= VITALITY_HEALS_ON).count();
-            let healed = heals.min(member.wounds.normal);
-            member.wounds.normal -= healed;
-            recovery.push(VitalityRoll {
-                explorer: s.name.to_string(),
-                dice,
-                healed,
-            });
-        }
+        let standing = party.iter_mut().filter(|m| !m.removed);
+        let recovery = standing.map(|m| VitalityRoll::make(m, rng)).collect();
         Expedition {
             cleared: self.cleared + 1,
             recovery,
             party,
+            dead: self.dead.clone(),
         }
     }
 }
@@ -110,7 +117,7 @@ impl Expedition {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encounter::{Kind, Pack, Unit, Wounds};
+    use crate::encounter::{Pack, Unit, Wounds};
     use crate::enemy_turn::testing::{h, hurt, line_board};
     use crate::rng::doubles::Script;
 
@@ -137,7 +144,7 @@ mod tests {
             encounter.fallen.push(unit);
         }
         encounter.end(crate::stats::Ending::Victory);
-        (Expedition::begin(party), encounter)
+        (Expedition::begin(party, Vec::new()), encounter)
     }
 
     /// The d6 faces each explorer rolls, in order, as `Script` values.

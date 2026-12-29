@@ -18,6 +18,7 @@ pub struct PrecipiceLayout {
     /// Left end of the hint's baseline, beside the begin button. `None` on a phone, which has no
     /// keys to hint at.
     pub hint: Option<Vec2>,
+    pub is_phone: bool,
     pub sizes: Sizes,
 }
 
@@ -58,6 +59,7 @@ impl PrecipiceLayout {
             visitors: std::array::from_fn(|i| rect(i as f32 * 283.0, 210.0, 271.0, 220.0)),
             begin: rect(860.0, 460.0, 260.0, 54.0),
             hint: Some(vec2(left, top + 493.0 * s)),
+            is_phone: false,
             sizes: Sizes {
                 title: 42.0 * s,
                 inset: 12.0 * s,
@@ -80,7 +82,7 @@ impl PrecipiceLayout {
         let (m, gap) = (10.0 * s, 8.0 * s);
         let columns = if upright { 2 } else { PARTY_SIZE };
         let card_w = (screen.x - 2.0 * m - (columns - 1) as f32 * gap) / columns as f32;
-        let card_h = if upright { 108.0 } else { 150.0 } * s;
+        let card_h = if upright { 140.0 } else { 150.0 } * s;
         let begin_w = if upright {
             screen.x - 2.0 * m
         } else {
@@ -107,6 +109,7 @@ impl PrecipiceLayout {
                 begin_h,
             ),
             hint: None,
+            is_phone: true,
             sizes: Sizes {
                 title: 26.0 * s,
                 inset: 7.0 * s,

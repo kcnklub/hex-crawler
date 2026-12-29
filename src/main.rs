@@ -48,7 +48,7 @@ mod view;
 mod walls;
 
 use board_model::BoardModel;
-use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, stats};
+use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, UnitId, stats};
 use hooks::{FirstScreen, TableHooks};
 use hud::{
     ABILITY_KEYS, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit, HudLayout, LogFeed,
@@ -557,6 +557,7 @@ async fn run_table(
         let hud = HudLayout::for_input(screen, pointer.touching(), reading);
         let mut step = None;
         let mut take_over = false;
+        let mut replacement = None;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
@@ -584,8 +585,14 @@ async fn run_table(
                 let layout = PrecipiceLayout::new(hud.screen, hud.is_phone());
                 let on_begin = layout.begin.contains(cursor);
                 let begin = clicked && on_begin || is_key_pressed(KeyCode::Enter);
-                step = (at.control == Control::You && begin).then_some(Step::Begin);
-                draw_precipice(&at, &layout, on_begin, art, fonts);
+                step = (at.control == Control::You && begin).then_some(at.table.steps()[0]);
+                let hovered = layout.visitors.iter().position(|v| v.contains(cursor));
+                if let Some(visitor) = hovered.filter(|_| clicked)
+                    && let Some(kind) = at.next_replacement(visitor)
+                {
+                    replacement = Some((visitor as UnitId + 1, kind));
+                }
+                draw_precipice(&at, &layout, on_begin, hovered, art, fonts);
                 precipice_frames += 1;
                 if let Some(path) = &hooks.shot
                     && precipice_frames == hooks::SHOT_FRAME
@@ -708,10 +715,14 @@ async fn run_table(
                 if let (Phase::Over(finished), Phase::Over(_)) =
                     (&encounter.phase, &drawn_encounter.phase)
                 {
-                    step = [(KeyCode::R, Step::PressOn), (KeyCode::P, Step::Return)]
-                        .into_iter()
-                        .find(|&(key, step)| is_key_pressed(key) && steps.contains(&step))
-                        .map(|(_, step)| step);
+                    step = [
+                        (KeyCode::R, Step::PressOn),
+                        (KeyCode::P, Step::Return),
+                        (KeyCode::N, Step::NewCampaign),
+                    ]
+                    .into_iter()
+                    .find(|&(key, step)| is_key_pressed(key) && steps.contains(&step))
+                    .map(|(_, step)| step);
                     let rounds = finished.summary.rounds.len();
                     end_hover = hud
                         .end_hit(end, finished, steps, cursor)
@@ -871,6 +882,9 @@ async fn run_table(
         }
         if take_over {
             session.take_over();
+        }
+        if let Some((unit, kind)) = replacement {
+            session.replace(unit, kind);
         }
         if let Some(step) = step {
             session.take(step);

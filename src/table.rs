@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::encounter::{Encounter, LineKind, LogLine, Member, Phase, UnitId};
+use crate::encounter::{Encounter, Kind, LineKind, LogLine, Member, Phase, UnitId};
 use crate::expedition::Expedition;
 use crate::precipice::Precipice;
 use crate::rng::Rng;
@@ -69,8 +69,10 @@ pub enum Step {
     Begin,
     /// After a victory: go on to the expedition's next encounter.
     PressOn,
-    /// After a victory or a defeat: end the expedition at Precipice.
+    /// After a victory: end the expedition at Precipice.
     Return,
+    /// After the campaign is lost, by a defeat or at Precipice: start over with new explorers.
+    NewCampaign,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,17 +209,19 @@ impl Table {
     /// The steps the host can take now, the main one first. None while an encounter is on.
     pub fn steps(&self) -> &'static [Step] {
         match &self.place {
+            Place::Precipice(precipice) if precipice.is_lost() => &[Step::NewCampaign],
             Place::Lobby | Place::Precipice(_) => &[Step::Begin],
             Place::Encounter(deal) => match deal.encounter.outcome() {
                 Some(Ending::Victory) => &[Step::PressOn, Step::Return],
-                Some(Ending::Defeat) => &[Step::Return],
+                Some(Ending::Defeat) => &[Step::NewCampaign],
                 None => &[],
             },
         }
     }
 
     /// Moves the table on by `step`, or does nothing when it is not one of `steps`.
-    /// Disconnected players are dropped first. An expedition from the lobby deals `party`.
+    /// Disconnected players are dropped first. A new campaign deals `party`, and so does
+    /// beginning from the lobby.
     ///
     /// Beginning an expedition and returning to Precipice each deal the explorers to the players
     /// in join order, round-robin. Pressing on keeps every explorer with their player, and deals
@@ -232,19 +236,21 @@ impl Table {
                 let next = d.expedition.press_on(&d.encounter, rng);
                 self.encounter_of(next, d.seats, rng)
             }
-            (Place::Encounter(d), _) => {
-                let won = d.encounter.outcome() == Some(Ending::Victory);
-                let cleared = d.expedition.cleared + u32::from(won);
+            (Place::Encounter(d), Step::Return) => {
+                let cleared = d.expedition.cleared + 1;
                 let party = d.expedition.party_after(&d.encounter);
                 let seats = self.seats(party.len(), &BTreeMap::new());
-                Place::Precipice(Precipice::arrive(party, cleared, seats, rng))
+                let dead = d.expedition.dead;
+                Place::Precipice(Precipice::arrive(party, dead, cleared, seats, rng))
             }
-            (Place::Precipice(precipice), _) => {
-                self.encounter_of(Expedition::begin(precipice.party()), BTreeMap::new(), rng)
+            (Place::Precipice(precipice), Step::Begin) => {
+                let expedition = Expedition::begin(precipice.party(), precipice.dead);
+                self.encounter_of(expedition, BTreeMap::new(), rng)
             }
-            (Place::Lobby, _) => {
+            _ => {
                 let party = Member::fresh(party, rng);
-                self.encounter_of(Expedition::begin(party), BTreeMap::new(), rng)
+                let expedition = Expedition::begin(party, Vec::new());
+                self.encounter_of(expedition, BTreeMap::new(), rng)
             }
         };
     }
@@ -360,6 +366,26 @@ impl Table {
     /// Whether the host applies a command from `sender` sent for the activation `stamp`.
     pub fn accepts(&self, sender: &str, stamp: Stamp) -> bool {
         self.controller() == Some(sender) && self.stamp() == Some(stamp)
+    }
+
+    /// Whether `name` acts for the explorer in place `unit` at Precipice: the player who plays
+    /// them, or the host while that player is away.
+    pub fn may_act_for(&self, name: &str, unit: UnitId) -> bool {
+        let owner = self.precipice().and_then(|p| p.seats.get(&unit));
+        owner.is_some_and(|owner| match self.is_connected(owner) {
+            true => owner == name,
+            false => name == self.host(),
+        })
+    }
+
+    /// `name` chooses `kind` to replace the explorer who died in place `unit`. Does nothing when
+    /// they may not or `kind` cannot.
+    pub fn replace(&mut self, name: &str, unit: UnitId, kind: Kind) {
+        if self.may_act_for(name, unit)
+            && let Place::Precipice(precipice) = &mut self.place
+        {
+            precipice.replace(unit, kind);
+        }
     }
 
     fn is_connected(&self, name: &str) -> bool {
@@ -535,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn a_win_offers_going_on_or_home_and_a_defeat_only_home() {
+    fn a_win_offers_going_on_or_home_and_a_defeat_only_a_new_campaign() {
         let mut table = table_of(&["host"]);
         assert_eq!(table.steps(), [Step::Begin]);
         begin(&mut table, 1);
@@ -546,48 +572,112 @@ mod tests {
         encounter(&mut table).end(Ending::Victory);
         assert_eq!(table.steps(), [Step::PressOn, Step::Return]);
         encounter(&mut table).end(Ending::Defeat);
-        assert_eq!(table.steps(), [Step::Return]);
-        table.take(Step::PressOn, Party::Random, &mut Lcg(1));
-        assert_eq!(table.deal().unwrap().number, 1, "no pressing on after one");
+        assert_eq!(table.steps(), [Step::NewCampaign]);
+        for step in [Step::PressOn, Step::Return] {
+            table.take(step, Party::Random, &mut Lcg(1));
+            assert_eq!(table.deal().unwrap().number, 1, "no {step:?} after one");
+        }
     }
 
     #[test]
-    fn the_party_comes_home_heals_and_sets_out_again_with_its_archeotech() {
-        for (outcome, cleared) in [(Ending::Victory, 1), (Ending::Defeat, 0)] {
-            let mut table = table_of(&["host", "a"]);
-            begin(&mut table, 1);
-            let names: Vec<&str> = party(&table).iter().map(|p| p.0).collect();
-            let fought = encounter(&mut table);
-            fought.units[0].health = Health::Explorer(Wounds {
-                normal: 1,
-                grievous: 2,
-            });
-            fought.packs.get_mut(&1).unwrap().archeotech = 4;
-            fought.packs.get_mut(&2).unwrap().archeotech = 7;
-            remove(fought, 2);
-            finish(&mut table, outcome, Step::Return, 5);
+    fn the_party_comes_home_and_sets_out_again_with_its_wounds_and_archeotech() {
+        let mut table = table_of(&["host", "a"]);
+        begin(&mut table, 1);
+        let names: Vec<&str> = party(&table).iter().map(|p| p.0).collect();
+        let fought = encounter(&mut table);
+        fought.units[0].health = Health::Explorer(Wounds {
+            normal: 2,
+            grievous: 2,
+        });
+        let max_wounds = stats(fought.unit(2).unwrap().kind).max_wounds();
+        fought.packs.get_mut(&1).unwrap().archeotech = 4;
+        fought.packs.get_mut(&2).unwrap().archeotech = 7;
+        remove(fought, 2);
+        fought.end(Ending::Victory);
+        // A 5 heals one of the first explorer's wounds. The second lives, as nobody dies with
+        // no grievous wounds, and heals nothing on a 1.
+        table.take(Step::Return, Party::Random, &mut Script(vec![4, 0, 0]));
 
-            let precipice = table.precipice().expect("home");
-            assert_eq!(precipice.cleared, cleared);
-            assert_eq!(
-                precipice.seats[&2], "a",
-                "the removed explorer is a's again"
-            );
-            assert_eq!(table.controller(), Some("host"));
-            assert_eq!(table.steps(), [Step::Begin]);
+        let precipice = table.precipice().expect("home");
+        assert_eq!(precipice.cleared, 1);
+        assert_eq!(precipice.seats[&2], "a", "the removed one is a's again");
+        assert_eq!(table.controller(), Some("host"));
+        assert_eq!(table.steps(), [Step::Begin]);
 
-            begin(&mut table, 6);
-            let deal = table.deal().unwrap();
-            assert_eq!(deal.number, 2);
-            assert_eq!(deal.expedition.encounter_number(), 1);
-            assert_eq!(deal.encounter.log[0].text, "Encounter 1");
-            let unhurt: Vec<_> = names.iter().map(|&n| (n, 0, 0)).collect();
-            assert_eq!(party(&table), unhurt, "the same four, healed");
-            let found: Vec<u32> = (deal.encounter.packs.values())
-                .map(|p| p.archeotech)
-                .collect();
-            assert_eq!(found, [4, 7, 0, 0]);
+        begin(&mut table, 6);
+        let deal = table.deal().unwrap();
+        assert_eq!(deal.number, 2);
+        assert_eq!(deal.expedition.encounter_number(), 1);
+        assert_eq!(deal.encounter.log[0].text, "Encounter 1");
+        let wounds = [(1, 2), (max_wounds, 0), (0, 0), (0, 0)];
+        let expected: Vec<_> = names
+            .iter()
+            .zip(wounds)
+            .map(|(&n, w)| (n, w.0, w.1))
+            .collect();
+        assert_eq!(party(&table), expected, "the same four, still wounded");
+        let found: Vec<u32> = (deal.encounter.packs.values())
+            .map(|p| p.archeotech)
+            .collect();
+        assert_eq!(found, [4, 7, 0, 0]);
+    }
+
+    /// Kills explorer `id` with grievous wounds, wins and goes to Precipice, where they roll a 1.
+    fn come_home_without(table: &mut Table, id: UnitId) {
+        let fought = encounter(table);
+        while fought.unit(id).is_some() {
+            let enemies = |u: &&crate::encounter::Unit| stats(u.kind).side() == Side::Enemies;
+            let by = fought.units.iter().find(enemies).unwrap().id;
+            fought.wound(id, Wound::Grievous, by);
         }
+        fought.end(Ending::Victory);
+        table.take(Step::Return, Party::Random, &mut Script(vec![]));
+    }
+
+    #[test]
+    fn only_the_dead_explorers_player_chooses_a_replacement_or_the_host_while_they_are_away() {
+        let mut table = table_of(&["host", "a"]);
+        begin(&mut table, 1);
+        come_home_without(&mut table, 2);
+        let here = |table: &Table| table.precipice().unwrap().visitors[1].member.kind;
+        let next = |table: &Table| table.precipice().unwrap().next_replacement(2).unwrap();
+        let (first, second) = (here(&table), next(&table));
+        table.replace("host", 2, second);
+        assert_eq!(here(&table), first, "a plays them");
+        table.replace("a", 2, second);
+        assert_eq!(here(&table), second);
+        table.drop_player("a");
+        let third = next(&table);
+        table.replace("host", 2, third);
+        assert_eq!(here(&table), third);
+
+        begin(&mut table, 3);
+        assert_eq!(party(&table)[1].0, stats(third).name);
+    }
+
+    #[test]
+    fn the_dead_stay_dead_until_the_fourth_death_loses_the_campaign() {
+        let mut table = table_of(&["host"]);
+        begin(&mut table, 1);
+        let mut dead = Vec::new();
+        for deaths in 1..=4 {
+            dead.push(party(&table)[0].0);
+            come_home_without(&mut table, 1);
+            let lost = deaths == 4;
+            assert_eq!(table.precipice().unwrap().is_lost(), lost, "{deaths} dead");
+            if !lost {
+                assert_eq!(table.steps(), [Step::Begin]);
+                begin(&mut table, deaths);
+                assert!(party(&table).iter().all(|p| !dead.contains(&p.0)));
+            }
+        }
+        assert_eq!(table.steps(), [Step::NewCampaign]);
+        begin(&mut table, 9);
+        assert!(table.deal().is_none(), "no expedition without a full party");
+        table.take(Step::NewCampaign, Party::Random, &mut Lcg(9));
+        let deal = table.deal().unwrap();
+        assert!(deal.expedition.dead.is_empty());
+        assert!(party(&table).iter().all(|p| (p.1, p.2) == (0, 0)));
     }
 
     #[test]
@@ -695,7 +785,7 @@ mod tests {
         let mut table = table_of(&["host", "a", "b"]);
         begin(&mut table, 1);
         table.drop_player("a");
-        finish(&mut table, Ending::Defeat, Step::Return, 2);
+        finish(&mut table, Ending::Victory, Step::Return, 2);
         begin(&mut table, 3);
         let names: Vec<&str> = table.players().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["host", "b"]);

@@ -320,15 +320,18 @@ fn play_sample_rounds(encounter: &mut Encounter, outcome: Ending) {
     encounter.end(outcome);
 }
 
-/// For `HEX_CRAWLER_SCREEN=precipice`: the solo party wins its encounter, with the second
-/// explorer removed by grievous wounds, and goes to Precipice.
+/// For `HEX_CRAWLER_SCREEN=precipice`: the solo party wins its encounter, with the first
+/// explorer wounded and the second removed by grievous wounds, and goes to Precipice.
 pub fn come_home(session: &mut Session) {
     let Some(encounter) = session.solo_encounter_mut() else {
         return;
     };
-    let hurt = encounter.explorers()[1];
+    let (wounded, hurt) = (encounter.explorers()[0], encounter.explorers()[1]);
     let enemy = |u: &&Unit| stats(u.kind).side() == Side::Enemies;
     let by = encounter.units.iter().find(enemy).expect("an enemy").id;
+    for wound in [Wound::Normal, Wound::Normal, Wound::Grievous] {
+        encounter.wound(wounded, wound, by);
+    }
     while encounter.unit(hurt).is_some() {
         encounter.wound(hurt, Wound::Grievous, by);
     }

@@ -17,7 +17,7 @@ use crate::attack::{Dice, Outcome};
 use crate::effects::{Blow, EffectLight};
 use crate::encounter::{
     AbilityUse, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip, Throw, Turn,
-    Unit, UnitId, stats,
+    Unit, UnitId, Wounds, stats,
 };
 use crate::enemy::{CARDS, Card};
 use crate::enemy_sheet::Sheet;
@@ -1419,7 +1419,10 @@ fn end_lines(play: &Play, outcome: Ending) -> [String; 3] {
     } = play.deal;
     let summary = match outcome {
         Ending::Victory => format!("Encounter {} cleared", expedition.encounter_number()),
-        Ending::Defeat => expedition_over(expedition.cleared),
+        Ending::Defeat => {
+            let cleared = count(expedition.cleared, "encounter");
+            format!("Campaign lost: {cleared} cleared this expedition")
+        }
     };
     let finds: Vec<String> = (encounter.finds.iter())
         .filter_map(|f| Some((encounter.unit(f.unit)?.kind, f.worth)))
@@ -1430,10 +1433,8 @@ fn end_lines(play: &Play, outcome: Ending) -> [String; 3] {
         false => format!("Archeotech: {}", finds.join(", ")),
     };
     let next = match (play.control, outcome) {
-        (Control::You, Ending::Victory) => {
-            "Press on with your wounds, or go home to heal?".to_string()
-        }
-        (Control::You, Ending::Defeat) => "The party is carried home to Precipice".to_string(),
+        (Control::You, Ending::Victory) => "Press on, or take the party home?".to_string(),
+        (Control::You, Ending::Defeat) => "Every explorer has fallen".to_string(),
         _ => format!("Waiting for {}", play.table.host()),
     };
     [summary, finds, next]
@@ -1451,6 +1452,7 @@ fn step_label(step: Step) -> (&'static str, &'static str) {
         Step::Begin => ("Enter", "Begin expedition"),
         Step::PressOn => ("R", "Press on"),
         Step::Return => ("P", "Go to Precipice"),
+        Step::NewCampaign => ("N", "New campaign"),
     }
 }
 
@@ -4504,61 +4506,76 @@ fn recovery_line(roll: &RecoveryRoll, visitor: &Visitor) -> String {
         roll: face,
         grievous,
     } = roll;
-    let against = count(*grievous as u64, "grievous wound");
+    let rolled = format!("rolled {face} against {grievous} grievous");
+    let first = explorer.split(' ').next().unwrap_or(explorer);
     match roll.died() {
-        true => format!(
-            "{explorer} rolled {face} against {against} and died. {} joins.",
-            stats(visitor.member.kind).name
-        ),
-        false => format!("Rolled {face} against {against} and recovered."),
+        true if stats(visitor.member.kind).name == explorer => {
+            format!("{first} {rolled} and died. Nobody is left to replace them.")
+        }
+        true => format!("{first} {rolled} and died."),
+        false => format!("{first} {rolled} and lived."),
     }
 }
 
+/// An explorer's wounds in words, as in "Wounds: 1 normal, 2 grievous".
+fn wounds_line(wounds: Wounds) -> String {
+    match (wounds.normal, wounds.grievous) {
+        (0, 0) => "No wounds".to_string(),
+        (n, 0) => format!("Wounds: {n} normal"),
+        (0, g) => format!("Wounds: {g} grievous"),
+        (n, g) => format!("Wounds: {n} normal, {g} grievous"),
+    }
+}
+
+/// The Precipice screen. `hovered` is the explorer under the cursor, from 0.
 pub fn draw_precipice(
     at: &AtPrecipice,
     layout: &PrecipiceLayout,
     begin_lit: bool,
+    hovered: Option<usize>,
     art: &Art,
     fonts: &Fonts,
 ) {
     let (s, sizes) = (layout.scale, layout.sizes);
     let t = layout.title;
-    draw_text_in(
-        &fonts.display,
-        "Precipice",
-        t.x,
-        t.y,
-        sizes.title,
-        PARCHMENT,
-    );
-    let sub = format!(
-        "{}. Every wound is healed.",
-        expedition_over(at.precipice.cleared)
-    );
+    let (title, color) = match at.precipice.is_lost() {
+        true => ("Campaign lost", CRIMSON_TEXT),
+        false => ("Precipice", PARCHMENT),
+    };
+    draw_text_in(&fonts.display, title, t.x, t.y, sizes.title, color);
+    let sub = expedition_over(at.precipice.cleared);
     let (x, y) = (layout.subtitle.x, layout.subtitle.y);
     draw_text_in(&fonts.body, &sub, x, y, sizes.text, MUTED);
     let shared = at.table.players().len() > 1;
-    for ((visitor, player), &card) in (at
-        .precipice
-        .visitors
-        .iter()
-        .zip(at.precipice.seats.values()))
-    .zip(&layout.visitors)
+    let visitors = at.precipice.visitors.iter();
+    for (i, ((visitor, player), &card)) in (visitors
+        .zip(at.precipice.seats.values())
+        .zip(&layout.visitors))
+    .enumerate()
     {
         let player = match shared {
             true if player == at.me => Some("you"),
             true => Some(player.as_str()),
             false => None,
         };
-        draw_visitor(visitor, player, card, sizes, art, fonts, s);
+        let can_replace = at.next_replacement(i).is_some();
+        let rim = match can_replace && hovered == Some(i) {
+            true => GOLD,
+            false => BRASS,
+        };
+        draw_visitor(visitor, player, can_replace, card, layout, rim, art, fonts);
     }
+    let lost = at.precipice.is_lost();
     if let Some(at) = layout.hint {
-        let hint = "Unspent archeotech stays with its explorer. Esc leaves the table.";
+        let hint = match lost {
+            true => "Esc leaves the table.",
+            false => "Unspent archeotech stays with its explorer. Esc leaves the table.",
+        };
         draw_text_in(&fonts.body, hint, at.x, at.y, sizes.text, MUTED);
     }
     match at.control {
         Control::You => {
-            let (_, label) = step_label(Step::Begin);
+            let (_, label) = step_label(at.table.steps()[0]);
             draw_button(layout.begin, label, begin_lit, ButtonKind::Gold, fonts, s);
         }
         _ => {
@@ -4568,22 +4585,25 @@ pub fn draw_precipice(
     }
 }
 
-/// One explorer at Precipice: who they are, who plays them, their archeotech and how they came
-/// back.
+/// One explorer at Precipice: who they are, who plays them, their archeotech, their wounds and
+/// the rolls they made. `can_replace` when a click brings in someone else.
+#[allow(clippy::too_many_arguments)]
 fn draw_visitor(
     visitor: &Visitor,
     player: Option<&str>,
+    can_replace: bool,
     card: Rect,
-    sizes: Sizes,
+    layout: &PrecipiceLayout,
+    rim: Color,
     art: &Art,
     fonts: &Fonts,
-    s: f32,
 ) {
+    let (s, sizes) = (layout.scale, layout.sizes);
     let kind = visitor.member.kind;
     let rad = 7.0 * s;
     shadow(card, rad, s);
     fill_round(card, rad, faded(FELT, 0.95));
-    stroke_round(card, rad, 1.5 * s, BRASS);
+    stroke_round(card, rad, 1.5 * s, rim);
     let Sizes { inset, text, .. } = sizes;
     let pic = Rect::new(
         card.x + inset,
@@ -4606,20 +4626,59 @@ fn draw_visitor(
     draw_text_in(&fonts.numbers_bold, &worth, x, pic.bottom(), size, GOLD);
     let after = x + text_width_in(&fonts.numbers_bold, &worth, size) + 5.0 * s;
     draw_text_in(&fonts.body, "archeotech", after, pic.bottom(), text, MUTED);
-    let mut y = pic.bottom() + 1.5 * text;
-    let mut paragraph = |line: &str, color: Color, max_rows: usize| {
-        let (rows, size) = fit_rows(&fonts.body, line, card.w - 2.0 * inset, text, max_rows);
-        for row in &rows {
-            draw_text_in(&fonts.body, row, card.x + inset, y, size, color);
-            y += 1.2 * text;
-        }
-    };
+    let mut notes: Vec<(String, Color)> = Vec::new();
     if let Some(player) = player {
-        paragraph(&format!("Played by {player}"), MUTED, 1);
+        notes.push((format!("Played by {player}"), MUTED));
+    }
+    if can_replace {
+        let click = if layout.is_phone { "Tap" } else { "Click" };
+        notes.push((format!("{click} for someone else."), GOLD));
     }
     if let Some(roll) = &visitor.recovery {
         let color = if roll.died() { CRIMSON_TEXT } else { PARCHMENT };
-        paragraph(&recovery_line(roll, visitor), color, 3);
+        notes.push((recovery_line(roll, visitor), color));
+    }
+    if let Some(roll) = &visitor.vitality {
+        let faces: Vec<String> = roll.dice.iter().map(u8::to_string).collect();
+        let healed = match roll.healed {
+            0 => String::new(),
+            n => format!(", healed {n}"),
+        };
+        let wounds = wounds_line(visitor.member.wounds);
+        let line = format!("Vitality {}{healed}. {wounds}.", faces.join(" "));
+        notes.push((line, PARCHMENT));
+    }
+    let top = pic.bottom() + 0.3 * text;
+    let room = vec2(card.w - 2.0 * inset, card.bottom() - 0.5 * inset - top);
+    let (rows, size) = fit_notes(&fonts.body, &notes, room, text);
+    for (k, (row, color)) in rows.iter().enumerate() {
+        let y = top + (k + 1) as f32 * 1.2 * size;
+        draw_text_in(&fonts.body, row, card.x + inset, y, size, *color);
+    }
+}
+
+/// `notes` wrapped into rows, at `size` or as much smaller as they need to fit `room`. Rows that
+/// do not fit at the smallest size are left out.
+fn fit_notes(
+    font: &Font,
+    notes: &[(String, Color)],
+    room: Vec2,
+    size: f32,
+) -> (Vec<(String, Color)>, f32) {
+    let mut size = size;
+    loop {
+        let mut rows: Vec<(String, Color)> = (notes.iter())
+            .flat_map(|(note, color)| {
+                let rows = wrap(note, room.x, |t| text_width_in(font, t, size));
+                rows.into_iter().map(|r| (r.trim().to_string(), *color))
+            })
+            .collect();
+        let max_rows = (room.y / (1.2 * size)) as usize;
+        if rows.len() <= max_rows || size <= 8.0 {
+            rows.truncate(max_rows);
+            return (rows, size);
+        }
+        size -= 0.5;
     }
 }
 

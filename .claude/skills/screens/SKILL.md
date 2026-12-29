@@ -58,7 +58,7 @@ Each skips the menu into a solo game, except `HEX_CRAWLER_SEED`, `HEX_CRAWLER_FO
 - `HEX_CRAWLER_SCREEN=menu|join|select|lobby|precipice` opens that screen instead of a solo
   game. `join` is the menu with the address box open. `select` has the first two roster
   explorers picked, the second shown in detail. `lobby` hosts on a free port. `precipice` is a
-  solo party home from one win, its second explorer removed and rolled for.
+  solo party home from one win, its first explorer wounded, its second removed and rolled for.
 - `HEX_CRAWLER_DIE=<n>` selects own die n, from 0, once an explorer is active, so the ability
   cards show each one's state.
 - `HEX_CRAWLER_CARD=<n>[,target]` chooses ability card n, from 0, card first once an
