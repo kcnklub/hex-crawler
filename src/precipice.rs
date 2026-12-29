@@ -1,8 +1,8 @@
 //! Precipice, the station the party returns to between expeditions. An explorer removed during
 //! the expedition first makes a recovery roll, and some die. Everyone alive makes a vitality
 //! roll. Explorers who have not died yet replace the dead, and the campaign is lost when there
-//! are too few of them. Pure; table.rs decides when the party arrives and leaves, and who may
-//! choose a replacement.
+//! are too few of them. Then each can spend their archeotech on gear at the market. Pure;
+//! table.rs decides when the party arrives and leaves, and who may choose and buy.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::encounter::{Kind, Member, UnitId, stats};
 use crate::expedition::VitalityRoll;
+use crate::gear::Gear;
 use crate::rng::Rng;
 use crate::roster::ROSTER;
 
@@ -130,6 +131,26 @@ impl Precipice {
         in_roster && !here && !self.dead.contains(&kind)
     }
 
+    /// Whether visitor `id` has the archeotech for `gear` and does not own it yet.
+    pub fn can_buy(&self, id: UnitId, gear: Gear) -> bool {
+        !self.is_lost()
+            && self.visitor(id).is_some_and(|v| {
+                let pack = &v.member.pack;
+                pack.archeotech >= gear.price() && !pack.has(gear)
+            })
+    }
+
+    /// Visitor `id` pays for `gear` with their own archeotech and keeps the change. Does nothing
+    /// when they cannot buy it.
+    pub fn buy(&mut self, id: UnitId, gear: Gear) {
+        if !self.can_buy(id, gear) {
+            return;
+        }
+        let pack = &mut self.visitors[id as usize - 1].member.pack;
+        pack.archeotech -= gear.price();
+        pack.gear.push(gear);
+    }
+
     fn visitor(&self, id: UnitId) -> Option<&Visitor> {
         self.visitors.get((id as usize).checked_sub(1)?)
     }
@@ -155,7 +176,10 @@ mod tests {
         (wounds.into_iter().enumerate())
             .map(|(i, (normal, grievous))| Member {
                 wounds: Wounds { normal, grievous },
-                pack: Pack { archeotech: 5 },
+                pack: Pack {
+                    archeotech: 5,
+                    gear: vec![Gear::ShurikenDiscs],
+                },
                 removed: removed.contains(&i),
                 ..Member::new(explorer(i))
             })
@@ -218,6 +242,28 @@ mod tests {
         visit.replace(2, explorer(6));
         assert_eq!(kinds(&visit), [0, 6, 2, 3].map(explorer));
         assert_eq!(visit.next_replacement(2), Some(explorer(4)), "back around");
+    }
+
+    #[test]
+    fn a_visitor_buys_gear_once_with_their_own_archeotech_and_keeps_the_change() {
+        let mut visit = arrive(party([(0, 0); 4], &[]), &[], &[1, 1, 1, 1]);
+        for v in &mut visit.visitors {
+            v.member.pack.gear.clear();
+        }
+        let pack = |visit: &Precipice, id: usize| visit.visitors[id - 1].member.pack.clone();
+        visit.buy(2, Gear::ReflexEnhancer);
+        assert_eq!(pack(&visit, 2).archeotech, 5, "7 is more than they have");
+        visit.buy(2, Gear::ShurikenDiscs);
+        assert_eq!(pack(&visit, 2).archeotech, 2);
+        assert_eq!(pack(&visit, 2).gear, [Gear::ShurikenDiscs]);
+        assert_eq!(pack(&visit, 1).archeotech, 5, "nobody else pays");
+
+        visit.visitors[1].member.pack.archeotech = 9;
+        visit.buy(2, Gear::ShurikenDiscs);
+        assert_eq!(pack(&visit, 2).archeotech, 9, "they have the discs");
+        visit.buy(0, Gear::ShurikenDiscs);
+        visit.buy(5, Gear::ShurikenDiscs);
+        assert_eq!(visit.party().len(), 4, "nobody is visitor 0 or 5");
     }
 
     #[test]

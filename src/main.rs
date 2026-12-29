@@ -20,6 +20,7 @@ mod enemy_sheet;
 mod enemy_turn;
 mod expedition;
 mod floor;
+mod gear;
 mod hex;
 mod hooks;
 mod hud;
@@ -48,7 +49,8 @@ mod view;
 mod walls;
 
 use board_model::BoardModel;
-use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, UnitId, stats};
+use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, UnitId};
+use gear::WARES;
 use hooks::{FirstScreen, TableHooks};
 use hud::{
     ABILITY_KEYS, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit, HudLayout, LogFeed,
@@ -60,7 +62,7 @@ use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PickFor, SelectLayout,
     Start, default_name, parse_args,
 };
-use precipice_layout::PrecipiceLayout;
+use precipice_layout::{PrecipiceHit, PrecipiceLayout};
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_close_up, draw_cursor_label, draw_hud,
     draw_lobby, draw_menu, draw_nameplates, draw_precipice, draw_select, draw_waiting, draw_world,
@@ -502,6 +504,8 @@ async fn run_table(
     let mut play_frames = 0;
     let mut lobby_frames = 0;
     let mut precipice_frames = 0;
+    // The explorer clicked at Precipice, from 0, to buy for.
+    let mut buyer = None;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
@@ -558,6 +562,7 @@ async fn run_table(
         let mut step = None;
         let mut take_over = false;
         let mut replacement = None;
+        let mut bought = None;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
@@ -583,16 +588,19 @@ async fn run_table(
             Screen::Precipice(at) => {
                 draw_backdrop(scenery, hud.screen, get_time());
                 let layout = PrecipiceLayout::new(hud.screen, hud.is_phone());
-                let on_begin = layout.begin.contains(cursor);
-                let begin = clicked && on_begin || is_key_pressed(KeyCode::Enter);
+                let hover = layout.hit(cursor);
+                let click = hover.filter(|_| clicked);
+                let begin = click == Some(PrecipiceHit::Begin) || is_key_pressed(KeyCode::Enter);
                 step = (at.control == Control::You && begin).then_some(at.table.steps()[0]);
-                let hovered = layout.visitors.iter().position(|v| v.contains(cursor));
-                if let Some(visitor) = hovered.filter(|_| clicked)
-                    && let Some(kind) = at.next_replacement(visitor)
-                {
-                    replacement = Some((visitor as UnitId + 1, kind));
+                if let Some(PrecipiceHit::Visitor(visitor)) = click {
+                    buyer = Some(visitor);
+                    let next = at.next_replacement(visitor);
+                    replacement = next.map(|kind| (visitor as UnitId + 1, kind));
                 }
-                draw_precipice(&at, &layout, on_begin, hovered, art, fonts);
+                if let (Some(PrecipiceHit::Buy(ware)), Some(buyer)) = (click, at.buyer(buyer)) {
+                    bought = Some((buyer as UnitId + 1, WARES[ware]));
+                }
+                draw_precipice(&at, &layout, at.buyer(buyer), hover, art, fonts);
                 precipice_frames += 1;
                 if let Some(path) = &hooks.shot
                     && precipice_frames == hooks::SHOT_FRAME
@@ -648,8 +656,7 @@ async fn run_table(
                     .filter(|_| yours);
                 let states = ability_states(encounter, &encounter.uses(), pick, hovered_card);
                 let cards = (drawn_encounter.shown_explorer())
-                    .and_then(|e| stats(e.kind).loadout())
-                    .map_or(0, |l| l.abilities().len());
+                    .map_or(0, |e| drawn_encounter.hand_of(e).len());
                 let raise = hud.raised_cards(cards, &states, hovered_card);
                 // A screenshot is taken a few frames in, too soon for a card to finish rising.
                 match hooks.shot {
@@ -885,6 +892,9 @@ async fn run_table(
         }
         if let Some((unit, kind)) = replacement {
             session.replace(unit, kind);
+        }
+        if let Some((unit, gear)) = bought {
+            session.buy(unit, gear);
         }
         if let Some(step) = step {
             session.take(step);

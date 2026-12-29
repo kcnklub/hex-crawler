@@ -22,6 +22,7 @@ use crate::encounter::{
 use crate::enemy::{CARDS, Card};
 use crate::enemy_sheet::Sheet;
 use crate::floor::FLOOR_TOP;
+use crate::gear::WARES;
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FACE_W, HandCards, HudHit, HudLayout,
     LogFeed, LogScroll, StatsLayout, StatsPage, TakeOverBanner, TextSpot, ability_states,
@@ -34,7 +35,7 @@ use crate::menu::{
 };
 use crate::phone_hud::{STATS_COUNTS, STATS_FACES};
 use crate::precipice::{RecoveryRoll, Visitor};
-use crate::precipice_layout::{PrecipiceLayout, Sizes};
+use crate::precipice_layout::{PrecipiceHit, PrecipiceLayout, Sizes, WareTile};
 use crate::rng::mixed;
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
 use crate::round_banner;
@@ -279,14 +280,12 @@ pub fn draw_world(
     scenery.sky.draw(view);
 
     // Translucent pass. One mark per target, in the colour of the ability a plain click uses.
-    let abilities = encounter
-        .active_loadout()
-        .map_or(&[][..], |l| l.abilities());
+    let hand = encounter.active_hand();
     let mut marked = HashSet::new();
     let marks: Vec<(Target, Color)> = uses
         .iter()
         .filter(|u| marked.insert(u.target))
-        .map(|u| (u.target, hint_color(abilities[u.ability].effect)))
+        .map(|u| (u.target, hint_color(hand[u.ability].ability.effect)))
         .collect();
     for &(target, color) in &marks {
         if let Target::Hex(h) = target {
@@ -1794,7 +1793,7 @@ fn draw_help(help: Rect, fonts: &Fonts, s: f32) {
     let items = [
         ("1-4", "dice"),
         ("Space", "end turn"),
-        ("Z-B", "hold for another ability"),
+        ("Z-N", "hold for another ability"),
         ("RMB", "orbit"),
     ];
     let size = 13.0 * s;
@@ -1882,10 +1881,10 @@ fn draw_hand(
     let acting = encounter.active_unit() == Some(explorer.id);
     draw_medallion(explorer, hud, art, fonts, acting);
     draw_dice(encounter, hud, fonts);
-    let Some(loadout) = stats(explorer.kind).loadout() else {
-        return;
-    };
-    let facts = loadout.facts();
+    let hand = encounter.hand_of(explorer);
+    let facts: Vec<Facts> = (hand.iter().enumerate())
+        .map(|(slot, card)| card.facts(slot))
+        .collect();
     let states = ability_states(encounter, &encounter.uses(), pick, hovered_card);
     let cards = hud.ability_cards();
     for (i, (f, rect)) in facts.iter().zip(cards).enumerate() {
@@ -1899,8 +1898,8 @@ fn draw_hand(
         }
     }
     draw_destiny(encounter, hud, fonts);
-    if let HandCards::Plaques { slots, facts: room } = hud.cards {
-        for &slot in &slots[facts.len()..] {
+    if let HandCards::Plaques { grid, facts: room } = hud.cards {
+        for &slot in &grid.places(facts.len()).0[facts.len()..] {
             fill_round(slot, 7.0 * s, FELT_DARK);
             stroke_round(slot, 7.0 * s, 1.0 * s, EDGE);
         }
@@ -2674,7 +2673,9 @@ fn draw_cost_die(at: Rect, cost: Cost, state: AbilityState, fonts: &Fonts, s: f3
     let (face, ink) = match state {
         AbilityState::TooLow => (CRIMSON, PARCHMENT),
         AbilityState::Ready | AbilityState::Chosen => (GOLD, INK),
-        AbilityState::NoDieSelected | AbilityState::NoTarget => (PARCHMENT, INK),
+        AbilityState::NoDieSelected | AbilityState::NoTarget | AbilityState::UsedUp => {
+            (PARCHMENT, INK)
+        }
     };
     let rad = 0.2 * at.w;
     shadow(at, rad, 0.5 * s);
@@ -2728,7 +2729,8 @@ fn draw_card_face(r: Rect, state: AbilityState, spread: f32, s: f32) -> Rect {
     face
 }
 
-/// Dims a card the die cannot pay for and greys one with nothing in reach. Returns the tag
+/// Dims a card the die cannot pay for and greys one that is used up or has nothing in reach.
+/// Returns the tag
 /// that says so, with its fill and ink.
 fn draw_card_shade(r: Rect, state: AbilityState, s: f32) -> Option<(&'static str, Color, Color)> {
     let rad = 7.0 * s;
@@ -2737,9 +2739,13 @@ fn draw_card_shade(r: Rect, state: AbilityState, s: f32) -> Option<(&'static str
             fill_round(r, rad, faded(FELT_DARK, 0.38));
             None
         }
-        AbilityState::NoTarget => {
+        AbilityState::NoTarget | AbilityState::UsedUp => {
             fill_round(r, rad, Color::new(0.35, 0.36, 0.40, 0.3));
-            Some(("NO TARGET", INK, PARCHMENT))
+            let tag = match state {
+                AbilityState::UsedUp => "USED THIS ROUND",
+                _ => "NO TARGET",
+            };
+            Some((tag, INK, PARCHMENT))
         }
         AbilityState::Chosen => Some(("CHOSEN", GOLD, INK)),
         AbilityState::NoDieSelected | AbilityState::Ready => None,
@@ -2829,6 +2835,9 @@ fn draw_ability_rules(room: Rect, f: &Facts, lit: bool, fonts: &Fonts, hud: &Hud
             }
             if a.torrent {
                 lines.push(("hits the whole hex".to_string(), CRIMSON));
+            }
+            if f.once_a_round {
+                lines.push(("once a round".to_string(), INK));
             }
             let damage = format!("dmg {} / {} crit", a.hit_damage, a.crit_damage);
             lines.push((damage, INK));
@@ -2940,6 +2949,10 @@ pub fn draw_ability_card(r: Rect, f: &Facts, state: AbilityState, fonts: &Fonts,
         }
     }
     let foot = face.bottom() - 8.0 * s;
+    if f.once_a_round {
+        let (x, y) = (body.center().x, foot - 20.0 * s);
+        text_centered(&fonts.body_semibold, "once a round", x, y, 11.0 * s, INK);
+    }
     let cap = Rect::new(face.x + pad, foot - 13.0 * s, 17.0 * s, 17.0 * s);
     fill_round(cap, 3.0 * s, INK);
     text_centered(
@@ -4527,12 +4540,12 @@ fn wounds_line(wounds: Wounds) -> String {
     }
 }
 
-/// The Precipice screen. `hovered` is the explorer under the cursor, from 0.
+/// The Precipice screen. `buyer` is the explorer, from 0, whose archeotech a buy spends.
 pub fn draw_precipice(
     at: &AtPrecipice,
     layout: &PrecipiceLayout,
-    begin_lit: bool,
-    hovered: Option<usize>,
+    buyer: Option<usize>,
+    hover: Option<PrecipiceHit>,
     art: &Art,
     fonts: &Fonts,
 ) {
@@ -4558,15 +4571,20 @@ pub fn draw_precipice(
             true => Some(player.as_str()),
             false => None,
         };
-        let can_replace = at.next_replacement(i).is_some();
-        let rim = match can_replace && hovered == Some(i) {
-            true => GOLD,
-            false => BRASS,
+        let rim = match (buyer == Some(i), hover == Some(PrecipiceHit::Visitor(i))) {
+            (true, _) => (GOLD, 3.0),
+            (false, true) if at.may_act_for(i) => (GOLD, 1.5),
+            _ => (BRASS, 1.5),
         };
+        let can_replace = at.next_replacement(i).is_some();
         draw_visitor(visitor, player, can_replace, card, layout, rim, art, fonts);
     }
     let lost = at.precipice.is_lost();
-    if let Some(at) = layout.hint {
+    if !lost {
+        draw_market(at, layout, buyer, hover, fonts);
+    }
+    if !layout.is_phone {
+        let at = layout.hint;
         let hint = match lost {
             true => "Esc leaves the table.",
             false => "Unspent archeotech stays with its explorer. Esc leaves the table.",
@@ -4576,7 +4594,8 @@ pub fn draw_precipice(
     match at.control {
         Control::You => {
             let (_, label) = step_label(at.table.steps()[0]);
-            draw_button(layout.begin, label, begin_lit, ButtonKind::Gold, fonts, s);
+            let lit = hover == Some(PrecipiceHit::Begin);
+            draw_button(layout.begin, label, lit, ButtonKind::Gold, fonts, s);
         }
         _ => {
             let line = format!("Waiting for {}", at.table.host());
@@ -4585,8 +4604,65 @@ pub fn draw_precipice(
     }
 }
 
-/// One explorer at Precipice: who they are, who plays them, their archeotech, their wounds and
-/// the rolls they made. `can_replace` when a click brings in someone else.
+/// The wares, each with what it does and a button that buys it for `buyer`.
+fn draw_market(
+    at: &AtPrecipice,
+    layout: &PrecipiceLayout,
+    buyer: Option<usize>,
+    hover: Option<PrecipiceHit>,
+    fonts: &Fonts,
+) {
+    let (s, sizes) = (layout.scale, layout.sizes);
+    let m = layout.market;
+    draw_text_in(&fonts.display, "Market", m.x, m.y, sizes.market, PARCHMENT);
+    let buying = buyer.map(|b| (b as UnitId + 1, &at.precipice.visitors[b].member));
+    let hint = match (buying, layout.is_phone) {
+        (Some((_, member)), true) => format!(
+            "For {}. Tap another explorer to switch.",
+            stats(member.kind).name
+        ),
+        (Some((_, member)), false) => format!(
+            "Buying for {}. Click another of your explorers to buy for them.",
+            stats(member.kind).name
+        ),
+        (None, _) => "You have no explorer to buy for yet.".to_string(),
+    };
+    let (x, y) = (layout.market_hint.x, layout.market_hint.y);
+    let right = layout.wares.last().map_or(x, |w| w.tile.right());
+    let size = fitted(&fonts.body, &hint, right - x, sizes.text);
+    draw_text_in(&fonts.body, &hint, x, y, size, MUTED);
+    for (i, (ware, WareTile { tile, words, buy })) in
+        WARES.into_iter().zip(&layout.wares).enumerate()
+    {
+        let rad = 7.0 * s;
+        shadow(*tile, rad, s);
+        fill_round(*tile, rad, faded(FELT, 0.95));
+        stroke_round(*tile, rad, 1.0 * s, EDGE);
+        let size = fitted(&fonts.display, ware.name(), words.w, sizes.name);
+        let mut y = words.y + sizes.name;
+        draw_text_in(&fonts.display, ware.name(), words.x, y, size, PARCHMENT);
+        let step = 1.15 * sizes.text;
+        let max_rows = ((words.bottom() - y) / step) as usize;
+        let (rows, size) = fit_rows(&fonts.body, ware.rules(), words.w, sizes.text, max_rows);
+        for row in &rows {
+            y += step;
+            draw_text_in(&fonts.body, row, words.x, y, size, MUTED);
+        }
+        let owned = buying.is_some_and(|(_, m)| m.pack.has(ware));
+        let affordable = buying.is_some_and(|(id, _)| at.precipice.can_buy(id, ware));
+        let (label, kind) = match (owned, affordable) {
+            (true, _) => ("Owned".to_string(), ButtonKind::Off),
+            (false, true) => (format!("Buy for {}", ware.price()), ButtonKind::Plain),
+            (false, false) => (format!("Costs {}", ware.price()), ButtonKind::Off),
+        };
+        let lit = hover == Some(PrecipiceHit::Buy(i));
+        draw_button(*buy, &label, lit, kind, fonts, sizes.buy);
+    }
+}
+
+/// One explorer at Precipice: who they are, who plays them, their archeotech, their wounds, the
+/// rolls they made and the gear they own. `can_replace` when a click brings in someone else.
+/// `rim` is the card's edge colour and width.
 #[allow(clippy::too_many_arguments)]
 fn draw_visitor(
     visitor: &Visitor,
@@ -4594,7 +4670,7 @@ fn draw_visitor(
     can_replace: bool,
     card: Rect,
     layout: &PrecipiceLayout,
-    rim: Color,
+    (rim, rim_width): (Color, f32),
     art: &Art,
     fonts: &Fonts,
 ) {
@@ -4603,7 +4679,7 @@ fn draw_visitor(
     let rad = 7.0 * s;
     shadow(card, rad, s);
     fill_round(card, rad, faded(FELT, 0.95));
-    stroke_round(card, rad, 1.5 * s, rim);
+    stroke_round(card, rad, rim_width * s, rim);
     let Sizes { inset, text, .. } = sizes;
     let pic = Rect::new(
         card.x + inset,
@@ -4647,6 +4723,12 @@ fn draw_visitor(
         let wounds = wounds_line(visitor.member.wounds);
         let line = format!("Vitality {}{healed}. {wounds}.", faces.join(" "));
         notes.push((line, PARCHMENT));
+    }
+    let gear: Vec<&str> = (visitor.member.pack.gear.iter())
+        .map(|g| g.name())
+        .collect();
+    if !gear.is_empty() {
+        notes.push((gear.join(", "), GOLD));
     }
     let top = pic.bottom() + 0.3 * text;
     let room = vec2(card.w - 2.0 * inset, card.bottom() - 0.5 * inset - top);
