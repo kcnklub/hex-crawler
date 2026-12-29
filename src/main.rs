@@ -30,6 +30,8 @@ mod menu;
 mod negavolt;
 mod net;
 mod phone_hud;
+mod precipice;
+mod precipice_layout;
 mod render;
 mod rng;
 mod roster;
@@ -46,7 +48,7 @@ mod view;
 mod walls;
 
 use board_model::BoardModel;
-use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, stats};
+use encounter::{DESTINY_DICE, DieRef, Encounter, Phase, UnitId, stats};
 use hooks::{FirstScreen, TableHooks};
 use hud::{
     ABILITY_KEYS, Aim, CardPick, Command, EndInput, EndView, HandLift, HudHit, HudLayout, LogFeed,
@@ -58,15 +60,16 @@ use menu::{
     Choice, Field, LobbyLayout, Menu, MenuHit, MenuLayout, MenuScreen, PickFor, SelectLayout,
     Start, default_name, parse_args,
 };
+use precipice_layout::PrecipiceLayout;
 use render::{
     Art, Fonts, HudState, SKY, Scenery, draw_backdrop, draw_close_up, draw_cursor_label, draw_hud,
-    draw_lobby, draw_menu, draw_nameplates, draw_select, draw_waiting, draw_world,
+    draw_lobby, draw_menu, draw_nameplates, draw_precipice, draw_select, draw_waiting, draw_world,
 };
 use roster::{MAX_ACTION_DICE, Party};
 use round_banner::RoundBanner;
 use session::{Ended, MacroRng, Screen, Session};
 use strike_playback::{BoardInput, StrikePlayback, roll_of};
-use table::Control;
+use table::{Control, Step};
 use touch::{Finger, FingerState, Pointer, PointerFrame, TouchFrame};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -240,11 +243,13 @@ async fn play() {
             None
         }
         (None, Some(FirstScreen::Lobby)) => Some(Choice::Host(me, Party::Random)),
+        (None, Some(FirstScreen::Precipice)) => Some(Choice::Alone(me, Party::Random)),
         (None, None) => solo_hooks.then_some(Choice::Alone(me, Party::Random)),
     };
     let relay = net::relay_address();
     let no_relay = "This copy of the game has no relay address, so it can only play alone.";
-    let menu_shot = first_screen.and_then(|_| hooks::shot_path());
+    let menu_shot = (first_screen.filter(|&screen| screen != FirstScreen::Precipice))
+        .and_then(|_| hooks::shot_path());
     loop {
         let choice = match start.take() {
             Some(choice) => choice,
@@ -290,6 +295,9 @@ async fn play() {
         };
         if let Some(encounter) = session.solo_encounter_mut() {
             hooks::set_up_encounter(encounter);
+        }
+        if first_screen == Some(FirstScreen::Precipice) {
+            hooks::come_home(&mut session);
         }
         let table = run_table(session, &mut pointer, &scenery, board, art, &fonts, probe);
         if let Some(why) = table.await {
@@ -493,6 +501,7 @@ async fn run_table(
     };
     let mut play_frames = 0;
     let mut lobby_frames = 0;
+    let mut precipice_frames = 0;
     let mut camera = None;
     let mut turns = TurnCamera::default();
     let mut log = LogScroll::default();
@@ -546,8 +555,9 @@ async fn run_table(
         }
         let screen = vec2(screen_width(), screen_height());
         let hud = HudLayout::for_input(screen, pointer.touching(), reading);
-        let mut deal = false;
+        let mut step = None;
         let mut take_over = false;
+        let mut replacement = None;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
@@ -561,11 +571,31 @@ async fn run_table(
                 let on_start = layout.start.contains(cursor);
                 let start = clicked && on_start;
                 let start = start || is_key_pressed(KeyCode::Enter);
-                deal = lobby.control == Control::You && start;
+                step = (lobby.control == Control::You && start).then_some(Step::Begin);
                 draw_lobby(&lobby, &layout, on_start, fonts);
                 lobby_frames += 1;
                 if let Some(path) = &hooks.shot
                     && lobby_frames == hooks::SHOT_FRAME
+                {
+                    hooks::save_shot(path);
+                }
+            }
+            Screen::Precipice(at) => {
+                draw_backdrop(scenery, hud.screen, get_time());
+                let layout = PrecipiceLayout::new(hud.screen, hud.is_phone());
+                let on_begin = layout.begin.contains(cursor);
+                let begin = clicked && on_begin || is_key_pressed(KeyCode::Enter);
+                step = (at.control == Control::You && begin).then_some(at.table.steps()[0]);
+                let hovered = layout.visitors.iter().position(|v| v.contains(cursor));
+                if let Some(visitor) = hovered.filter(|_| clicked)
+                    && let Some(kind) = at.next_replacement(visitor)
+                {
+                    replacement = Some((visitor as UnitId + 1, kind));
+                }
+                draw_precipice(&at, &layout, on_begin, hovered, art, fonts);
+                precipice_frames += 1;
+                if let Some(path) = &hooks.shot
+                    && precipice_frames == hooks::SHOT_FRAME
                 {
                     hooks::save_shot(path);
                 }
@@ -679,17 +709,23 @@ async fn run_table(
                 };
                 let mut end_hover = None;
                 let over = matches!(encounter.phase, Phase::Over(_));
-                if over {
-                    deal = yours && is_key_pressed(KeyCode::R);
-                }
+                let steps = play.steps();
                 // The end banner shows only once the last strike has finished playing, so it
                 // takes input only then.
                 if let (Phase::Over(finished), Phase::Over(_)) =
                     (&encounter.phase, &drawn_encounter.phase)
                 {
+                    step = [
+                        (KeyCode::R, Step::PressOn),
+                        (KeyCode::P, Step::Return),
+                        (KeyCode::N, Step::NewCampaign),
+                    ]
+                    .into_iter()
+                    .find(|&(key, step)| is_key_pressed(key) && steps.contains(&step))
+                    .map(|(_, step)| step);
                     let rounds = finished.summary.rounds.len();
                     end_hover = hud
-                        .end_hit(end, finished, yours, cursor)
+                        .end_hit(end, finished, steps, cursor)
                         .filter(|_| !hud.covers_board());
                     let input = [
                         (is_key_pressed(KeyCode::Tab), Some(EndInput::Toggle)),
@@ -700,7 +736,7 @@ async fn run_table(
                     .into_iter()
                     .find_map(|(pressed, input)| input.filter(|_| pressed));
                     match input {
-                        Some(EndInput::PlayAgain) => deal = yours,
+                        Some(EndInput::Step(taken)) => step = Some(taken),
                         Some(input) => end = end.after(input, rounds),
                         None => {}
                     }
@@ -847,8 +883,11 @@ async fn run_table(
         if take_over {
             session.take_over();
         }
-        if deal {
-            session.deal();
+        if let Some((unit, kind)) = replacement {
+            session.replace(unit, kind);
+        }
+        if let Some(step) = step {
+            session.take(step);
         }
         next_frame().await;
     }

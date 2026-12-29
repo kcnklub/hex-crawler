@@ -9,15 +9,31 @@ One fight on one board: the party against the enemy groups dealt onto it, played
 _Avoid_: game, session (a `Session` is the host or joiner connection, which plays many encounters)
 
 **Expedition**:
-Encounters played one after another by one party, until one ends in defeat. Between two encounters each explorer still standing makes a vitality roll, then goes into the next encounter with the wounds left. An explorer removed during an encounter is gone for the rest of the expedition. How many encounters the party clears is the expedition's score. `Expedition` in expedition.rs.
+Encounters played one after another by one party, until the players return to Precipice after a win or a defeat loses the campaign. When they press on after a win, each explorer still standing makes a vitality roll, then goes into the next encounter with the wounds left. An explorer removed during an encounter is out until the party is back at Precipice. How many encounters the party clears is the expedition's score. `Expedition` in expedition.rs.
 _Avoid_: run, series
 
+**Precipice**:
+The station the party returns to between expeditions. An explorer removed during the expedition makes a recovery roll, then everyone alive makes a vitality roll. Players choose who replaces the dead. `Precipice` in precipice.rs.
+_Avoid_: hub, base, town, shop
+
+**Recovery roll**:
+The d20 rolled at Precipice for each explorer removed during the expedition. They die on a roll of their number of grievous wounds or less, losing everything they carried, and never come back in that campaign. On more they live and keep their wounds.
+_Avoid_: death roll, save
+
+**Archeotech**:
+What explorers find in the Blackstone Fortress. After a won encounter each explorer still standing rolls a d6 for theirs: 1 to 4 is worth 1, 5 is worth 2 and 6 is worth 3. An explorer keeps their own from one expedition to the next.
+_Avoid_: loot, gold, money
+
+**Pack**:
+What one explorer carries from one encounter to the next. `Pack` in encounter.rs.
+_Avoid_: inventory, bag
+
 **Vitality roll**:
-The roll each explorer still standing makes after a won encounter: their vitality dice, all d6 for now and one per explorer. Each die showing 4 or more heals one normal wound. It never heals a grievous wound.
-_Avoid_: recovery roll, rest
+The roll each explorer still standing makes when the party presses on after a won encounter, and each one alive makes on the return to Precipice: their vitality dice, all d6 for now and one per explorer. Each die showing 4 or more heals one normal wound. It never heals a grievous wound.
+_Avoid_: rest
 
 **Campaign**:
-A planned game mode, not built yet, that chains expeditions together.
+Expeditions played one after another by the same party and whoever replaces its dead. It is lost when every explorer in the party falls in one encounter, or when an explorer dies and nobody is left to replace them.
 
 ## Enemies
 
@@ -54,7 +70,7 @@ An explorer's attack gives an enemy as many wounds as its damage.
 _Avoid_: hp, health
 
 **Grievous wound**:
-The wound an enemy crit gives when the explorer's defence roll fails: one wound, never more. It costs a die like any wound, but neither the Heal abilities nor the vitality roll can remove it.
+The wound an enemy crit gives when the explorer's defence roll fails: one wound, never more. It costs a die like any wound, and nothing heals it: not the Heal abilities, the vitality roll or going to Precipice.
 _Avoid_: crit damage, critical wound
 
 **Defence roll**:

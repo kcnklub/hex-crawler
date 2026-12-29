@@ -182,7 +182,10 @@ mod tests {
     }
 
     fn deal(table: &mut Table, distance: i32, explorer: UnitId) {
-        table.deal_encounter(Party::Random, &mut Zero);
+        if let Some(encounter) = table.encounter_mut() {
+            encounter.end(Ending::Victory);
+        }
+        table.take(table.steps()[0], Party::Random, &mut Zero);
         let units = vec![
             Unit::new(explorer, Kind::Explorer, h(0)),
             Unit::new(DRONE, Kind::DRONE, h(distance)),
