@@ -32,6 +32,7 @@ mod phone_hud;
 mod render;
 mod rng;
 mod roster;
+mod round_banner;
 mod session;
 mod sky;
 mod stats;
@@ -61,6 +62,7 @@ use render::{
     draw_lobby, draw_menu, draw_nameplates, draw_select, draw_waiting, draw_world,
 };
 use roster::{MAX_ACTION_DICE, Party};
+use round_banner::RoundBanner;
 use session::{Ended, MacroRng, Screen, Session};
 use strike_playback::{BoardInput, StrikePlayback, roll_of};
 use table::Control;
@@ -496,6 +498,7 @@ async fn run_table(
     let mut card_scroll = 0.0;
     let mut feed = LogFeed::default();
     let mut playback = StrikePlayback::default();
+    let mut round_banner = RoundBanner::default();
     // The clock the attack hook holds still.
     let mut held: Option<f64> = None;
     let mut lift = HandLift::default();
@@ -752,12 +755,17 @@ async fn run_table(
                 let enemy = hover_at.and_then(|at| hud.enemy_to_read(drawn_encounter, at));
                 let sample_roll =
                     (hooks.strike.as_ref()).and_then(|(sample, seconds)| roll_of(sample, *seconds));
+                let strike_playing = moment.roll.is_some();
+                let round = encounter.round.number;
+                let round = round_banner.frame(play.deal.number, round, strike_playing, now);
                 let state = HudState {
                     log: &mut log,
                     card_scroll: &mut card_scroll,
                     feed: &feed,
                     now,
                     roll: sample_roll.as_ref().or(moment.roll.as_ref()),
+                    // It would still be fading in when a screenshot is taken.
+                    round: round.filter(|_| hooks.shot.is_none()),
                     end,
                     end_hover,
                     pick,

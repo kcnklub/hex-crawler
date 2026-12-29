@@ -62,6 +62,9 @@ their dice still roll. You can click your dice, cards and buttons during a close
 
 ## Destiny dice
 
+A banner announces each new round, which starts by shuffling the turn order and rolling the
+Destiny dice.
+
 At the start of each round the explorers roll five dice. Every die showing a number that came
 up more than once is removed, so 2, 2, 4, 5, 6 leaves 4, 5 and 6. The dice left are the
 Destiny dice, shown in gold beside the End Activation button and shared by every explorer.
