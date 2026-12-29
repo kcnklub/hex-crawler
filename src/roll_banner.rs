@@ -389,6 +389,20 @@ mod tests {
         assert_eq!(kinds_at(3.5), ["landed", "landed", "landed"]);
     }
 
+    #[test]
+    fn until_a_die_lands_nothing_shows_what_comes_after_it() {
+        let whole = [three_throws()];
+        for dice in 1..whole[0].throws.len() {
+            let cut = [strike(whole[0].throws[..dice].to_vec())];
+            let (mut a, mut b) = (started(&whole), started(&cut));
+            let last_lands = f64::from(land_seconds(&cut[0]));
+            for i in 0..200 {
+                let now = last_lands * f64::from(i) / 200.0;
+                assert_eq!(at(&mut a, &whole, now), at(&mut b, &cut, now), "{now} s in");
+            }
+        }
+    }
+
     /// The pace of combat: a close-up plays inside this time and never adds to it.
     #[test]
     fn a_strike_plays_for_just_over_2_seconds_and_each_further_die_adds_just_over_1() {

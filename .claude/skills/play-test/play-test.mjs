@@ -17,11 +17,13 @@ const USAGE = `usage: play-test.mjs [--size WxH[@SCALE]] [--touch] [--url URL] [
   --out    where screenshots go, target/play-test unless given
 steps, in page pixels from the top left:
   click:X,Y           click or tap
+  click:#ID           click or tap the middle of a page element, such as #name-box
   pan:X1,Y1,X2,Y2     slide the board: middle-drag, or drag one finger
   turn:X1,Y1,X2,Y2    turn the camera: right-drag, or drag two fingers
   pinch:X,Y,FROM,TO   two fingers around X,Y, from FROM to TO pixels apart (--touch only)
   type:TEXT           press letter and digit keys, in a text box or as shortcuts
   wait:MS             let the game run
+  expect:JS           fail unless this is true in the page within 30 seconds
   shot:NAME           save NAME.png`;
 const NUMBERS = { click: 2, pan: 4, turn: 4, pinch: 4, wait: 1 };
 
@@ -46,7 +48,9 @@ function readArgs() {
   const steps = positionals.map((step) => {
     const [, name, value] = step.match(/^(\w+):(.+)$/) ?? [];
     const numbers = value?.split(",").map(Number);
-    const ok = name in NUMBERS
+    const ok = name === "expect" || (name === "click" && /^#[\w-]+$/.test(value))
+      ? true
+      : name in NUMBERS
       ? numbers.length === NUMBERS[name] && numbers.every(Number.isFinite)
       : (name === "type" && /^[a-z\d]+$/i.test(value)) || (name === "shot" && /^[\w-]+$/.test(value));
     if (!ok || (name === "pinch" && !values.touch)) throw new Error(`cannot take the step "${step}"`);
@@ -157,28 +161,51 @@ const mouse = (type, [x, y], button) =>
 const fingers = (type, points) =>
   send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
+/** Waits `ms` and then for the game to draw, so a slow computer never misses a short press. */
+async function drawn(ms) {
+  const before = await frames();
+  await sleep(ms);
+  for (let tries = 0; (await frames()) < before + 2; tries++) {
+    if (tries === 600) throw new Error("the game stopped drawing");
+    await sleep(50);
+  }
+}
+
 /** Presses, moves in small steps and lets go. `at` gives each finger's place, from t = 0 to 1. */
 async function drag(at, button = "left") {
   if (args.touch) await fingers("touchStart", at(0));
   else {
     await mouse("mouseMoved", at(0)[0], "none");
-    await sleep(50);
+    await drawn(50);
     await mouse("mousePressed", at(0)[0], button);
   }
   for (let t = 1; t <= 10; t++) {
-    await sleep(40);
+    await drawn(40);
     if (args.touch) await fingers("touchMove", at(t / 10));
     else await mouse("mouseMoved", at(t / 10)[0], button);
   }
-  await sleep(60);
+  await drawn(60);
   if (args.touch) await fingers("touchEnd", []);
   else await mouse("mouseReleased", at(1)[0], button);
-  await sleep(400);
+  await drawn(400);
 }
 
 const line = ([x1, y1, x2, y2]) => (t) => [x1 + (x2 - x1) * t, y1 + (y2 - y1) * t];
 const actions = {
-  click: ([x, y]) => drag(() => [[x, y]]),
+  click: async ([x, y], target) => {
+    if (target.startsWith("#")) {
+      const middle = `(() => { const r = document.querySelector("${target}").getBoundingClientRect();
+        return [r.x + r.width / 2, r.y + r.height / 2]; })()`;
+      [x, y] = await evaluate(middle);
+    }
+    await drag(() => [[x, y]]);
+  },
+  expect: async (_, condition) => {
+    for (let tries = 0; !(await evaluate(condition)); tries++) {
+      if (tries === 300) throw new Error("it stayed false");
+      await sleep(100);
+    }
+  },
   pan: (numbers) => drag((t) => [line(numbers)(t)], "middle"),
   turn: (numbers) => drag((t) => {
     const [x, y] = line(numbers)(t);
@@ -205,8 +232,13 @@ const actions = {
   },
 };
 
-const frames = async () =>
-  (await send("Runtime.evaluate", { expression: "window.gameFrames" })).result.value ?? 0;
+async function evaluate(expression) {
+  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true });
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  return result.value;
+}
+
+const frames = async () => (await evaluate("window.gameFrames")) ?? 0;
 
 async function play() {
   mkdirSync(args.out, { recursive: true });
@@ -231,9 +263,7 @@ async function play() {
       throw new Error(`${step} failed: ${error.message}`);
     });
   }
-  const before = await frames();
-  await sleep(1000);
-  if ((await frames()) === before) throw new Error("the game stopped drawing");
+  await drawn(1000);
 }
 
 let problem = null;

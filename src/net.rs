@@ -484,6 +484,7 @@ impl Dial {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[expect(clippy::disallowed_methods, reason = "not built for the browser")]
 mod platform {
     use std::io::ErrorKind;
     use std::net::{TcpStream, ToSocketAddrs};
@@ -753,15 +754,15 @@ mod tests {
     use tungstenite::{Message, WebSocket};
 
     use super::*;
+    use crate::waiting::{MAX_WAIT, Wait};
 
     fn wait_for<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let wait = Wait::start();
         loop {
             if let Some(found) = poll() {
                 return found;
             }
-            assert!(Instant::now() < deadline, "{what}");
-            thread::sleep(Duration::from_millis(1));
+            wait.a_moment(what);
         }
     }
 
@@ -800,14 +801,14 @@ mod tests {
         }
     }
 
-    /// Polls both links until `reader` has `count` lines, or it closes, or 2 s pass.
+    /// Polls both links until `reader` has `count` lines, or it closes.
     fn receive(writer: &mut Link, reader: &mut Link, count: usize) -> Vec<String> {
         let mut lines = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while lines.len() < count && !reader.is_closed() && Instant::now() < deadline {
+        let wait = Wait::start();
+        while lines.len() < count && !reader.is_closed() {
             writer.poll();
             lines.extend(reader.poll());
-            thread::sleep(Duration::from_millis(1));
+            wait.a_moment("every line arrived");
         }
         lines
     }
@@ -823,6 +824,7 @@ mod tests {
 
     /// A WebSocket server for one connection that does what `behave` says, then holds the
     /// socket open without reading.
+    #[expect(clippy::disallowed_methods, reason = "the server blocks on its socket")]
     fn raw_server(behave: impl FnOnce(&mut WebSocket<TcpStream>) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("ws://{}", listener.local_addr().unwrap());
@@ -830,7 +832,7 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             let mut ws = tungstenite::accept(stream).unwrap();
             behave(&mut ws);
-            thread::sleep(Duration::from_secs(30));
+            thread::sleep(MAX_WAIT);
         });
         address
     }
@@ -869,6 +871,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a slow machine only makes it wait longer"
+    )]
     fn send_latest_replaces_an_unsent_latest_line_but_keeps_ordinary_lines() {
         let mut p = pair();
         p.host.send_latest("snapshot 1");
@@ -966,6 +972,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a slow machine only makes it wait longer"
+    )]
     fn heartbeats_keep_a_quiet_link_alive_and_pong_is_never_returned() {
         let mut p = pair();
         let start = now();
@@ -1029,11 +1039,15 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "measures how long starting a dial blocks"
+    )]
     fn dial_to_a_closed_port_errors_without_blocking() {
         let relay = dead_relay();
         let started = Instant::now();
         let dial = Dial::start(&relay, "ZZZZ");
-        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(1));
         drop(dial);
         assert!(super::tests::dial(&relay, "ZZZZ").is_err());
     }

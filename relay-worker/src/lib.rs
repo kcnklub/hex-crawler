@@ -3,6 +3,14 @@
 //! file carries out what they decide, and keeps each table across hibernation on its sockets
 //! and in the object's storage.
 
+// One bad message must never end the table for everybody at it.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use std::time::Duration;
 
 use relay::{CODE_LEN, Close, Effect, MAX_SILENCE, PING, PONG, RoomTaken, Route, Seat};
@@ -175,6 +183,7 @@ impl Table {
 }
 
 impl DurableObject for Table {
+    #[expect(clippy::expect_used, reason = "both are short constants")]
     fn new(state: State, _env: Env) -> Self {
         let pong = WebSocketRequestResponsePair::new(PING, PONG).expect("ping and pong are text");
         state.set_websocket_auto_response(&pong);
@@ -262,7 +271,9 @@ impl DurableObject for Table {
         let mut sockets = self.sockets();
         let mut rules = self.rules(&sockets).await?;
         for index in 0..sockets.len() {
-            let socket = &sockets[index];
+            let Some(socket) = sockets.get(index) else {
+                break;
+            };
             let since_ping = Duration::from_millis(now.saturating_sub(self.last_ping(socket)));
             if !socket.kept.closed && relay::is_timed_out(since_ping) {
                 let effects = rules.timed_out(socket.kept.seat);

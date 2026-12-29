@@ -5,7 +5,9 @@
 //! recorded as a stats event (stats.rs).
 //! Pure and serialisable: the host runs it and joiners receive copies.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Deref;
 
 use serde::{Deserialize, Serialize};
 
@@ -231,6 +233,14 @@ fn footing(size: Size, side: Side, others: &[&Unit]) -> Footing {
     } else {
         Footing::PassOnly
     }
+}
+
+/// Whether `units` may all stand on one hex.
+#[cfg(test)]
+pub fn fits_together(units: &[&Unit]) -> bool {
+    let side = |u: &Unit| stats(u.kind).side();
+    units.windows(2).all(|pair| side(pair[0]) == side(pair[1]))
+        && fits(units.iter().map(|u| stats(u.kind).size))
 }
 
 /// How far enemy groups start from the explorers. It grows with the fastest explorer move and
@@ -579,6 +589,18 @@ pub struct Encounter {
     pub events: Vec<Event>,
 }
 
+/// An encounter with nothing in it that the dice have not shown yet. Only `Encounter::shown` makes
+/// one and render.rs draws nothing else, so the board cannot give a roll away early.
+pub struct ShownEncounter<'a>(Cow<'a, Encounter>);
+
+impl Deref for ShownEncounter<'_> {
+    type Target = Encounter;
+
+    fn deref(&self) -> &Encounter {
+        &self.0
+    }
+}
+
 impl Encounter {
     pub fn new(party: Party, rng: &mut impl Rng) -> Encounter {
         let board = map::generate(rng);
@@ -657,12 +679,20 @@ impl Encounter {
         encounter
     }
 
+    /// The encounter to draw while strikes still play: see `as_shown`.
+    pub fn shown(&self, landed: usize, finished: usize) -> ShownEncounter<'_> {
+        ShownEncounter(
+            self.as_shown(landed, finished)
+                .map_or(Cow::Borrowed(self), Cow::Owned),
+        )
+    }
+
     /// The encounter as the board shows it while strikes still play. The first `landed` strikes
     /// have every die down, so what they did shows; the later ones have not changed anything yet.
     /// The first `finished` have played to the end. A strike between the two keeps a unit it
     /// destroyed standing, with every wound taken, and keeps the encounter from showing as over.
     /// `None` when every strike has finished.
-    pub fn as_shown(&self, landed: usize, finished: usize) -> Option<Encounter> {
+    fn as_shown(&self, landed: usize, finished: usize) -> Option<Encounter> {
         let unfinished = self.strikes.get(finished..).filter(|s| !s.is_empty())?;
         let (falling, rolling) = unfinished.split_at(landed.saturating_sub(finished));
         let mut shown = self.clone();
@@ -1555,6 +1585,7 @@ mod tests {
         wounded, wounds,
     };
     use crate::hex::connected;
+    use crate::playthrough::read_back;
     use crate::rng::doubles::{Lcg, Script};
 
     /// An encounter on a straight corridor where explorer 1 is active with the given dice.
@@ -3508,67 +3539,6 @@ mod tests {
         move_to(&mut encounter, h(2)).unwrap();
         assert_eq!(encounter.unit(1).unwrap().pos, h(2));
         assert_eq!(destiny_spent(&encounter), [true]);
-    }
-
-    fn read_back(encounter: &Encounter) -> Encounter {
-        let json = serde_json::to_string(encounter).unwrap();
-        let back: Encounter = serde_json::from_str(&json).unwrap();
-        assert_eq!(serde_json::to_string(&back).unwrap(), json);
-        let (offered, read) = (encounter.uses(), back.uses());
-        assert_eq!(read.len(), offered.len());
-        assert!(offered.iter().all(|u| read.contains(u)));
-        back
-    }
-
-    #[test]
-    fn an_encounter_reads_back_the_same_at_every_step_of_play() {
-        let (mut saw_explorer, mut saw_enemy) = (false, false);
-        for seed in 0..200 {
-            let mut rng = Lcg(seed);
-            let mut encounter = Encounter::new(Party::Random, &mut rng);
-            for _ in 0..80 {
-                encounter = read_back(&encounter);
-                let uses = encounter.uses();
-                match &encounter.phase {
-                    Phase::ExplorerActivation { .. } if !uses.is_empty() => {
-                        saw_explorer = true;
-                        let chosen = *rng.choose(&uses).unwrap();
-                        assert!(encounter.use_ability(chosen, &mut rng).is_ok());
-                    }
-                    Phase::ExplorerActivation {
-                        dice,
-                        selected_die,
-                        destiny_spent,
-                        ..
-                    } => {
-                        let destiny = &encounter.round.destiny;
-                        let pickable: Vec<DieRef> = (0..dice.len())
-                            .filter(|&i| !dice[i].spent)
-                            .map(DieRef::Own)
-                            .chain(
-                                (0..destiny.len())
-                                    .filter(|&i| !destiny[i].spent)
-                                    .filter(|_| *destiny_spent < MAX_DESTINY_PER_TURN)
-                                    .map(DieRef::Destiny),
-                            )
-                            .collect();
-                        let after = selected_die
-                            .and_then(|s| pickable.iter().position(|&d| d == s))
-                            .map_or(0, |p| p + 1);
-                        match pickable.get(after) {
-                            Some(&die) => encounter.select_die(die),
-                            None => encounter.end_activation(&mut rng),
-                        }
-                    }
-                    Phase::EnemyActivation { .. } => {
-                        saw_enemy = true;
-                        encounter.update(1.0, &mut rng);
-                    }
-                    Phase::Over(_) => break,
-                }
-            }
-        }
-        assert!(saw_explorer && saw_enemy);
     }
 
     #[test]

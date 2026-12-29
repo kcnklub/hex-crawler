@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Tests ci-gate.sh against live GitHub and throwaway git repos; needs network, gh auth, git and jq.
+# Tests ci-gate.sh against throwaway git repos; needs git and jq. Without --offline it also tests
+# against live GitHub, which needs network and gh auth. CI runs it with --offline.
 # Assumes merged PR 43 and main are green on origin, feat/multiplayer still exists with its PR merged, and
 # pr-assets/enemy-card-hover still holds only screenshots, with no workflows and no PR.
 set -uo pipefail
+offline=
+[ "${1:-}" = --offline ] && offline=1
 
 here=$(cd "$(dirname "$0")" && pwd)
 gate="$here/ci-gate.sh"
@@ -32,6 +35,41 @@ allows() { [ "$code" = 0 ] && [ -z "$out" ]; }
 git init -q -b feat/w "$tmp/wt"
 git -C "$tmp/wt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 
+fake() { jq -nc --args '[$ARGS.positional[] | {name: ., bucket: ., link: ""}]' "$@"; }
+
+# On a branch of a local origin, with a stand-in for gh that knows no PRs and an old commit.
+echo "== check offline"
+mkdir "$tmp/bin"
+cat >"$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *contents/.github/workflows*) [ -n "${FAKE_WORKFLOWS:-}" ] || { echo "HTTP 404" >&2; exit 1; } ;;
+  *check-runs*|*/status*) echo '[]' ;;
+  *commits/*) echo 2020-01-01T00:00:00Z ;;
+esac
+EOF
+chmod +x "$tmp/bin/gh"
+git init -q --bare "$tmp/origin"
+git -C "$tmp/wt" push -q "$tmp/origin" feat/w
+git init -q "$tmp/offline"
+git -C "$tmp/offline" remote add origin "$tmp/origin"
+check_offline() { out=$(cd "$tmp/offline" && PATH="$tmp/bin:$PATH" "$gate" check "$1"); code=$?; echo "$out"; }
+CI_GATE_FAKE_CHECKS=$(fake pass pass) check_offline feat/w
+ok "passed checks are green" [ "$code" = 0 ]
+CI_GATE_FAKE_CHECKS=$(fake pass cancel pending) check_offline feat/w
+ok "a cancelled check beside a pending one is pending, since a newer run is replacing it" [ "$code" = 2 ]
+CI_GATE_FAKE_CHECKS=$(fake pass cancel) check_offline feat/w
+ok "a cancelled check with nothing pending is red" [ "$code" = 1 ]
+CI_GATE_FAKE_CHECKS=$(fake fail pending) check_offline feat/w
+ok "a failed check is red even while others are pending" [ "$code" = 1 ]
+check_offline feat/w
+ok "a branch with no workflows has no CI to wait for, so it is green" [ "$code" = 0 ]
+FAKE_WORKFLOWS=1 check_offline feat/w
+ok "a branch with workflows and no checks yet is pending" [ "$code" = 2 ]
+check_offline feat/none
+ok "a missing branch is red" [ "$code" = 1 ]
+
+if [ -z "$offline" ]; then
 echo "== check on live refs"
 out=$("$gate" check 43); code=$?
 echo "$out"
@@ -44,14 +82,6 @@ out=$("$gate" check 43 feat/no-such-branch-ci-gate); code=$?
 ok "one red ref among green makes exit 1" [ "$code" = 1 ]
 out=$(CI_GATE_FAKE_VERDICT=pending "$gate" check 43); code=$?
 ok "a pending ref makes exit 2" [ "$code" = 2 ]
-fake() { jq -nc --args '[$ARGS.positional[] | {name: ., bucket: ., link: ""}]' "$@"; }
-out=$(CI_GATE_FAKE_CHECKS=$(fake pass cancel pending) "$gate" check 43); code=$?
-ok "a cancelled check beside a pending one is pending, since a newer run is replacing it" [ "$code" = 2 ]
-out=$(CI_GATE_FAKE_CHECKS=$(fake pass cancel) "$gate" check 43); code=$?
-ok "a cancelled check with nothing pending is red" [ "$code" = 1 ]
-out=$(CI_GATE_FAKE_CHECKS=$(fake fail pending) "$gate" check 43); code=$?
-ok "a failed check is red even while others are pending" [ "$code" = 1 ]
-echo "$out"
 
 git init -q -b main "$tmp/clone"
 git -C "$tmp/clone" remote add origin "$(git -C "$repo" remote get-url origin)"
@@ -63,6 +93,8 @@ ok "the line says unpushed" grep -q '^main  unpushed' <<<"$out"
 out=$("$gate" check pr-assets/enemy-card-hover); code=$?
 echo "$out"
 ok "a branch with no workflows has no CI to wait for, so it is green" [ "$code" = 0 ]
+
+fi
 
 echo "== hook-record"
 record "git push -u origin feat/x" /
@@ -91,6 +123,7 @@ record "git push origin feat/x" / sub1
 ok "a subagent's push goes to its own list" has sub1 feat/x
 ok "hook-record exits 0 on garbage input" bash -c "echo not-json | '$gate' hook-record"
 
+if [ -z "$offline" ]; then
 echo "== hook-gate"
 rm -rf "$CI_GATE_STATE_DIR"
 run_gate
@@ -121,6 +154,8 @@ ok "the main session ignores a subagent's list" allows
 CI_GATE_FAKE_VERDICT=red run_gate sub1
 ok "the subagent's stop is blocked on its list" blocks_with "CI is red on main"
 ok "every gate decision is logged" grep -q ' sub1 main red$' "$CI_GATE_STATE_DIR/log"
+
+fi
 
 echo "== $fails failed"
 [ "$fails" = 0 ]

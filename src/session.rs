@@ -5,13 +5,14 @@
 //! runs the encounter: it sends commands and shows the last table the host sent. The host also saves
 //! each finished encounter's stats file.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::encounter::{Encounter, Phase};
+use crate::encounter::{Encounter, Phase, ShownEncounter, UnitId};
 use crate::hud::Command;
 use crate::net::{Dial, Link, Listener};
 use crate::rng::Rng;
@@ -46,6 +47,27 @@ pub struct Play<'a> {
     pub table: &'a Table,
     pub deal: &'a Deal,
     pub control: Control<'a>,
+}
+
+/// What render.rs draws of a `Play`.
+pub struct ShownPlay<'a> {
+    pub table: &'a Table,
+    pub encounter: ShownEncounter<'a>,
+    /// Explorer id to the name of the player who plays it.
+    pub seats: &'a BTreeMap<UnitId, String>,
+    pub control: Control<'a>,
+}
+
+impl<'a> Play<'a> {
+    /// See `Encounter::shown`.
+    pub fn shown(&self, landed: usize, finished: usize) -> ShownPlay<'a> {
+        ShownPlay {
+            table: self.table,
+            encounter: self.deal.encounter.shown(landed, finished),
+            seats: &self.deal.seats,
+            control: self.control,
+        }
+    }
 }
 
 /// Why a table ended, in words for the menu's notice line.
@@ -322,6 +344,10 @@ impl Host {
 
     /// Saves the current deal's stats once it has ended. Runs every frame; a deal already
     /// handled, saved or not, is skipped, so a failed write is reported once and never retried.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the browser build has no stats folder, so it returns before the clock"
+    )]
     fn save_finished_encounter(&mut self) {
         let (Some(dir), Some(deal)) = (&self.stats_dir, self.table.deal()) else {
             return;
@@ -436,15 +462,24 @@ impl Host {
 /// Writes `report` as pretty JSON into `dir`, named `<unix
 /// milliseconds>-deal<deal>-<victory|defeat>.json`. It goes to a temporary name first and is
 /// renamed into place, so a crash mid-write never leaves a half-written report under the real name.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it only writes to a name no file has"
+)]
 fn write_report(dir: &Path, report: &Report, deal: u32, now: u128) -> io::Result<PathBuf> {
     let outcome = match report.outcome {
         Ending::Victory => "victory",
         Ending::Defeat => "defeat",
     };
-    let name = format!("{now}-deal{deal}-{outcome}.json");
+    let name = format!("{now}-deal{deal}-{outcome}");
     let json = serde_json::to_string_pretty(report).expect("a report always encodes");
     std::fs::create_dir_all(dir)?;
-    let (temp, path) = (dir.join(format!("{name}.tmp")), dir.join(name));
+    let path = std::iter::once(format!("{name}.json"))
+        .chain((2..).map(|n| format!("{name}-{n}.json")))
+        .map(|name| dir.join(name))
+        .find(|path| !path.exists())
+        .expect("some number is free");
+    let temp = path.with_extension("tmp");
     std::fs::write(&temp, json)?;
     std::fs::rename(&temp, &path)?;
     Ok(path)
@@ -499,11 +534,9 @@ impl Join {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
-    use std::time::{Duration, Instant};
-
     use super::*;
     use crate::encounter::{Die, DieRef, UnitId};
+    use crate::waiting::Wait;
 
     /// The host's room code, once its table is open on the relay.
     fn code(session: &Session) -> Option<String> {
@@ -520,32 +553,30 @@ mod tests {
         }
     }
 
-    /// Ticks every session until `done` holds. Fails after 3 s, or when a joiner's table ends.
+    /// Ticks every session until `done` holds. Fails after 30 s, or when a joiner's table ends.
     fn pump(sessions: &mut [&mut Session], done: impl Fn(&[&mut Session]) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let wait = Wait::start();
         while !done(sessions) {
-            assert!(Instant::now() < deadline, "sessions settled in time");
             for session in sessions.iter_mut() {
                 if let Err(Ended(why)) = session.tick(0.0) {
                     panic!("a table ended: {why}");
                 }
             }
-            thread::sleep(Duration::from_millis(1));
+            wait.a_moment("sessions settled in time");
         }
     }
 
     /// Ticks `joiner` and `others` until the joiner's table ends, and returns why.
     fn ended(joiner: &mut Session, others: &mut [&mut Session]) -> String {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let wait = Wait::start();
         loop {
-            assert!(Instant::now() < deadline, "the joiner's table ended");
             for session in others.iter_mut() {
                 session.tick(0.0).unwrap();
             }
             if let Err(Ended(why)) = joiner.tick(0.0) {
                 return why;
             }
-            thread::sleep(Duration::from_millis(1));
+            wait.a_moment("the joiner's table ended");
         }
     }
 
@@ -728,6 +759,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "reads back the file it saved")]
     fn each_finished_encounter_writes_exactly_one_stats_file() {
         let dir = fresh_dir("stats");
         let mut solo = Session::local("Kyle".to_string(), Party::Random, 3, Some(dir.clone()));
@@ -756,6 +788,25 @@ mod tests {
         let saved = saved_files(&dir);
         assert_eq!(saved.len(), 2, "{saved:?}");
         assert!(saved[1].ends_with("-deal2-victory.json"), "{saved:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_games_that_end_in_the_same_millisecond_keep_both_stats_files() {
+        let dir = std::env::temp_dir().join(format!("hex-crawler-same-ms-{}", std::process::id()));
+        let report = Report {
+            version: "0".to_string(),
+            outcome: Ending::Victory,
+            party: Vec::new(),
+            enemies: Vec::new(),
+            rounds_played: 0,
+            summary: Default::default(),
+            events: Vec::new(),
+        };
+        for _ in 0..3 {
+            write_report(&dir, &report, 1, 0).unwrap();
+        }
+        assert_eq!(saved_files(&dir).len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -945,13 +996,12 @@ mod tests {
     fn a_relay_nobody_listens_on_ends_the_hosts_table_with_the_reason() {
         let relay = dead_relay();
         let mut host = Session::host("Kyle".to_string(), Party::Random, 1, &relay, None);
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let wait = Wait::start();
         let why = loop {
-            assert!(Instant::now() < deadline, "the host's table ended");
             if let Err(Ended(why)) = host.tick(0.0) {
                 break why;
             }
-            thread::sleep(Duration::from_millis(1));
+            wait.a_moment("the host's table ended");
         };
         let expected = format!("Could not reach the relay at {relay}/host: ");
         assert!(why.starts_with(&expected), "{why}");

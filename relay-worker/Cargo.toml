@@ -5,6 +5,9 @@ edition = "2024"
 description = "The Cloudflare Worker that serves the browser game and relays each table."
 publish = false
 
+[lints]
+workspace = true
+
 [lib]
 crate-type = ["cdylib"]
 

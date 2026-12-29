@@ -228,6 +228,7 @@ impl Sky {
 
     /// Fills whatever the solid things drawn so far leave empty. Draw see-through things after
     /// it, or it paints over them.
+    #[expect(clippy::disallowed_methods, reason = "one quad")]
     pub fn draw(&self, view: &View) {
         self.material.set_uniform("Unproject", view.unproject());
         gl_use_material(&self.material);
@@ -256,6 +257,7 @@ fn sky_material(
     .expect("sky material")
 }
 
+#[expect(clippy::disallowed_methods, reason = "one quad, drawn once at load")]
 fn paint_nebula(quad: &Mesh) -> RenderTarget {
     let (width, height) = NEBULA_SIZE;
     let target = render_target(width, height);
@@ -277,4 +279,18 @@ fn paint_nebula(quad: &Mesh) -> RenderTarget {
     gl_use_default_material();
     set_default_camera();
     target
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nebula_is_painted_once_and_not_for_every_frame() {
+        let calls = FRAGMENT.matches("noise(").count();
+        assert!(
+            calls <= 1 && !FRAGMENT.contains("fbm"),
+            "too slow for a phone: {calls}"
+        );
+    }
 }

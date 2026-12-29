@@ -17,8 +17,8 @@ use crate::attack::{Dice, Outcome};
 use crate::close_up::CloseUp;
 use crate::effects::{Blow, EffectLight};
 use crate::encounter::{
-    AbilityUse, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip, Throw, Turn,
-    Unit, UnitId, stats,
+    AbilityUse, DieRef, Encounter, Kind, LineKind, MAX_DESTINY_PER_TURN, Phase, Pip,
+    ShownEncounter, Throw, Turn, Unit, UnitId, stats,
 };
 use crate::enemy::{CARDS, Card};
 use crate::enemy_sheet::Sheet;
@@ -36,13 +36,13 @@ use crate::menu::{
 use crate::phone_hud::{STATS_COUNTS, STATS_FACES};
 use crate::roll_banner::{self, Frame, Showing};
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
-use crate::session::{Lobby, Play};
+use crate::session::{Lobby, ShownPlay};
 use crate::sky::Sky;
 use crate::stats::{Ending, Finished, KindTally, Tally};
 use crate::table::Control;
 use crate::view::{
-    Canvas, CloseLook, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing,
-    placements, screen_right, world_of,
+    Canvas, CloseLook, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, card_width,
+    facing, placements, screen_right, world_of,
 };
 
 /// Unit art by label. Drawn from the game's own art, or from the PNGs in `HEX_CRAWLER_ART_DIR`
@@ -57,6 +57,10 @@ pub struct Art {
 }
 
 impl Art {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only when HEX_CRAWLER_ART_DIR is set"
+    )]
     pub async fn load() -> Art {
         let dir = std::env::var("HEX_CRAWLER_ART_DIR").ok();
         let files = EXPLORERS.iter().chain(&ENEMIES).flat_map(|e| {
@@ -198,6 +202,19 @@ fn hint_color(effect: Effect) -> Color {
     }
 }
 
+/// Draws a few triangles that can change every frame.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a few triangles that change every frame"
+)]
+fn draw_shape(vertices: Vec<Vertex>, indices: Vec<u16>, texture: Option<Texture2D>) {
+    draw_mesh(&Mesh {
+        vertices,
+        indices,
+        texture,
+    });
+}
+
 /// Flat annulus on the y = `y` plane: a hex ring (`sides == 6`, corners as `hex_corner`) or a
 /// round one. Triangles, so it has real thickness (GL lines are 1px).
 fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: Color) {
@@ -217,11 +234,7 @@ fn flat_ring(centre: Vec3, r_in: f32, r_out: f32, sides: usize, y: f32, color: C
         );
         indices.extend([o0, i0, i1, o0, i1, o1]);
     }
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: None,
-    });
+    draw_shape(vertices, indices, None);
 }
 
 fn flat_disc(centre: Vec3, r: f32, y: f32, color: Color) {
@@ -260,7 +273,7 @@ impl Scenery {
 /// mark drawn early would hide what is behind it. Units in `hidden` are left out, for
 /// `draw_close_up` to draw.
 pub fn draw_world(
-    encounter: &Encounter,
+    encounter: &ShownEncounter,
     scenery: &Scenery,
     uses: &[AbilityUse],
     hover: Option<Pick>,
@@ -352,11 +365,7 @@ fn quad(corners: [Vec3; 4], uvs: [Vec2; 4], color: Color, texture: Option<Textur
         .zip(uvs)
         .map(|(&p, uv)| Vertex::new2(p, uv, color))
         .collect();
-    draw_mesh(&Mesh {
-        vertices,
-        indices: vec![0, 1, 2, 0, 2, 3],
-        texture,
-    });
+    draw_shape(vertices, vec![0, 1, 2, 0, 2, 3], texture);
 }
 
 /// How a card differs from one just standing there.
@@ -401,7 +410,7 @@ fn draw_card(p: &Placement, kind: Kind, art: &Art, eye: Vec3, look: &CardLook) {
     let f = facing(base, eye);
     let height = card_height(p.radius);
     let half_width = match figure {
-        Some(t) => 0.5 * height * t.width() / t.height(),
+        Some(t) => 0.5 * card_width(p.radius, t.size()),
         None => p.radius,
     };
     let right = screen_right(f) * half_width;
@@ -550,11 +559,7 @@ fn fill_poly(points: &[Vec2], color: Color) {
         .collect();
     let n = points.len() as u16;
     let indices = (0..n).flat_map(|i| [0, 1 + i, 1 + (i + 1) % n]).collect();
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: None,
-    });
+    draw_shape(vertices, indices, None);
 }
 
 fn stroke_poly(points: &[Vec2], thick: f32, color: Color) {
@@ -699,11 +704,7 @@ fn portrait_disc(centre: Vec2, r: f32, texture: &Texture2D) {
     let indices = (0..SIDES)
         .flat_map(|i| [0, 1 + i, 1 + (i + 1) % SIDES])
         .collect();
-    draw_mesh(&Mesh {
-        vertices,
-        indices,
-        texture: Some(texture.clone()),
-    });
+    draw_shape(vertices, indices, Some(texture.clone()));
 }
 
 fn draw_portrait(rect: Rect, kind: Kind, art: &Art, alpha: f32) {
@@ -732,13 +733,13 @@ fn draw_portrait(rect: Rect, kind: Kind, art: &Art, alpha: f32) {
 /// far to near so closer units paint over farther ones. The unit `hidden` is left out, for
 /// `draw_close_up` to draw.
 pub fn draw_nameplates(
-    play: &Play,
+    play: &ShownPlay,
     view: &View,
     hud: &HudLayout,
     hidden: Option<UnitId>,
     fonts: &Fonts,
 ) {
-    let encounter = &play.deal.encounter;
+    let encounter = &*play.encounter;
     let mut plates: Vec<_> = placements(encounter)
         .into_iter()
         .filter(|p| hidden != Some(p.id))
@@ -760,7 +761,7 @@ pub fn draw_nameplates(
 
 /// One unit's nameplate with its bottom just above `top`, or `raised` plates higher.
 fn draw_nameplate(
-    play: &Play,
+    play: &ShownPlay,
     u: &Unit,
     top: Vec2,
     raised: f32,
@@ -771,7 +772,7 @@ fn draw_nameplate(
     let s = hud.plate_scale;
     let font = &fonts.body_semibold;
     let shared = play.table.players().len() > 1;
-    let label = match play.deal.seats.get(&u.id) {
+    let label = match play.seats.get(&u.id) {
         Some(owner) if shared => format!("{} ({owner})", short_label(u.kind, u.id)),
         _ => short_label(u.kind, u.id),
     };
@@ -816,9 +817,12 @@ const CLOSE_UP_DIM: f32 = 0.6;
 
 /// Pass 3, while a strike's close-up plays: darkens the board and draws the attacker, the
 /// victim and the effect of the blow over it, where nothing on the board hides them.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each part is loaded or laid out apart"
+)]
 pub fn draw_close_up(
-    play: &Play,
+    play: &ShownPlay,
     close_up: &CloseUp,
     look: &CloseLook,
     view: &View,
@@ -925,7 +929,7 @@ pub fn draw_close_up(
         scenery.effects.draw(close_up.animation, &blow);
     }
 
-    let unit = play.deal.encounter.unit(strike.before.victim.id);
+    let unit = play.encounter.unit(strike.before.victim.id);
     if let Some(unit) = unit {
         let raised = (victim.slot % 2) as f32 * (1.0 - push);
         let alpha = close_up.victim_opacity;
@@ -1021,7 +1025,7 @@ pub struct HudState<'a> {
 /// `enemy` is the enemy card to read, with its initiative card. The desktop draws it on top of
 /// all. A phone draws it first, so the top bar and the hand cover what scrolls past them.
 pub fn draw_hud(
-    play: &Play,
+    play: &ShownPlay,
     hud: &HudLayout,
     aim: Aim,
     art: &Art,
@@ -1029,7 +1033,7 @@ pub fn draw_hud(
     enemy: Option<(&'static Card, Rect)>,
     state: HudState,
 ) {
-    let encounter = &play.deal.encounter;
+    let encounter = &*play.encounter;
     let sheet = enemy.map(|(card, anchor)| (card.sheet(encounter.threat), anchor));
     let filling = sheet.as_ref().filter(|_| hud.is_phone());
     if let Some((sheet, _)) = filling {
@@ -1392,7 +1396,7 @@ fn outcome_word(outcome: Ending) -> &'static str {
 }
 
 /// After an encounter: what starts the next one, as this window sees it.
-fn next_encounter_line(play: &Play) -> String {
+fn next_encounter_line(play: &ShownPlay) -> String {
     match play.control {
         Control::You => "You start the next encounter".to_string(),
         _ => format!("Waiting for {} to start a new encounter", play.table.host()),
@@ -1400,8 +1404,8 @@ fn next_encounter_line(play: &Play) -> String {
 }
 
 /// Whose turn it is, for the right end of the top strip.
-fn turn_line(play: &Play) -> String {
-    let encounter = &play.deal.encounter;
+fn turn_line(play: &ShownPlay) -> String {
+    let encounter = &*play.encounter;
     match &encounter.phase {
         Phase::ExplorerActivation { unit, .. } => {
             let name = encounter.unit(*unit).map_or("", |u| stats(u.kind).name);
@@ -1427,8 +1431,8 @@ fn turn_line(play: &Play) -> String {
     }
 }
 
-fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
-    let encounter = &play.deal.encounter;
+fn draw_top_strip(play: &ShownPlay, hud: &HudLayout, art: &Art, fonts: &Fonts) {
+    let encounter = &*play.encounter;
     let s = hud.scale;
     let bar = hud.top_bar;
     // Opaque because the board renders full-window and the strip swallows clicks.
@@ -1779,7 +1783,7 @@ fn draw_log_tab(hud: &HudLayout, fonts: &Fonts) {
 /// The player's hand: the explorer's medallion, the action dice, a card per ability, the
 /// Destiny tray and the End button.
 fn draw_hand(
-    play: &Play,
+    play: &ShownPlay,
     hud: &HudLayout,
     aim: Aim,
     pick: CardPick,
@@ -1787,7 +1791,7 @@ fn draw_hand(
     art: &Art,
     fonts: &Fonts,
 ) {
-    let encounter = &play.deal.encounter;
+    let encounter = &*play.encounter;
     let s = hud.scale;
     let h = hud.hand;
     let rail = h.x > 0.0;
@@ -3100,8 +3104,8 @@ pub fn draw_cursor_label(rows: &[String], cursor: Vec2, hud: &HudLayout, fonts: 
 
 /// The outcome on a card over the board's centre, with what starts the next encounter, the button
 /// that opens the stats and, for the window that deals, the play again button.
-fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
-    let encounter = &play.deal.encounter;
+fn draw_banner(play: &ShownPlay, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInput>) {
+    let encounter = &*play.encounter;
     let Some(outcome) = encounter.outcome() else {
         return;
     };

@@ -100,6 +100,11 @@ pub fn card_height(radius: f32) -> f32 {
     CARD_HEIGHT_PER_RADIUS * radius
 }
 
+/// How wide a card is, so that a picture of `size` pixels on it is never squeezed.
+pub fn card_width(radius: f32, size: Vec2) -> f32 {
+    card_height(radius) * size.x / size.y
+}
+
 /// Unit vector on the floor pointing from `at` toward the camera.
 pub fn facing(at: Vec3, eye: Vec3) -> Vec3 {
     let f = vec3(eye.x - at.x, 0.0, eye.z - at.z);
@@ -784,6 +789,13 @@ mod tests {
             turns.steer(cam, f, 1.0 / 60.0);
         }
         assert_eq!(turns.goal, None);
+    }
+
+    #[test]
+    fn a_wide_picture_makes_a_card_wider_and_never_shorter() {
+        let (square, wide) = (vec2(400.0, 400.0), vec2(600.0, 400.0));
+        assert_eq!(card_width(0.3, square), card_height(0.3));
+        assert_eq!(card_width(0.3, wide), 1.5 * card_height(0.3));
     }
 
     #[test]

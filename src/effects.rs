@@ -322,6 +322,10 @@ fn vertex(at: Vec2, paint: Paint) -> Vertex {
     Vertex::new(at.x, at.y, 0.0, 0.0, 0.0, color)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a few triangles that change every frame"
+)]
 fn draw_shape(vertices: Vec<Vertex>, indices: Vec<u16>) {
     draw_mesh(&Mesh {
         vertices,

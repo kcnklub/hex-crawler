@@ -6,6 +6,15 @@ edition = "2024"
 [workspace]
 members = ["relay", "relay-worker"]
 
+# Every crate takes these with `[lints] workspace = true`.
+[workspace.lints.clippy]
+# An `allow` hides a broken rule for good. An `expect` with a reason fails once it is not needed.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+[lints]
+workspace = true
+
 [dependencies]
 gltf = "1.4.1"
 hex-crawler-relay = { path = "relay", default-features = false }

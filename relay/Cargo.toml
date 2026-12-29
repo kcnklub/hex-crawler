@@ -5,6 +5,9 @@ edition = "2024"
 description = "The relay's rules from PROTOCOL.md, and a stand-in relay that runs them on this machine."
 publish = false
 
+[lints]
+workspace = true
+
 [lib]
 name = "relay"
 

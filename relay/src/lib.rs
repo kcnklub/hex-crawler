@@ -2,11 +2,28 @@
 //! limits, heartbeat timing, the messages on the host's socket and the codes the relay closes
 //! sockets with. The table's rules are in `table`, and `local` runs them on this machine.
 
+// One bad message must never end the table for everybody at it.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "local")]
+#[expect(
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "runs on a developer's machine, for one developer"
+)]
 pub mod local;
 mod table;
 
@@ -23,6 +40,10 @@ const MAX_JOIN_CODE_LEN: usize = 8;
 pub const MAX_LINE: usize = 256 * 1024;
 /// The largest message the host may send. Wrapping a game line in JSON can double its size.
 pub const MAX_HOST_MESSAGE: usize = 1024 * 1024;
+/// Room for `{"to":4294967295,"line":""}` around the line.
+const MAX_WRAPPER: usize = 64;
+// A game line is JSON, where every quote and backslash takes one more byte when wrapped.
+const _: () = assert!(MAX_HOST_MESSAGE >= 2 * MAX_LINE + MAX_WRAPPER);
 
 /// What each player sends to keep its socket open.
 pub const PING: &str = "ping";
@@ -63,6 +84,7 @@ impl Route {
 
 /// The room code with one letter for each number in `picks`, counting round the letters again
 /// past the last one.
+#[expect(clippy::indexing_slicing, reason = "the remainder is always in range")]
 pub fn room_code(picks: [u8; CODE_LEN]) -> String {
     picks
         .iter()
@@ -95,12 +117,14 @@ pub enum FromHost {
 }
 
 impl ToHost {
+    #[expect(clippy::expect_used, reason = "strings and numbers always encode")]
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("relay messages always encode")
     }
 }
 
 impl FromHost {
+    #[expect(clippy::expect_used, reason = "strings and numbers always encode")]
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("relay messages always encode")
     }

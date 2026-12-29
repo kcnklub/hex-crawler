@@ -2,6 +2,8 @@
 //! `HEX_CRAWLER_RELAY` when it is set, such as the Worker under `wrangler dev`, else the stand-in
 //! relay on a free port.
 
+#![expect(clippy::disallowed_methods, reason = "tests never run in a browser")]
+
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::TcpStream;
@@ -14,6 +16,9 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Error, Message, WebSocket};
+
+/// Long enough for a busy machine. Only a failing test waits this long.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 fn relay_address() -> &'static str {
     static ADDRESS: OnceLock<String> = OnceLock::new();
@@ -90,7 +95,7 @@ impl Peer {
     }
 
     fn next(&mut self, what: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(text) = self.inbox.pop_front() {
                 return text;
@@ -98,7 +103,7 @@ impl Peer {
             if let Some((code, _)) = &self.closed {
                 panic!("closed {code} before {what}");
             }
-            assert!(Instant::now() < deadline, "no {what} within 5 s");
+            assert!(Instant::now() < deadline, "no {what} within 30 s");
             self.pump();
         }
     }
@@ -119,7 +124,7 @@ impl Peer {
     }
 
     fn close(&mut self) -> (u16, String) {
-        self.close_within(Duration::from_secs(5), || {})
+        self.close_within(PATIENCE, || {})
     }
 }
 

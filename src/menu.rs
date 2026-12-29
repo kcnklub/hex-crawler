@@ -606,6 +606,14 @@ mod tests {
         (2560.0, 1440.0),
     ];
 
+    /// `SIZES`, and every window between a small and a large one in steps.
+    fn sizes() -> impl Iterator<Item = (f32, f32)> {
+        let between = (700..=2560)
+            .step_by(60)
+            .flat_map(|w| (500..=1440).step_by(47).map(move |h| (w as f32, h as f32)));
+        SIZES.into_iter().chain(between)
+    }
+
     fn typed(menu: &mut Menu, text: &str) {
         text.chars().for_each(|c| menu.type_char(c));
     }
@@ -856,8 +864,30 @@ mod tests {
     }
 
     #[test]
+    fn the_browser_check_clicks_play_solo_where_it_is_drawn() {
+        let script = include_str!("../scripts/web-check.sh");
+        for (name, screen) in [
+            ("phone", vec2(390.0, 664.0)),
+            ("desktop", vec2(1280.0, 800.0)),
+        ] {
+            let line = script
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{name}_play_solo=")));
+            let (x, y) = line.unwrap().split_once(',').unwrap();
+            let at = vec2(x.parse().unwrap(), y.parse().unwrap());
+            let layout = MenuLayout::new(screen, false);
+            assert_eq!(
+                layout.hit(at),
+                Some(MenuHit::Alone),
+                "set {name}_play_solo in scripts/web-check.sh to {}",
+                layout.alone.center()
+            );
+        }
+    }
+
+    #[test]
     fn menu_rects_are_on_screen_apart_and_hit_where_drawn() {
-        for (w, h) in SIZES {
+        for (w, h) in sizes() {
             for joining in [false, true] {
                 let l = MenuLayout::new(vec2(w, h), joining);
                 let mut rects = vec![l.name_box, l.random_party, l.choose_party, l.alone, l.host];
@@ -886,7 +916,7 @@ mod tests {
 
     #[test]
     fn select_rects_are_on_screen_apart_and_hit_where_drawn() {
-        for (w, h) in SIZES {
+        for (w, h) in sizes() {
             let l = SelectLayout::new(vec2(w, h));
             let mut rects = l.tiles.clone();
             rects.extend(l.seats);
@@ -913,7 +943,7 @@ mod tests {
 
     #[test]
     fn the_lobby_fits_eight_plates_above_the_hint_and_start_on_screen() {
-        for (w, h) in SIZES {
+        for (w, h) in sizes() {
             let l = LobbyLayout::new(vec2(w, h));
             let mut rects = vec![l.code_box, l.start];
             rects.extend(l.plates);

@@ -378,4 +378,36 @@ mod tests {
             Err(Close::NoTable("KXPM".into()))
         );
     }
+
+    /// A player's program can send anything, and one table's panic would end it for everyone.
+    #[test]
+    fn broken_messages_never_panic_or_reach_a_closed_seat() {
+        let whole = [
+            r#"{"to":1,"line":"hi"}"#,
+            r#"{"close":2}"#,
+            r#"{"to":4294967295,"line":"\u0000\ud83d\ude00"}"#,
+            "null",
+            "[]",
+        ];
+        let mut texts: Vec<String> = Vec::new();
+        for text in whole {
+            for at in 0..=text.len() {
+                texts.push(text[..at].to_string());
+                for piece in ["null", "-1", "1e99", "\"", "{", "}", "[", ",", "\u{1F600}"] {
+                    texts.push(format!("{}{piece}{}", &text[..at], &text[at..]));
+                    texts.push(format!("{}{piece}", &text[..at]));
+                }
+            }
+        }
+        for text in &texts {
+            for from in [Seat::Host, Seat::Friend(1), Seat::Friend(9)] {
+                let mut table = table(2);
+                for effect in table.text(from, text) {
+                    let (Effect::Send(seat, _) | Effect::Close(seat, _)) = effect;
+                    let open = [Seat::Host, Seat::Friend(1), Seat::Friend(2)];
+                    assert!(open.contains(&seat), "{text} reached {seat:?}");
+                }
+            }
+        }
+    }
 }

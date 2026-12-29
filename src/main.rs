@@ -30,6 +30,8 @@ mod menu;
 mod negavolt;
 mod net;
 mod phone_hud;
+#[cfg(test)]
+mod playthrough;
 mod render;
 mod rng;
 mod roll_banner;
@@ -42,6 +44,8 @@ mod text_box;
 mod touch;
 mod ur_ghul;
 mod view;
+#[cfg(test)]
+mod waiting;
 mod walls;
 
 use board_model::BoardModel;
@@ -64,8 +68,8 @@ use render::{
 };
 use roll_banner::RollBanner;
 use roster::{MAX_ACTION_DICE, Party};
-use session::{Ended, MacroRng, Play, Screen, Session};
-use table::{Control, Deal};
+use session::{Ended, MacroRng, Screen, Session};
+use table::Control;
 use touch::{Finger, FingerState, Pointer, PointerFrame, TouchFrame};
 use view::{CameraInput, Framing, OrbitCamera, TurnCamera};
 
@@ -117,6 +121,7 @@ fn read_camera_input(
 
 /// This frame's cursor and click, from the mouse or the fingers. Every click the game reads
 /// comes from here.
+#[expect(clippy::disallowed_methods, reason = "turned into window pixels here")]
 fn read_pointer(pointer: &mut Pointer) -> PointerFrame {
     // Unlike `mouse_position`, macroquad reports touches in canvas pixels, not window pixels.
     let canvas_px_per_window_px = screen_dpi_scale();
@@ -171,6 +176,10 @@ fn read_keyboard_command(encounter: &Encounter) -> Option<Command> {
 
 /// A release build on Windows has no console, so without this file a crash leaves no trace.
 #[cfg(not(debug_assertions))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the log holds only the latest crash"
+)]
 fn write_panics_beside_exe() {
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -609,16 +618,8 @@ async fn run_table(
                 let landed = banner.landed(&encounter.strikes, now);
                 let finished = banner.finished(&encounter.strikes, now);
                 // Input reads the real encounter; drawing shows it as the dice have revealed it.
-                let shown = (encounter.as_shown(landed, finished)).map(|encounter| Deal {
-                    number: play.deal.number,
-                    encounter,
-                    seats: play.deal.seats.clone(),
-                });
-                let drawn = Play {
-                    deal: shown.as_ref().unwrap_or(play.deal),
-                    ..play
-                };
-                let drawn_encounter = &drawn.deal.encounter;
+                let drawn = play.shown(landed, finished);
+                let drawn_encounter = &drawn.encounter;
                 feed.update(drawn_encounter.log.len(), now);
                 // The ownership gate: off your turn the cursor aims at nothing and no key
                 // acts. The host checks the same rule again.

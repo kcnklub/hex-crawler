@@ -21,10 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust stable with Clippy and rustfmt
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
-          rustup default stable
+      - name: Install the Rust in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -43,12 +41,21 @@ jobs:
             exit 1
           fi
 
+      - name: Libraries to draw with no screen or graphics card
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libx11-6 libxi6 libxkbcommon0 binutils
+
       - name: Build
         id: build
         run: cargo build --all-targets --locked
 
       - name: Test
         run: cargo test --locked
+
+      - name: Run the game alone in an empty folder
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/native-check.sh
 
       - name: Clippy
         # Still lint when tests fail, so one run reports both.
@@ -59,23 +66,52 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo fmt --all --check
 
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Scripts delete only folders they made
+        # A script once deleted the folder it was given, which could be the whole checkout.
+        run: |
+          if grep -rnE 'rm +-[a-zA-Z]*r' scripts .claude/skills --include='*.sh' \
+            | grep -vE 'rm -rf (target/[a-z]|"\$(tmp|assets|alone)"|"\$CI_GATE_STATE_DIR")'; then
+            echo "Delete only named files, folders under target/, or a folder from mktemp -d."
+            exit 1
+          fi
+
+      - name: Test the CI gate
+        run: .claude/skills/ci-gate/test-ci-gate.sh --offline
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust stable with the WebAssembly target
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown --no-self-update
-          rustup default stable
+      - name: Install the Rust in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build the browser game
-        run: scripts/web.sh
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Play the browser game as a phone and as a desktop
+        env:
+          CHROMIUM: google-chrome
+        run: scripts/web-check.sh
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: web-check
+          path: target/web-check
+          if-no-files-found: ignore
 
       - name: Clippy for the browser
         # The browser socket code only compiles for wasm, so the native lint never sees it.
@@ -87,10 +123,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust stable with Clippy and the WebAssembly target
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown --no-self-update
-          rustup default stable
+      - name: Install the Rust in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
 
       - uses: Swatinem/rust-cache@v2
         with:

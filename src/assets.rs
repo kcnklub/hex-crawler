@@ -19,6 +19,10 @@ pub struct AssetFile {
 
 impl AssetFile {
     #[cfg(target_arch = "wasm32")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "web.sh puts every asset beside the page"
+    )]
     pub async fn load(self) -> Result<Cow<'static, [u8]>, Error> {
         macroquad::file::load_file(self.path).await.map(Cow::from)
     }
@@ -105,6 +109,7 @@ pub const ENEMIES: [UnitArt; 3] = [
 ];
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "tests never run in a browser")]
 mod tests {
     use macroquad::prelude::{Image, ImageFormat};
 

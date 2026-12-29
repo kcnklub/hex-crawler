@@ -363,7 +363,8 @@ mod tests {
     use crate::hud::{HudForm, HudHit};
     use crate::rng::doubles::Zero;
 
-    /// The room a phone browser leaves, upright and sideways, from the smallest iPhone up.
+    /// The room some real phones' browsers leave, upright and sideways, from the smallest
+    /// iPhone up. `phones` adds every size between.
     const PHONES: [(f32, f32); 7] = [
         (320.0, 568.0),
         (360.0, 600.0),
@@ -376,8 +377,13 @@ mod tests {
     const MIN_TAP: f32 = 36.0;
 
     fn phones() -> impl Iterator<Item = HudLayout> {
+        let upright = (320..=440)
+            .step_by(10)
+            .flat_map(|w| (560..=940).step_by(20).map(move |h| (w as f32, h as f32)));
         PHONES
             .into_iter()
+            .chain(upright.clone())
+            .chain(upright.map(|(w, h)| (h, w)))
             .map(|(w, h)| HudLayout::for_input(vec2(w, h), true, Reading::Nothing))
     }
 
@@ -442,7 +448,8 @@ mod tests {
 
     #[test]
     fn the_board_keeps_about_half_the_screen_or_more() {
-        for hud in phones() {
+        for (w, h) in PHONES {
+            let hud = HudLayout::for_input(vec2(w, h), true, Reading::Nothing);
             let (board, screen) = (hud.stage.w * hud.stage.h, hud.screen.x * hud.screen.y);
             assert!(board > 0.48 * screen, "{}: {}", hud.screen, board / screen);
             for part in [hud.top_bar, hud.hand] {

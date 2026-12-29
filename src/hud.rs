@@ -1638,6 +1638,14 @@ mod tests {
         (2560.0, 1440.0),
     ];
 
+    /// `SIZES`, and every window between a small and a large one in steps.
+    fn sizes() -> impl Iterator<Item = (f32, f32)> {
+        let between = (700..=2560)
+            .step_by(60)
+            .flat_map(|w| (500..=1440).step_by(47).map(move |h| (w as f32, h as f32)));
+        SIZES.into_iter().chain(between)
+    }
+
     /// Explorer id 2 acts first under the all-zero rng (shuffle swaps it to the front); every die
     /// is a 1.
     fn explorer_turn() -> Encounter {
@@ -2594,7 +2602,7 @@ mod tests {
 
     #[test]
     fn layout_is_inside_the_window_and_non_overlapping_at_every_size() {
-        for (w, h) in SIZES {
+        for (w, h) in sizes() {
             let l = HudLayout::new(vec2(w, h), true);
             let screen = Rect::new(0.0, 0.0, w, h);
             let inside = |outer: Rect, r: Rect| {
