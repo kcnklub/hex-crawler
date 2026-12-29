@@ -482,9 +482,15 @@ impl HudLayout {
     /// or title where the window allows, and tall enough for `caption_rows` over the dice.
     pub fn roll_banner(&self, content_w: f32, caption_rows: usize) -> Rect {
         let s = self.roll_banner_scale();
-        let stage = self.stage;
-        let w = (content_w + 64.0 * s).min(stage.w - 24.0 * s);
         let h = 214.0 * s + caption_rows.saturating_sub(1) as f32 * self.roll_caption_step();
+        self.over_board_top(content_w + 64.0 * s, h)
+    }
+
+    /// A `w` by `h` card centred over the top of the board, narrower where the board is.
+    fn over_board_top(&self, w: f32, h: f32) -> Rect {
+        let s = self.roll_banner_scale();
+        let stage = self.stage;
+        let w = w.min(stage.w - 24.0 * s);
         Rect::new(stage.center().x - w / 2.0, stage.y + 14.0 * s, w, h)
     }
 

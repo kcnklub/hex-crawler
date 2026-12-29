@@ -2112,6 +2112,26 @@ fn throw_caption(throw: Throw) -> String {
     }
 }
 
+/// The card behind a banner that fades in and out over the board. It slides down into `rest` as it
+/// fades in. Returns where it is now, for what is written on it.
+fn draw_fading_card(rest: Rect, s: f32, opacity: f32) -> Rect {
+    let card = moved(rest, 0.0, -(1.0 - opacity) * 12.0 * s);
+    fill_round(
+        moved(card, 0.0, 4.0 * s),
+        10.0 * s,
+        Color::new(0.0, 0.0, 0.0, 0.45 * opacity),
+    );
+    fill_round(card, 10.0 * s, faded(FELT_DARK, opacity));
+    stroke_round(card, 10.0 * s, 2.0 * s, faded(GOLD, opacity));
+    stroke_round(
+        grown(card, -7.0 * s),
+        6.0 * s,
+        1.0 * s,
+        faded(GOLD, 0.4 * opacity),
+    );
+    card
+}
+
 /// The strike playing now, over the top of the board: who attacks whom, then each throw's
 /// dice tumbling and landing in turn, with the result stamped under each.
 fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
@@ -2161,25 +2181,8 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     let title_room = stage.w - if hud.is_phone() { 72.0 } else { 96.0 } * s;
     let title_size = fitted(&fonts.display, &title, title_room, 24.0 * s);
     let title_w = text_width_in(&fonts.display, &title, title_size);
-    let card = moved(
-        hud.roll_banner(row_w.max(title_w), caption_rows),
-        0.0,
-        -(1.0 - a) * 12.0 * s,
-    );
+    let card = draw_fading_card(hud.roll_banner(row_w.max(title_w), caption_rows), s, a);
     let cx = card.center().x;
-    fill_round(
-        moved(card, 0.0, 4.0 * s),
-        10.0 * s,
-        Color::new(0.0, 0.0, 0.0, 0.45 * a),
-    );
-    fill_round(card, 10.0 * s, faded(FELT_DARK, a));
-    stroke_round(card, 10.0 * s, 2.0 * s, faded(GOLD, a));
-    stroke_round(
-        grown(card, -7.0 * s),
-        6.0 * s,
-        1.0 * s,
-        faded(GOLD, 0.4 * a),
-    );
     text_centered(
         &fonts.display,
         &title,
@@ -3156,7 +3159,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         58.0 * s,
         color,
     );
-    draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s);
+    draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s, GOLD);
     let next = next_encounter_line(play);
     text_centered(
         &fonts.body_semibold,
@@ -3811,9 +3814,9 @@ fn draw_notice(text: &str, at: Vec2, fonts: &Fonts, s: f32) {
     );
 }
 
-/// A gold rule with a diamond at each end, centred on `at`.
-fn draw_rule(at: Vec2, half: f32, s: f32) {
-    draw_line(at.x - half, at.y, at.x + half, at.y, 1.5 * s, GOLD);
+/// A rule with a diamond at each end, centred on `at`.
+fn draw_rule(at: Vec2, half: f32, s: f32, color: Color) {
+    draw_line(at.x - half, at.y, at.x + half, at.y, 1.5 * s, color);
     for dx in [-half - 6.0 * s, half + 6.0 * s] {
         let p = vec2(at.x + dx, at.y);
         let d = 4.0 * s;
@@ -3824,7 +3827,7 @@ fn draw_rule(at: Vec2, half: f32, s: f32) {
                 p + vec2(d, 0.0),
                 p + vec2(0.0, d),
             ],
-            GOLD,
+            color,
         );
     }
 }
@@ -3833,7 +3836,7 @@ pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>, fonts
     let s = layout.scale;
     let t = layout.title;
     text_centered(&fonts.display, "HEX CRAWLER", t.x, t.y, 76.0 * s, PARCHMENT);
-    draw_rule(vec2(t.x, t.y + 22.0 * s), 170.0 * s, s);
+    draw_rule(vec2(t.x, t.y + 22.0 * s), 170.0 * s, s, GOLD);
     let sub = layout.subtitle;
     let line = "Into the Blackstone Fortress";
     text_centered(
@@ -4386,7 +4389,7 @@ pub fn draw_waiting(line: &str, screen: Vec2, fonts: &Fonts) {
     let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
     let at = screen / 2.0;
     text_centered(&fonts.display, line, at.x, at.y, 30.0 * s, PARCHMENT);
-    draw_rule(vec2(at.x, at.y + 20.0 * s), 120.0 * s, s);
+    draw_rule(vec2(at.x, at.y + 20.0 * s), 120.0 * s, s, GOLD);
     text_centered(
         &fonts.body,
         "Esc goes back",
