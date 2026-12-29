@@ -24,8 +24,8 @@ use crate::enemy_sheet::Sheet;
 use crate::floor::FLOOR_TOP;
 use crate::hud::{
     AbilityState, Aim, Banner, CardPick, EndInput, EndView, FACE_W, HandCards, HudHit, HudLayout,
-    LogFeed, LogScroll, StatsLayout, StatsPage, TextSpot, ability_states, deal_cards,
-    visible_log_rows, wrap,
+    LogFeed, LogScroll, StatsLayout, StatsPage, TakeOverBanner, TextSpot, ability_states,
+    deal_cards, visible_log_rows, wrap,
 };
 use crate::loading::all;
 use crate::menu::{
@@ -39,7 +39,7 @@ use crate::session::{Lobby, Play};
 use crate::sky::Sky;
 use crate::stats::{Ending, Finished, KindTally, Tally};
 use crate::strike_playback::{CloseUp, Frame, Showing, faces};
-use crate::table::Control;
+use crate::table::{Control, Presence};
 use crate::view::{
     Canvas, CloseLook, Framing, HEX_R, OrbitCamera, Pick, Placement, View, card_height, facing,
     placements, screen_right, world_of,
@@ -1015,6 +1015,9 @@ pub struct HudState<'a> {
     pub hovered_card: Option<usize>,
     /// What the next tap does, where the layout has a line for it.
     pub prompt: Option<String>,
+    /// The offer to take over an away player's explorers, and whether the cursor is on its
+    /// button. `None` when this window can't.
+    pub take_over: Option<(TakeOverBanner, bool)>,
 }
 
 /// The last pass: the 2D HUD, every position taken from `hud` and every pixel size scaled by it.
@@ -1051,6 +1054,9 @@ pub fn draw_hud(
     }
     draw_hand(play, hud, aim, state.pick, state.hovered_card, art, fonts);
     draw_pay_banner(encounter, hud, aim, state.pick, fonts);
+    if let (Some((banner, lit)), Control::Away { player, .. }) = (state.take_over, play.control) {
+        draw_take_over_banner(banner, player, lit, fonts);
+    }
     if let Some(frame) = state.roll {
         draw_roll_banner(frame, hud, fonts);
     }
@@ -1407,7 +1413,13 @@ fn turn_line(play: &Play) -> String {
             let name = encounter.unit(*unit).map_or("", |u| stats(u.kind).name);
             match play.control {
                 Control::Waiting(player) => format!("{player} is playing {name}"),
-                _ => format!("{name}'s turn"),
+                Control::Away { player, .. } => format!("{player} is away"),
+                _ => match play.table.owner_during(&encounter.phase) {
+                    Some(owner) if owner.presence == Presence::Covered => {
+                        format!("Playing {name} for {}", owner.name)
+                    }
+                    _ => format!("{name}'s turn"),
+                },
             }
         }
         Phase::EnemyActivation { unit, .. } => {
@@ -1843,6 +1855,9 @@ fn draw_hand(
     match (&encounter.phase, play.control) {
         (Phase::ExplorerActivation { .. }, Control::Waiting(player)) => {
             draw_plaque(b, "Waiting for", player, PARCHMENT, fonts, hud)
+        }
+        (Phase::ExplorerActivation { .. }, Control::Away { player, .. }) => {
+            draw_plaque(b, "Away", player, CRIMSON_TEXT, fonts, hud)
         }
         (Phase::ExplorerActivation { .. }, _) if yours => {
             draw_end_button(b, aim == Aim::Hud(HudHit::EndButton), fonts, hud)
@@ -2456,6 +2471,18 @@ fn draw_pay_banner(
         };
         draw_die(rect, face, look, s);
     }
+}
+
+fn draw_take_over_banner(b: TakeOverBanner, player: &str, lit: bool, fonts: &Fonts) {
+    let s = b.scale;
+    fill_round(moved(b.card, 0.0, 4.0 * s), 10.0 * s, SHADOW);
+    fill_round(b.card, 10.0 * s, FELT_DARK);
+    stroke_round(b.card, 10.0 * s, 2.0 * s, GOLD);
+    let line = format!("{player} is away");
+    let size = fitted(&fonts.display, &line, b.card.w - 24.0 * s, 17.0 * s);
+    let cx = b.card.center().x;
+    text_centered(&fonts.display, &line, cx, b.line_y, size, PARCHMENT);
+    draw_button(b.button, "Take Over", lit, ButtonKind::Gold, fonts, s);
 }
 
 /// The outline of a banner with pointed ends.
@@ -4279,7 +4306,8 @@ pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &
         stroke_round(*plate, 6.0 * s, 1.5 * s, if me { GOLD } else { BRASS });
         let n = (i + 1).to_string();
         let mid = plate.center().y;
-        let alpha = if player.connected { 1.0 } else { 0.45 };
+        let here = player.presence == Presence::Here;
+        let alpha = if here { 1.0 } else { 0.45 };
         text_centered(
             &fonts.numbers_bold,
             &n,
@@ -4298,7 +4326,7 @@ pub fn draw_lobby(lobby: &Lobby, layout: &LobbyLayout, start_lit: bool, fonts: &
             size,
             faded(PARCHMENT, alpha),
         );
-        let tags: Vec<&str> = [(i == 0, "HOST"), (me, "YOU"), (!player.connected, "AWAY")]
+        let tags: Vec<&str> = [(i == 0, "HOST"), (me, "YOU"), (!here, "AWAY")]
             .into_iter()
             .filter_map(|(on, tag)| on.then_some(tag))
             .collect();

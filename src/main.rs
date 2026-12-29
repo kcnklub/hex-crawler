@@ -543,6 +543,7 @@ async fn run_table(
         let screen = vec2(screen_width(), screen_height());
         let hud = HudLayout::for_input(screen, pointer.touching(), reading);
         let mut deal = false;
+        let mut take_over = false;
         let mut command = None;
         clear_background(SKY);
         match session.screen() {
@@ -709,6 +710,21 @@ async fn run_table(
                     }
                 }
 
+                // Offered once the dice before the away player's turn have finished playing.
+                let can_take_over = play.control == drawn.control
+                    && matches!(
+                        play.control,
+                        Control::Away {
+                            can_take_over: true,
+                            ..
+                        }
+                    );
+                let take_over_banner = (can_take_over && !hud.covers_board()).then(|| {
+                    let banner = hud.take_over_banner();
+                    (banner, banner.button.contains(cursor))
+                });
+                take_over = clicked && take_over_banner.is_some_and(|(_, on_button)| on_button);
+
                 set_camera(&view);
                 board.draw(&drawn_encounter.board, view.matrix());
                 draw_world(
@@ -747,6 +763,7 @@ async fn run_table(
                     pick,
                     hovered_card,
                     prompt: prompt(pick, hud.reading, aim, encounter).filter(|_| yours),
+                    take_over: take_over_banner,
                 };
                 draw_hud(&drawn, &hud, aim, art, fonts, enemy, state);
                 if !hud.is_phone() {
@@ -812,6 +829,9 @@ async fn run_table(
         }
         if let Some(command) = command {
             session.submit(command);
+        }
+        if take_over {
+            session.take_over();
         }
         if deal {
             session.deal();
