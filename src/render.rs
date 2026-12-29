@@ -1402,12 +1402,28 @@ fn outcome_word(outcome: Ending) -> &'static str {
     }
 }
 
-/// After an encounter: what starts the next one, as this window sees it.
-fn next_encounter_line(play: &Play) -> String {
-    match play.control {
-        Control::You => "You start the next encounter".to_string(),
-        _ => format!("Waiting for {} to start a new encounter", play.table.host()),
-    }
+/// After an encounter: how far the expedition got, and what starts the next encounter, as
+/// this window sees it.
+fn expedition_lines(play: &Play, outcome: Ending) -> (String, String) {
+    let expedition = &play.deal.expedition;
+    let (summary, next) = match outcome {
+        Ending::Victory => (
+            format!("Encounter {} cleared", expedition.encounter_number()),
+            "the next encounter",
+        ),
+        Ending::Defeat => (
+            match expedition.cleared {
+                1 => "Expedition over: 1 encounter cleared".to_string(),
+                n => format!("Expedition over: {n} encounters cleared"),
+            },
+            "a new expedition",
+        ),
+    };
+    let next = match play.control {
+        Control::You => format!("You start {next}"),
+        _ => format!("Waiting for {} to start {next}", play.table.host()),
+    };
+    (summary, next)
 }
 
 /// Whose turn it is, for the right end of the top strip.
@@ -1466,7 +1482,14 @@ fn draw_top_strip(play: &Play, hud: &HudLayout, art: &Art, fonts: &Fonts) {
         let w = text_width_in(&fonts.display, &round, size);
         draw_line(at.x, y, at.x + w, y, 1.5 * s, GOLD);
     }
-    let threat = format!("Threat {}", encounter.threat.level());
+    let number = format!("Encounter {}", play.deal.expedition.encounter_number());
+    let mut threat = format!("Threat {}", encounter.threat.level());
+    match text.encounter {
+        Some(TextSpot { at, size }) => {
+            draw_text_in(&fonts.numbers, &number, at.x, at.y, hud.text(size), MUTED);
+        }
+        None => threat = format!("{number} · {threat}"),
+    }
     let (at, size) = (text.threat.at, hud.text(text.threat.size));
     draw_text_in(&fonts.numbers, &threat, at.x, at.y, size, MUTED);
     let threat_right = at.x + text_width_in(&fonts.numbers, &threat, size) + 10.0 * s;
@@ -3204,14 +3227,22 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         color,
     );
     draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s, GOLD);
-    let next = next_encounter_line(play);
+    let (summary, next) = expedition_lines(play, outcome);
     text_centered(
         &fonts.body_semibold,
-        &next,
+        &summary,
         centre.x,
         card.y + 138.0 * s,
         20.0 * s,
         PARCHMENT,
+    );
+    text_centered(
+        &fonts.body,
+        &next,
+        centre.x,
+        card.y + 166.0 * s,
+        16.0 * s,
+        MUTED,
     );
     let button = |rect: Rect, key: &str, label: &str, lit: bool| match hud.help {
         Some(_) => draw_key_button(rect, key, label, lit, fonts, s),
@@ -3221,7 +3252,11 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
     button(stats_button, "Tab", "Encounter stats", lit);
     if let Some(rect) = play_again {
         let lit = hover == Some(EndInput::PlayAgain);
-        button(rect, "R", "Play again", lit);
+        let label = match outcome {
+            Ending::Victory => "Next encounter",
+            Ending::Defeat => "New expedition",
+        };
+        button(rect, "R", label, lit);
     }
 }
 

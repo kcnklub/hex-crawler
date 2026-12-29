@@ -168,6 +168,8 @@ pub struct TextSpot {
 #[derive(Clone, Copy, Debug)]
 pub struct TopText {
     pub round: TextSpot,
+    /// The encounter's number, on its own line. `None` puts it before the threat.
+    pub encounter: Option<TextSpot>,
     pub threat: TextSpot,
     /// The gold line under the round.
     pub rule_y: Option<f32>,
@@ -291,6 +293,7 @@ impl HudLayout {
                 at: vec2(left, 42.0 * s),
                 size: 24.0 * s,
             },
+            encounter: None,
             threat: TextSpot {
                 at: vec2(left, 68.0 * s),
                 size: 14.0 * s,
@@ -736,9 +739,9 @@ impl HudLayout {
             false => (self.scale, 44.0 * self.scale),
         };
         let centre = self.stage.center();
-        let h = 182.0 * s + button_h;
+        let h = 210.0 * s + button_h;
         let card = Rect::new(centre.x - 230.0 * s, centre.y - h / 2.0, 460.0 * s, h);
-        let button = |left: f32| Rect::new(left, card.y + 162.0 * s, 200.0 * s, button_h);
+        let button = |left: f32| Rect::new(left, card.y + 190.0 * s, 200.0 * s, button_h);
         let (play_again, stats_button) = match you_deal {
             true => (
                 Some(button(centre.x - 210.0 * s)),
