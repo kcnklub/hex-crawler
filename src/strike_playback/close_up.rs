@@ -1,19 +1,18 @@
 //! The close-up of a strike: how far the camera has pushed in on the struck unit at a given
 //! moment, and what the blow does to the attacker, the victim and the picture. Worked out from
-//! the roll banner's clock alone, so any moment can be shown again. Pure: render.rs draws it.
+//! the roll banner's clock alone, so any moment can be shown again.
 
 use macroquad::math::{Rect, Vec2, vec2};
 
 use crate::effects::{Animation, VictimMove, animation};
 use crate::encounter::{Encounter, Strike, StrikeResult, UnitId};
-use crate::roll_banner::{Frame, land_seconds, play_seconds};
 use crate::view::{CloseLook, placement_of};
+
+use super::roll_banner::{Frame, PULL_BACK, land_seconds, play_seconds};
 
 /// When the camera starts and stops moving in, in seconds from the start of the strike. It is
 /// close before the first die can land.
 const PUSH_IN: (f32, f32) = (0.1, 0.65);
-/// Seconds the camera takes to go back to the player's own view, at the end of the strike.
-const PULL_BACK: f32 = 0.3;
 /// Seconds from the last die landing, when the attacker moves, to the blow landing.
 const BLOW: f32 = 0.1;
 /// Seconds the effect over the victim lasts.
@@ -64,11 +63,6 @@ fn at(track: &Track, seconds: f32) -> f32 {
 fn ease(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
-}
-
-/// When the camera leaves the victim, in seconds from the start of `strike`.
-pub fn pull_back_seconds(strike: &Strike) -> f32 {
-    play_seconds(strike) - PULL_BACK
 }
 
 /// A fading picture of the victim where it stood a moment ago.
@@ -230,7 +224,7 @@ mod tests {
     use crate::drone::Threat;
     use crate::encounter::{Before, Kind, Phase, Throw, Unit, UnitId};
     use crate::hex::Hex;
-    use crate::roll_banner::RollBanner;
+    use crate::strike_playback::roll_banner::{RollBanner, pull_back_seconds};
 
     /// Explorer 1 strikes the drone `victim` with one die.
     fn strike(victim: UnitId, result: StrikeResult) -> Strike {

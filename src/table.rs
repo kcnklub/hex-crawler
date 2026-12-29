@@ -148,7 +148,8 @@ impl Table {
     /// The host takes over the explorers of the away player whose turn it is, until that player
     /// comes back. Does nothing on any other turn.
     pub fn take_over(&mut self) {
-        let Some(away) = self.active_owner().map(|p| p.name.clone()) else {
+        let owner = (self.deal.as_ref()).and_then(|d| self.owner_during(&d.encounter.phase));
+        let Some(away) = owner.map(|p| p.name.clone()) else {
             return;
         };
         for p in &mut self.players {
@@ -184,14 +185,18 @@ impl Table {
     /// of the active explorer (or the host once they took over), nobody while that owner is away
     /// or enemies act.
     pub fn controller(&self) -> Option<&str> {
-        let Some(deal) = &self.deal else {
-            return Some(self.host());
-        };
-        match &deal.encounter.phase {
+        match &self.deal {
+            Some(deal) => self.controller_during(&deal.encounter.phase),
+            None => Some(self.host()),
+        }
+    }
+
+    fn controller_during(&self, phase: &Phase) -> Option<&str> {
+        match phase {
             Phase::Over(_) => Some(self.host()),
             Phase::EnemyActivation { .. } => None,
             Phase::ExplorerActivation { .. } => {
-                let owner = self.active_owner()?;
+                let owner = self.owner_during(phase)?;
                 match owner.presence {
                     Presence::Here => Some(&owner.name),
                     Presence::Away => None,
@@ -201,18 +206,27 @@ impl Table {
         }
     }
 
-    /// The player who was dealt the explorer whose turn it is, here or not.
-    pub fn active_owner(&self) -> Option<&Player> {
-        let deal = self.deal.as_ref()?;
-        let Phase::ExplorerActivation { unit, .. } = &deal.encounter.phase else {
+    /// The player who was dealt the explorer whose turn `phase` is, here or not.
+    pub fn owner_during(&self, phase: &Phase) -> Option<&Player> {
+        let Phase::ExplorerActivation { unit, .. } = phase else {
             return None;
         };
-        let name = deal.seats.get(unit)?;
+        let name = self.deal.as_ref()?.seats.get(unit)?;
         self.players.iter().find(|p| p.name == *name)
     }
 
     pub fn control_for(&self, name: &str) -> Control<'_> {
-        match (self.controller(), self.active_owner()) {
+        match &self.deal {
+            Some(deal) => self.control_during(&deal.encounter.phase, name),
+            None if name == self.host() => Control::You,
+            None => Control::Waiting(self.host()),
+        }
+    }
+
+    /// What `name` could do while the encounter was in `phase`. The board can still show a phase
+    /// that has passed, while the dice that ended it play.
+    pub fn control_during(&self, phase: &Phase, name: &str) -> Control<'_> {
+        match (self.controller_during(phase), self.owner_during(phase)) {
             (Some(p), _) if p == name => Control::You,
             (Some(p), _) => Control::Waiting(p),
             (None, Some(owner)) => Control::Away {
@@ -279,6 +293,29 @@ mod tests {
             selected_die: None,
             destiny_spent: 0,
         };
+    }
+
+    #[test]
+    fn a_turn_still_on_the_board_belongs_to_its_own_player_not_the_away_one_after_it() {
+        let mut table = table_of(&["host", "a"]);
+        table.deal_new_encounter(Party::Random, &mut Lcg(1));
+        let turn_of = |table: &Table, name: &str| {
+            let seats = &table.deal().unwrap().seats;
+            *seats.iter().find(|(_, owner)| *owner == name).unwrap().0
+        };
+        let (hosts, theirs) = (turn_of(&table, "host"), turn_of(&table, "a"));
+        activate(&mut table, hosts);
+        let shown = table.deal().unwrap().encounter.phase.clone();
+        activate(&mut table, theirs);
+        table.drop_player("a");
+        assert_eq!(table.control_during(&shown, "host"), Control::You);
+        assert_eq!(
+            table.control_for("host"),
+            Control::Away {
+                player: "a",
+                can_take_over: true,
+            }
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ use macroquad::prelude::*;
 
 use crate::attack::WeaponKind;
 use crate::encounter::StrikeResult;
-use crate::roll_banner::mixed;
+use crate::rng::mixed;
 
 /// How the struck unit moves, and how far, in heights of its card away from the attacker.
 #[derive(Clone, Copy, Debug, PartialEq)]

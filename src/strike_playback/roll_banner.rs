@@ -1,12 +1,11 @@
 //! The roll banner's timing: which strikes are new, when each one plays, and what each of its
 //! dice shows at a given moment, tumbling or landed. Strikes play one after another. Also how
-//! long a strike takes to play, which encounter.rs waits out before an enemy acts, and which
-//! strikes' close-ups the player skipped. Pure: render.rs draws the frame.
+//! long each part of a strike takes, and which strikes' close-ups the player skipped.
 
 use std::collections::VecDeque;
 
-use crate::close_up;
 use crate::encounter::{Strike, Throw};
+use crate::rng::mixed;
 
 /// Seconds the banner fades in before its first die rolls.
 const INTRO: f32 = 0.2;
@@ -18,6 +17,8 @@ const GAP: f32 = 0.35;
 const HOLD: f32 = 0.9;
 /// Seconds the banner fades out.
 const FADE: f32 = 0.25;
+/// Seconds a close-up's camera takes to go back to the player's own view, at the end of the strike.
+pub const PULL_BACK: f32 = 0.3;
 /// How many times a tumbling die changes face before it lands.
 const FLICKS: f32 = 9.0;
 
@@ -34,6 +35,11 @@ pub fn land_seconds(strike: &Strike) -> f32 {
 /// Seconds from the banner appearing to it being gone.
 pub fn play_seconds(strike: &Strike) -> f32 {
     land_seconds(strike) + HOLD + FADE
+}
+
+/// When a close-up's camera leaves the victim, in seconds from the start of `strike`.
+pub fn pull_back_seconds(strike: &Strike) -> f32 {
+    play_seconds(strike) - PULL_BACK
 }
 
 /// The number of faces the die of `throw` has.
@@ -132,7 +138,7 @@ impl RollBanner {
             let already_close = last.is_some_and(|q| {
                 same_pair(&strikes[q.index], strike)
                     && !q.skipped
-                    && q.seconds(now) < close_up::pull_back_seconds(&strikes[q.index])
+                    && q.seconds(now) < pull_back_seconds(&strikes[q.index])
             });
             self.queue.push_back(Queued {
                 index,
@@ -254,13 +260,6 @@ fn flicker(faces: u8, seed: u64, progress: f32) -> u8 {
         face = (face + 1 + mixed(seed ^ (n << 16)) % (faces as u64 - 1)) % faces as u64;
     }
     face as u8 + 1
-}
-
-/// A well-scrambled number from `x`, the same every time (SplitMix64's finaliser).
-pub fn mixed(x: u64) -> u64 {
-    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
 }
 
 #[cfg(test)]
