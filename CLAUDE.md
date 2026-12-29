@@ -10,6 +10,8 @@ To see the game, run `scripts/screens.sh`; see `.claude/skills/screens/SKILL.md`
 
 Create worktrees under `./.claude/worktrees/`, and remove each one once its work has merged.
 
+Follow `docs/agents/coding-standards.md`. It holds the owner's standing rules. Don't keep rules in machine-local agent memory. When the owner settles a new durable rule, add it to that file.
+
 ## Agent skills
 
 ### Issue tracker
