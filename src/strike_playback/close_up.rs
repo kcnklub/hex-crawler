@@ -242,12 +242,14 @@ mod tests {
             result,
             before: Before {
                 victim: Unit::new(victim, Kind::DRONE, Hex::new(1, 0)),
+                others: Vec::new(),
                 log: 0,
                 phase: Phase::ExplorerActivation {
                     unit: 1,
                     dice: vec![],
                     selected_die: None,
                     destiny_spent: 0,
+                    bonus: Default::default(),
                 },
                 threat: Threat::default(),
             },

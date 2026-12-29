@@ -12,7 +12,7 @@ use crate::ability::{Effect, MAX_ABILITIES, Target};
 use crate::attack::Chance;
 use crate::encounter::{AbilityUse, DESTINY_DICE, DieRef, Encounter, Turn, UnitId, stats};
 use crate::enemy::Card;
-use crate::gear::MAX_HAND;
+use crate::gear::{FreeAction, Gear, MAX_HAND, Play, WARES};
 use crate::phone_hud;
 use crate::rng::Rng;
 use crate::roster::MAX_ACTION_DICE;
@@ -74,6 +74,29 @@ pub struct HudLayout {
     pub lift: HandLift,
     /// The dice the pay banner offers, in its order. Empty while it is closed.
     pub paying: [Option<DieRef>; MAX_ACTION_DICE + DESTINY_DICE],
+    /// Where the tiles down the board's left edge go.
+    pub tiles: TileColumns,
+    /// The one-use gear of the shown explorer, a tile for each kind.
+    pub gear: [Option<Gear>; WARES.len()],
+    /// Whether the active explorer has a free action to do or skip.
+    pub free: bool,
+}
+
+/// Tiles in columns, filled top to bottom and then left to right.
+#[derive(Clone, Copy, Debug)]
+pub struct TileColumns {
+    pub first: Rect,
+    /// From one tile to the next, across and down.
+    pub step: Vec2,
+    pub rows: usize,
+}
+
+impl TileColumns {
+    fn place(&self, n: usize) -> Rect {
+        let across = (n / self.rows) as f32 * self.step.x;
+        let down = (n % self.rows) as f32 * self.step.y;
+        self.first.offset(vec2(across, down))
+    }
 }
 
 /// Which arrangement of the HUD fits this window and the way it is being played.
@@ -164,6 +187,11 @@ pub enum Reading {
         explorer: UnitId,
         slot: usize,
     },
+    /// What a piece of `explorer`'s one-use gear does.
+    Gear {
+        explorer: UnitId,
+        gear: Gear,
+    },
 }
 
 impl Reading {
@@ -175,12 +203,19 @@ impl Reading {
         }
     }
 
-    /// Closes an ability card once the hand shows another explorer's, and an enemy card once
-    /// those enemies are gone.
+    /// Closes an ability card once the hand shows another explorer's, a piece of gear once it is
+    /// used up too, and an enemy card once those enemies are gone.
     pub fn checked(self, encounter: &Encounter) -> Reading {
         let open = match self {
             Reading::Ability { explorer, .. } => {
                 encounter.shown_explorer().map(|e| e.id) == Some(explorer)
+            }
+            Reading::Gear { explorer, gear } => {
+                encounter.shown_explorer().map(|e| e.id) == Some(explorer)
+                    && encounter
+                        .one_use_gear(explorer)
+                        .iter()
+                        .any(|&(g, _)| g == gear)
             }
             Reading::Enemy(turn) => !encounter.members(turn).is_empty(),
             Reading::Nothing | Reading::Log => true,
@@ -229,6 +264,12 @@ pub enum HudHit {
     Card(usize),
     /// The n-th die on the pay banner, in `CardPick::paying` order.
     PayDie(usize),
+    /// The n-th tile of one-use gear, in `Encounter::one_use_gear` order.
+    Gear(usize),
+    /// The n-th tile of one-use gear on a phone, whose rules are not open: a tap opens them.
+    OpenGear(usize),
+    /// The free action's tile: a click skips it.
+    SkipFree,
     EndButton,
     /// The log tab: a click opens or closes the drawer.
     LogTab,
@@ -386,6 +427,13 @@ impl HudLayout {
             log: log_open.then_some(drawer),
             lift: HandLift::default(),
             paying: Default::default(),
+            tiles: TileColumns {
+                first: Rect::new(feed.x, top_bar.bottom() + 10.0 * s, 196.0 * s, 38.0 * s),
+                step: vec2(204.0, 44.0) * s,
+                rows: WARES.len(),
+            },
+            gear: Default::default(),
+            free: false,
         }
     }
 
@@ -414,6 +462,22 @@ impl HudLayout {
             *slot = Some(die);
         }
         HudLayout { paying, ..self }
+    }
+
+    /// This layout with the tiles of one-use gear of the explorer `encounter` shows, and of
+    /// their free action.
+    pub fn with_gear(self, encounter: &Encounter) -> HudLayout {
+        let left =
+            (encounter.shown_explorer()).map_or(Vec::new(), |e| encounter.one_use_gear(e.id));
+        let mut gear = [None; WARES.len()];
+        for (tile, &(kind, _)) in gear.iter_mut().zip(&left) {
+            *tile = Some(kind);
+        }
+        HudLayout {
+            gear,
+            free: encounter.free_action().is_some(),
+            ..self
+        }
     }
 
     /// The pay banner. Over a fan it is a row of die buttons under a line of text, centred over
@@ -497,6 +561,23 @@ impl HudLayout {
                 44.0 * s,
             ),
         }
+    }
+
+    /// The tile that says what the active explorer can do for free, before the gear.
+    pub fn free_tile(&self) -> Option<Rect> {
+        (self.free && !self.covers_board()).then(|| self.tiles.place(0))
+    }
+
+    /// One tile per kind of one-use gear, down the board's left edge. A phone hides them during a
+    /// free action, when they do nothing and could cover its targets.
+    pub fn gear_tiles(&self) -> Vec<Rect> {
+        if self.covers_board() || (self.is_phone() && self.free) {
+            return Vec::new();
+        }
+        let first = usize::from(self.free);
+        (0..self.gear.iter().flatten().count())
+            .map(|i| self.tiles.place(first + i))
+            .collect()
     }
 
     /// The part of the window left for the 3D picture, between the bars.
@@ -602,6 +683,19 @@ impl HudLayout {
         }
     }
 
+    /// The one-use gear whose rules are open.
+    pub fn opened_gear(&self) -> Option<Gear> {
+        match self.reading {
+            Reading::Gear { gear, .. } => Some(gear),
+            _ => None,
+        }
+    }
+
+    /// Whether rules are open over a phone's hand.
+    fn reads_in_hand(&self) -> bool {
+        self.opened_card().is_some() || self.opened_gear().is_some()
+    }
+
     /// Whether the open log or enemy card fills the board's part of a phone's screen, so
     /// nothing else is drawn or tapped there.
     pub fn covers_board(&self) -> bool {
@@ -609,8 +703,8 @@ impl HudLayout {
     }
 
     /// What is open to read after a click at `at`. `pick` is the card-first pick before the
-    /// click. On a phone, tapping an ability card opens its rules and tapping an enemy's
-    /// initiative card opens that enemy's. The same tap again, or one anywhere else, closes it.
+    /// click. On a phone, tapping an ability card or a gear tile opens its rules and tapping an
+    /// enemy's initiative card opens that enemy's. The same tap again, or one anywhere else, closes it.
     pub fn reading_after_click(&self, at: Vec2, pick: CardPick, encounter: &Encounter) -> Reading {
         let hit = self.hit(at);
         if hit == Some(HudHit::LogTab) {
@@ -637,6 +731,13 @@ impl HudLayout {
                     None => Reading::Nothing,
                 }
             }
+            Some(HudHit::OpenGear(tile)) => match (encounter.shown_explorer(), self.gear[tile]) {
+                (Some(e), Some(gear)) => Reading::Gear {
+                    explorer: e.id,
+                    gear,
+                },
+                _ => Reading::Nothing,
+            },
             _ => Reading::Nothing,
         }
     }
@@ -693,10 +794,21 @@ impl HudLayout {
             let die = banner.dice.iter().position(near);
             return Some(die.map_or(HudHit::Chrome, HudHit::PayDie));
         }
-        if let (HandCards::Plaques { facts, .. }, Some(_)) = (self.cards, self.opened_card())
+        if let (HandCards::Plaques { facts, .. }, true) = (self.cards, self.reads_in_hand())
             && facts.contains(mouse)
         {
             return Some(HudHit::Chrome);
+        }
+        if self.free_tile().as_ref().is_some_and(near) {
+            return Some(HudHit::SkipFree);
+        }
+        if let Some(i) = self.gear_tiles().iter().position(near) {
+            return Some(
+                match self.is_phone() && self.opened_gear() != self.gear[i] {
+                    true => HudHit::OpenGear(i),
+                    false => HudHit::Gear(i),
+                },
+            );
         }
         if let Some(i) = self.dice.iter().position(near) {
             return Some(HudHit::Die(DieRef::Own(i)));
@@ -1260,6 +1372,10 @@ pub fn ability_states(
         .map(|(slot, card)| match die {
             _ if encounter.is_used_up(*card) => AbilityState::UsedUp,
             _ if pick.ability() == Some(slot) => AbilityState::Chosen,
+            _ if encounter.free_action().is_some() => match usable(encounter, slot) {
+                true => AbilityState::Ready,
+                false => AbilityState::NoDieSelected,
+            },
             None if hovered != Some(slot) => AbilityState::NoDieSelected,
             None if encounter.dice_paying(slot).is_empty() => AbilityState::TooLow,
             None if encounter.uses_of(slot).is_empty() => AbilityState::NoTarget,
@@ -1269,6 +1385,49 @@ pub fn ability_states(
             Some(_) => AbilityState::NoTarget,
         })
         .collect()
+}
+
+/// What a click on a piece of the active explorer's one-use gear can do now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GearState {
+    /// Not on this explorer's turn, or not before their free action.
+    Waiting,
+    /// It needs a higher die than they have left.
+    TooLow,
+    /// It works at once, spending `die` if it takes one.
+    Ready { die: Option<DieRef> },
+    /// It works once they pick one of the dice that can pay for it.
+    NeedsDie,
+    /// The next attack uses it up. A click puts it back.
+    Readied,
+}
+
+pub fn gear_state(encounter: &Encounter, gear: Gear) -> GearState {
+    if encounter.active_hand().is_empty() || encounter.free_action().is_some() {
+        return GearState::Waiting;
+    }
+    if encounter.is_readied(gear) {
+        return GearState::Readied;
+    }
+    let Some(min_die) = gear.min_die() else {
+        return GearState::Ready { die: None };
+    };
+    let paying = encounter.dice_at_least(min_die);
+    match encounter.selected_ref().filter(|die| paying.contains(die)) {
+        Some(die) => GearState::Ready { die: Some(die) },
+        None if paying.is_empty() => GearState::TooLow,
+        None => GearState::NeedsDie,
+    }
+}
+
+/// How a gear tile says it is paid for, as in "any die".
+pub fn gear_cost(gear: Gear) -> String {
+    match (gear.play(), gear.min_die()) {
+        (Play::NextAttack, _) => "next attack".to_string(),
+        (_, None) => "no die".to_string(),
+        (_, Some(1)) => "any die".to_string(),
+        (_, Some(min_die)) => format!("die {min_die}+"),
+    }
 }
 
 /// The key to hold while clicking to use that card of the hand instead of the default one,
@@ -1292,6 +1451,13 @@ pub enum Command {
         die: DieRef,
         chosen: AbilityUse,
     },
+    /// Plays a piece of one-use gear, spending `die` when it takes one.
+    PlayGear {
+        gear: Gear,
+        die: Option<DieRef>,
+    },
+    /// Names the action, so a second click sent before the host answers skips nothing more.
+    SkipFreeAction(FreeAction),
 }
 
 impl Command {
@@ -1302,6 +1468,8 @@ impl Command {
             Command::EndActivation => encounter.end_activation(rng),
             Command::Use(chosen) => drop(encounter.use_ability(chosen, rng)),
             Command::UseWith { die, chosen } => drop(encounter.use_ability_with(die, chosen, rng)),
+            Command::PlayGear { gear, die } => drop(encounter.play_gear(gear, die)),
+            Command::SkipFreeAction(action) => encounter.skip_free_action(action),
         }
     }
 }
@@ -1321,18 +1489,22 @@ pub enum CardPick {
         explorer: UnitId,
         chosen: AbilityUse,
     },
+    /// A piece of one-use gear is chosen; the banner asks for a die.
+    Gear { explorer: UnitId, gear: Gear },
 }
 
-/// Whether the active explorer's ability in `slot` has a target and a die that can pay it.
+/// Whether card `slot` of the active explorer's hand has a target, and either is their free
+/// action or has a die that can pay it.
 fn usable(encounter: &Encounter, slot: usize) -> bool {
-    !encounter.uses_of(slot).is_empty() && !encounter.dice_paying(slot).is_empty()
+    let payable = encounter.is_free(slot) || !encounter.dice_paying(slot).is_empty();
+    payable && !encounter.uses_of(slot).is_empty()
 }
 
 impl CardPick {
     /// The chosen card's place in the hand.
     pub fn ability(self) -> Option<usize> {
         match self {
-            CardPick::None => None,
+            CardPick::None | CardPick::Gear { .. } => None,
             CardPick::Card { ability, .. } => Some(ability),
             CardPick::Target { chosen, .. } => Some(chosen.ability),
         }
@@ -1340,26 +1512,38 @@ impl CardPick {
 
     /// What the board offers this frame: the chosen card's targets, else the selected die's.
     pub fn uses(self, encounter: &Encounter) -> Vec<AbilityUse> {
-        match self.ability() {
-            Some(slot) => encounter.uses_of(slot),
-            None => encounter.uses(),
+        match (self, self.ability()) {
+            (CardPick::Gear { .. }, _) => Vec::new(),
+            (_, Some(slot)) => encounter.uses_of(slot),
+            (_, None) => encounter.uses(),
+        }
+    }
+
+    fn explorer(self) -> Option<UnitId> {
+        match self {
+            CardPick::None => None,
+            CardPick::Card { explorer, .. }
+            | CardPick::Target { explorer, .. }
+            | CardPick::Gear { explorer, .. } => Some(explorer),
         }
     }
 
     /// The pick, or `None` once it no longer applies: off your turn, another unit acting, the
     /// card left with no target or no die to pay it, or the chosen target out of its reach.
     pub fn checked(self, encounter: &Encounter, yours: bool) -> CardPick {
-        let explorer = match self {
+        let applies = match self {
             CardPick::None => return self,
-            CardPick::Card { explorer, .. } | CardPick::Target { explorer, .. } => explorer,
+            CardPick::Card { ability, .. } => usable(encounter, ability),
+            CardPick::Target { chosen, .. } => {
+                usable(encounter, chosen.ability)
+                    && encounter.uses_of(chosen.ability).contains(&chosen)
+            }
+            CardPick::Gear { explorer, gear } => {
+                let left = encounter.one_use_gear(explorer);
+                left.iter().any(|&(g, _)| g == gear) && !self.paying(encounter).is_empty()
+            }
         };
-        let slot = self.ability().expect("a chosen card");
-        let target_kept = match self {
-            CardPick::Target { chosen, .. } => encounter.uses_of(slot).contains(&chosen),
-            _ => true,
-        };
-        let kept = yours && encounter.active_unit() == Some(explorer) && usable(encounter, slot);
-        if kept && target_kept {
+        if yours && applies && encounter.active_unit() == self.explorer() {
             self
         } else {
             CardPick::None
@@ -1369,12 +1553,14 @@ impl CardPick {
     /// What a left click on `aim` does: the next pick and the command to send. `aim` was
     /// resolved with `self.uses(encounter)`.
     pub fn click(self, aim: Aim, encounter: &Encounter) -> (CardPick, Option<Command>) {
-        let explorer = match self {
-            CardPick::None => None,
-            CardPick::Card { explorer, .. } | CardPick::Target { explorer, .. } => Some(explorer),
-        };
-        match (aim, explorer) {
+        match (aim, self.explorer()) {
             (Aim::Hud(HudHit::Card(slot)), _) => (self.after_card(slot, encounter), None),
+            (Aim::Hud(HudHit::Gear(tile)), _) => self.after_gear(tile, encounter),
+            (Aim::Hud(HudHit::OpenGear(tile)), _) => self.after_opening(tile, encounter),
+            (Aim::Hud(HudHit::SkipFree), _) => {
+                let skip = encounter.free_action().map(Command::SkipFreeAction);
+                (self, skip)
+            }
             (Aim::Hud(HudHit::PayDie(i)), _) => match self.paying(encounter).get(i) {
                 Some(&die) => self.after_die(die, encounter),
                 None => (self, None),
@@ -1387,6 +1573,9 @@ impl CardPick {
                 },
                 Some(explorer),
             ) => match encounter.selected_die_paying(chosen.ability) {
+                _ if encounter.is_free(chosen.ability) => {
+                    (CardPick::None, Some(Command::Use(chosen)))
+                }
                 Some(die) => (CardPick::None, Some(Command::UseWith { die, chosen })),
                 None => (CardPick::Target { explorer, chosen }, None),
             },
@@ -1395,9 +1584,15 @@ impl CardPick {
         }
     }
 
-    /// Choosing `die`, by click or key: it is spent if the card and its target are chosen, and
-    /// otherwise selected. A chosen card it cannot pay for goes back.
+    /// Choosing `die`, by click or key: it is spent if the card and its target or a piece of gear are chosen, and
+    /// otherwise selected. A chosen card or piece of gear it cannot pay for goes back.
     pub fn after_die(self, die: DieRef, encounter: &Encounter) -> (CardPick, Option<Command>) {
+        if let CardPick::Gear { gear, .. } = self
+            && self.paying(encounter).contains(&die)
+        {
+            let die = Some(die);
+            return (CardPick::None, Some(Command::PlayGear { gear, die }));
+        }
         let pays = (self.ability()).is_some_and(|slot| encounter.dice_paying(slot).contains(&die));
         match self {
             CardPick::Target { chosen, .. } if pays => {
@@ -1423,18 +1618,58 @@ impl CardPick {
         }
     }
 
-    /// The dice the pay banner offers, once a target is chosen.
+    /// Clicking the n-th tile of one-use gear: plays it, or first asks which die pays for it.
+    /// The chosen one again puts it back.
+    fn after_gear(self, tile: usize, encounter: &Encounter) -> (CardPick, Option<Command>) {
+        let explorer = encounter.active_unit();
+        let gear = explorer.and_then(|e| encounter.one_use_gear(e).get(tile).copied());
+        let (Some(explorer), Some((gear, _))) = (explorer, gear) else {
+            return (self, None);
+        };
+        let asks = CardPick::Gear { explorer, gear };
+        let play = |die| (CardPick::None, Some(Command::PlayGear { gear, die }));
+        match gear_state(encounter, gear) {
+            GearState::Waiting | GearState::TooLow => (self, None),
+            GearState::Readied => play(None),
+            GearState::Ready { die } => play(die),
+            GearState::NeedsDie if self == asks => (CardPick::None, None),
+            GearState::NeedsDie => (asks, None),
+        }
+    }
+
+    /// Tapping the n-th tile of one-use gear to open its rules: as a click on it, but gear that
+    /// would be used up at once waits for a second tap or a die.
+    fn after_opening(self, tile: usize, encounter: &Encounter) -> (CardPick, Option<Command>) {
+        let (pick, command) = self.after_gear(tile, encounter);
+        let (Some(explorer), Some(Command::PlayGear { gear, .. })) =
+            (encounter.active_unit(), command)
+        else {
+            return (pick, command);
+        };
+        match (gear.play(), gear.min_die()) {
+            (Play::Now { .. }, Some(_)) => (CardPick::Gear { explorer, gear }, None),
+            (Play::Now { .. }, None) => (CardPick::None, None),
+            _ => (pick, command),
+        }
+    }
+
+    /// The dice the pay banner offers, once a target or a piece of gear is chosen.
     pub fn paying(self, encounter: &Encounter) -> Vec<DieRef> {
         match self {
             CardPick::Target { chosen, .. } => encounter.dice_paying(chosen.ability),
+            CardPick::Gear { gear, .. } => {
+                (gear.min_die()).map_or(Vec::new(), |min_die| encounter.dice_at_least(min_die))
+            }
             _ => Vec::new(),
         }
     }
 
     /// The pay banner's line, as in "Flamer on Ur-Ghul: pick a die".
     pub fn banner_line(self, encounter: &Encounter) -> Option<String> {
-        let CardPick::Target { chosen, .. } = self else {
-            return None;
+        let chosen = match self {
+            CardPick::Target { chosen, .. } => chosen,
+            CardPick::Gear { gear, .. } => return Some(format!("{}: pick a die", gear.name())),
+            _ => return None,
         };
         Some(format!("{}: pick a die", use_line(chosen, encounter)?))
     }
@@ -1461,8 +1696,17 @@ fn use_line(chosen: AbilityUse, encounter: &Encounter) -> Option<String> {
     })
 }
 
+/// Says that no die left pays for `name`, as in "Overwatch needs a 4 or more".
+fn needs_line(name: &str, min_die: u8) -> String {
+    match min_die {
+        1 => format!("{name} needs a die"),
+        6 => format!("{name} needs a 6"),
+        _ => format!("{name} needs a {min_die} or more"),
+    }
+}
+
 /// The line over a phone's board. In this order: what lifting the finger would do, why the card
-/// tapped open cannot be played, and the next tap toward using a card or die. `None` when it is
+/// or gear tapped open cannot be used, and the next tap toward using a card, gear or die. `None` when it is
 /// not an explorer's turn or no die is left.
 pub fn prompt(pick: CardPick, reading: Reading, aim: Aim, encounter: &Encounter) -> Option<String> {
     let hand = encounter.active_hand();
@@ -1471,6 +1715,25 @@ pub fn prompt(pick: CardPick, reading: Reading, aim: Aim, encounter: &Encounter)
     }
     if let Some(what) = aim.label(&[], encounter).into_iter().next() {
         return Some(what);
+    }
+    let lit = |slot: usize| match hand[slot].ability.effect {
+        Effect::Move { .. } => "hex",
+        Effect::Attack(_) => "enemy",
+        Effect::Heal { .. } => "explorer",
+    };
+    if let Some(action) = encounter.free_action() {
+        let slot = (0..hand.len()).find(|&slot| usable(encounter, slot))?;
+        return Some(format!("{}: tap a lit {}", action.name(), lit(slot)));
+    }
+    if let Reading::Gear { gear, .. } = reading {
+        let name = gear.name();
+        return match gear_state(encounter, gear) {
+            GearState::Waiting => None,
+            GearState::TooLow => Some(needs_line(name, gear.min_die()?)),
+            GearState::Readied => Some(format!("{name}: ready for your next attack")),
+            GearState::Ready { .. } => Some(format!("{name}: tap it again to use it")),
+            GearState::NeedsDie => Some(format!("{name}: tap a die")),
+        };
     }
     if let Reading::Ability { slot, .. } = reading
         && pick.ability() != Some(slot)
@@ -1482,20 +1745,11 @@ pub fn prompt(pick: CardPick, reading: Reading, aim: Aim, encounter: &Encounter)
         if encounter.is_used_up(card) {
             return Some(format!("{name} is used up this round"));
         }
-        return Some(
-            match (encounter.dice_paying(slot).is_empty(), ability.min_die) {
-                (false, _) => format!("{name} has no target in reach"),
-                (true, 1) => format!("{name} needs a die"),
-                (true, 6) => format!("{name} needs a 6"),
-                (true, min_die) => format!("{name} needs a {min_die} or more"),
-            },
-        );
+        return Some(match encounter.dice_paying(slot).is_empty() {
+            false => format!("{name} has no target in reach"),
+            true => needs_line(name, ability.min_die),
+        });
     }
-    let lit = |slot: usize| match hand[slot].ability.effect {
-        Effect::Move { .. } => "hex",
-        Effect::Attack(_) => "enemy",
-        Effect::Heal { .. } => "explorer",
-    };
     match pick {
         CardPick::Target { chosen, .. } => {
             let odds = odds(chosen, encounter)
@@ -1506,6 +1760,7 @@ pub fn prompt(pick: CardPick, reading: Reading, aim: Aim, encounter: &Encounter)
             let name = hand[ability].ability.name;
             return Some(format!("{name}: tap a lit {}", lit(ability)));
         }
+        CardPick::Gear { gear, .. } => return Some(format!("{}: tap a die", gear.name())),
         CardPick::None => {}
     }
     if encounter.selected_value().is_none() {
@@ -1648,6 +1903,9 @@ impl Aim {
             | Aim::Hud(
                 HudHit::Card(_)
                 | HudHit::PayDie(_)
+                | HudHit::Gear(_)
+                | HudHit::OpenGear(_)
+                | HudHit::SkipFree
                 | HudHit::Chrome
                 | HudHit::Log
                 | HudHit::EnemyCard
@@ -1743,7 +2001,7 @@ pub fn wrap(line: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<Stri
 mod tests {
     use super::*;
     use crate::board::Board;
-    use crate::encounter::{Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
+    use crate::encounter::{Bonus, Die, Kind, Phase, Pip, Unit, UnitId, Wounds};
     use crate::enemy_turn::testing::wounded;
     use crate::hex::Hex;
     use crate::rng::doubles::{Script, Zero};
@@ -1794,6 +2052,7 @@ mod tests {
             dice,
             selected_die: Some(DieRef::Own(0)),
             destiny_spent: 0,
+            bonus: Bonus::default(),
         };
         encounter
     }
@@ -2152,6 +2411,104 @@ mod tests {
         assert_eq!(states(&encounter)[own], AbilityState::UsedUp);
     }
 
+    /// Explorer 2's turn with every die showing 1 except the first, a `first`, and one of
+    /// `gear` left to use.
+    fn geared_turn(gear: Gear, first: u8) -> Encounter {
+        let mut encounter = explorer_turn();
+        let explorer = encounter.active_unit().unwrap();
+        encounter.packs.get_mut(&explorer).unwrap().gear = vec![gear];
+        if let Phase::ExplorerActivation { dice, .. } = &mut encounter.phase {
+            dice[0].value = first;
+        }
+        encounter
+    }
+
+    #[test]
+    fn a_gear_tile_plays_at_once_with_a_die_selected_and_asks_for_one_without() {
+        let tile = Aim::Hud(HudHit::Gear(0));
+        let gear = Gear::Wrath;
+        let mut encounter = geared_turn(gear, 4);
+        let (asks, command) = CardPick::None.click(tile, &encounter);
+        assert_eq!(command, None);
+        assert_eq!(asks.paying(&encounter), [DieRef::Own(0)], "only the 4 pays");
+        assert!(asks.uses(&encounter).is_empty(), "no target to click");
+        assert_eq!(asks.checked(&encounter, true), asks);
+        assert_eq!(asks.click(tile, &encounter).0, CardPick::None, "put back");
+        let play = Command::PlayGear {
+            gear,
+            die: Some(DieRef::Own(0)),
+        };
+        let paid = asks.click(Aim::Hud(HudHit::PayDie(0)), &encounter);
+        assert_eq!(paid, (CardPick::None, Some(play)));
+
+        encounter.select_die(DieRef::Own(0));
+        let at_once = CardPick::None.click(tile, &encounter);
+        assert_eq!(at_once, (CardPick::None, Some(play)));
+
+        let low = geared_turn(gear, 3);
+        assert_eq!(gear_state(&low, gear), GearState::TooLow);
+        assert_eq!(
+            CardPick::None.click(tile, &low),
+            (CardPick::None, None),
+            "no die pays"
+        );
+        let mut played = encounter.clone();
+        play.apply(&mut played, &mut Zero);
+        assert_eq!(asks.checked(&played, true), CardPick::None, "used up");
+    }
+
+    #[test]
+    fn a_free_action_takes_no_die_whichever_way_the_player_acts() {
+        let mut encounter = geared_turn(Gear::SynInjector, 1);
+        let (_, command) = CardPick::None.click(Aim::Hud(HudHit::Gear(0)), &encounter);
+        command.expect("played").apply(&mut encounter, &mut Zero);
+        let chosen = encounter.uses()[0];
+        let aim = Aim::Board {
+            pick: Pick::Hex(Hex::new(0, 0)),
+            chosen: Some(chosen),
+        };
+        let used = (CardPick::None, Some(Command::Use(chosen)));
+        assert_eq!(CardPick::None.click(aim, &encounter), used);
+        let card = Aim::Hud(HudHit::Card(chosen.ability));
+        let (card_first, _) = CardPick::None.click(card, &encounter);
+        assert_eq!(card_first.ability(), Some(chosen.ability));
+        assert_eq!(card_first.click(aim, &encounter), used);
+
+        let (_, skip) = CardPick::None.click(Aim::Hud(HudHit::SkipFree), &encounter);
+        skip.expect("skips").apply(&mut encounter, &mut Zero);
+        assert_eq!(encounter.free_action(), None);
+    }
+
+    #[test]
+    fn gear_tiles_sit_over_the_board_clear_of_the_feed_and_take_clicks() {
+        let every = crate::gear::WARES.into_iter().filter(|g| !g.is_lasting());
+        for (w, h) in SIZES {
+            for free in [false, true] {
+                let mut gear = [None; WARES.len()];
+                for (tile, kind) in gear.iter_mut().zip(every.clone()) {
+                    *tile = Some(kind);
+                }
+                let hud = HudLayout {
+                    gear,
+                    free,
+                    ..HudLayout::new(vec2(w, h), false)
+                };
+                let tiles = hud.gear_tiles();
+                for (i, r) in tiles.iter().enumerate() {
+                    assert_eq!(hud.hit(r.center()), Some(HudHit::Gear(i)), "{w}x{h}");
+                }
+                for r in tiles.iter().chain(&hud.free_tile()) {
+                    let end = vec2(r.right(), r.bottom());
+                    assert!(hud.canvas().stage.contains(r.point()), "{w}x{h}");
+                    assert!(hud.canvas().stage.contains(end), "{w}x{h}");
+                    assert!(!r.overlaps(&hud.feed), "{w}x{h}: {r:?} covers the feed");
+                }
+                let skip = hud.free_tile().and_then(|r| hud.hit(r.center()));
+                assert_eq!(skip, free.then_some(HudHit::SkipFree), "{w}x{h}");
+            }
+        }
+    }
+
     #[test]
     fn the_pay_banner_sits_over_the_board_above_the_raised_cards_and_takes_clicks_first() {
         for (w, h) in SIZES {
@@ -2209,6 +2566,7 @@ mod tests {
         fn hud(&self, encounter: &Encounter) -> HudLayout {
             HudLayout::for_input(self.screen, true, self.reading)
                 .with_lift(HandLift::settled(&[false; 3]))
+                .with_gear(encounter)
                 .with_paying(&self.pick.paying(encounter))
         }
 
@@ -2359,6 +2717,77 @@ mod tests {
                 "the chosen card goes back"
             );
         }
+    }
+
+    #[test]
+    fn on_a_phone_a_gear_tile_opens_its_rules_before_it_is_used_up() {
+        for size in PHONES {
+            let mut encounter = geared_turn(Gear::SynInjector, 1);
+            let mut player = PhonePlayer::new(size);
+            let tile = player.hud(&encounter).gear_tiles()[0].center();
+            player.tap(tile, &mut encounter);
+            assert_eq!(
+                player.hud(&encounter).opened_gear(),
+                Some(Gear::SynInjector)
+            );
+            assert_eq!(encounter.free_action(), None, "{size:?}: only read");
+            assert_eq!(
+                player.prompt(&encounter),
+                "Hyskian Syn Injector: tap it again to use it"
+            );
+            player.tap(tile, &mut encounter);
+            assert_eq!(encounter.free_action(), Some(FreeAction::Move), "{size:?}");
+            assert_eq!(player.reading, Reading::Nothing);
+            assert_eq!(player.prompt(&encounter), "Free move: tap a lit hex");
+            let skip = player.hud(&encounter).free_tile().unwrap().center();
+            player.tap(skip, &mut encounter);
+            assert_eq!(encounter.free_action(), None, "{size:?}: skipped");
+        }
+    }
+
+    #[test]
+    fn on_a_phone_gear_and_its_die_go_in_either_order() {
+        for (size, die_first) in PHONES.into_iter().flat_map(|s| [(s, true), (s, false)]) {
+            let mut encounter = geared_turn(Gear::Wrath, 4);
+            let mut player = PhonePlayer::new(size);
+            let hud = player.hud(&encounter);
+            let (tile, die) = (hud.gear_tiles()[0].center(), hud.dice[0].center());
+            if die_first {
+                player.tap(die, &mut encounter);
+                player.tap(tile, &mut encounter);
+                assert_eq!(encounter.free_action(), None, "{size:?}: only read");
+                player.tap(tile, &mut encounter);
+            } else {
+                player.tap(tile, &mut encounter);
+                assert_eq!(
+                    player.prompt(&encounter),
+                    "Incantation: Wrath: tap a die",
+                    "{size:?}"
+                );
+                player.tap(die, &mut encounter);
+            }
+            assert_eq!(encounter.free_action(), Some(FreeAction::Move), "{size:?}");
+        }
+        let mut low = geared_turn(Gear::Wrath, 3);
+        let mut player = PhonePlayer::new(PHONES[0]);
+        let tile = player.hud(&low).gear_tiles()[0].center();
+        player.tap(tile, &mut low);
+        assert_eq!(player.prompt(&low), "Incantation: Wrath needs a 4 or more");
+    }
+
+    #[test]
+    fn on_a_phone_gear_for_the_next_attack_is_readied_and_put_back_by_a_tap() {
+        let mut encounter = geared_turn(Gear::FocusingIris, 1);
+        let mut player = PhonePlayer::new(PHONES[0]);
+        let tile = player.hud(&encounter).gear_tiles()[0].center();
+        player.tap(tile, &mut encounter);
+        assert!(encounter.is_readied(Gear::FocusingIris));
+        assert_eq!(
+            player.prompt(&encounter),
+            "Focusing Iris: ready for your next attack"
+        );
+        player.tap(tile, &mut encounter);
+        assert!(!encounter.is_readied(Gear::FocusingIris));
     }
 
     #[test]
@@ -3244,6 +3673,7 @@ mod tests {
             dice,
             selected_die: None,
             destiny_spent: 0,
+            bonus: Bonus::default(),
         };
         let f = Framing::of(&encounter.board);
         let hud = HudLayout::new(vec2(1280.0, 800.0), false);

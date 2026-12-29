@@ -291,6 +291,7 @@ mod tests {
             result: StrikeResult::Wounded,
             before: Before {
                 victim: Unit::new(2, Kind::Enemy(&negavolt::CARD), Hex::new(1, 0)),
+                others: Vec::new(),
                 log: 0,
                 phase: Phase::Over(crate::stats::Finished::new(
                     crate::stats::Ending::Defeat,

@@ -512,6 +512,8 @@ async fn run_table(
     let mut card_scroll = 0.0;
     let mut feed = LogFeed::default();
     let mut playback = StrikePlayback::default();
+    // Whether the roll banner showed in the last frame.
+    let mut rolling = false;
     let mut round_banner = RoundBanner::default();
     // The clock the attack hook holds still.
     let mut held: Option<f64> = None;
@@ -622,7 +624,18 @@ async fn run_table(
                     end = EndView::Banner;
                 }
                 // The HUD as it was drawn last frame, which is what the player clicked.
-                let hud = hud.with_lift(lift).with_paying(&pick.paying(encounter));
+                // A phone's board is small, so gear covers it only when an explorer could use it.
+                // The roll banner and the offer to take over go where the tiles do.
+                let away = matches!(play.control, Control::Away { .. });
+                let with_tiles = |hud: HudLayout, encounter: &Encounter, rolling: bool| {
+                    let covered = rolling || away || encounter.active_hand().is_empty();
+                    match hud.is_phone() && covered {
+                        true => hud,
+                        false => hud.with_gear(encounter),
+                    }
+                };
+                let hud = with_tiles(hud.with_lift(lift), encounter, rolling)
+                    .with_paying(&pick.paying(encounter));
                 let (scroll_px, pan_px) = hud.split_drag(&touch);
                 match (end, hud.reading) {
                     (EndView::Stats(_), _) => card_scroll -= touch.pan_px.y,
@@ -642,6 +655,7 @@ async fn run_table(
                 };
                 let moment = playback.moment(play, now, board_input);
                 let clicked = clicked && !moment.took_click;
+                rolling = moment.roll.is_some();
                 // Input reads the real encounter; drawing shows it as the dice have revealed it.
                 let drawn = moment.play();
                 let drawn_encounter = &drawn.deal.encounter;
@@ -663,7 +677,8 @@ async fn run_table(
                     Some(_) => lift = HandLift::settled(&raise),
                     None => lift.step(&raise, get_frame_time()),
                 }
-                let hud = hud.with_lift(lift).with_paying(&pick.paying(encounter));
+                let hud = with_tiles(hud.with_lift(lift), drawn_encounter, rolling)
+                    .with_paying(&pick.paying(encounter));
                 let framing = Framing::of(&encounter.board);
                 let framed = || OrbitCamera::framed(&framing, &encounter.board, hud.canvas());
                 let cam = camera.get_or_insert_with(framed);

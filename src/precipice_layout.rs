@@ -135,7 +135,7 @@ impl PrecipiceLayout {
         let begin = Rect::new(m, screen.y - m - begin_h, left_w, begin_h);
         let card_top = 54.0 * s;
         let card_h = match upright {
-            true => 102.0 * s,
+            true => 101.0 * s,
             false => (begin.y - card_top) / 2.0 - gap,
         };
         let card_w = (left_w - gap) / 2.0;
@@ -154,12 +154,9 @@ impl PrecipiceLayout {
             ),
             false => (vec2(m + left_w + 2.0 * gap, 28.0 * s), screen.y - m),
         };
-        let market_hint = match upright {
-            true => market + vec2(78.0 * s, 0.0),
-            false => market + vec2(0.0, 18.0 * s),
-        };
+        let market_hint = market + vec2(78.0 * s, 0.0);
         let wares_top = market_hint.y + 8.0 * s;
-        let ware_gap = 4.0 * s;
+        let ware_gap = 3.0 * s;
         let ware_h =
             ((wares_bottom - wares_top + ware_gap) / WARES.len() as f32 - ware_gap).min(56.0 * s);
         let buy_w = 80.0 * s;
