@@ -20,6 +20,7 @@ use crate::hex::Hex;
 use crate::map;
 use crate::rng::Rng;
 use crate::roster::{Character, Party, Rgb};
+use crate::round_banner;
 use crate::stats::{Ending, Event, Finished, Who};
 use crate::strike_playback;
 
@@ -570,10 +571,10 @@ pub struct Encounter {
     pub log: Vec<LogLine>,
     pub strikes: Vec<Strike>,
     pub threat: Threat,
-    /// Seconds the roll banner still needs to play every strike so far. Enemy timers wait
-    /// until it is 0. Host only, like the enemy timer.
+    /// Seconds until the roll banner has played every strike so far and the round banner is
+    /// gone. Enemy timers wait until it is 0. Host only, like the enemy timer.
     #[serde(skip)]
-    dice_showing: f32,
+    banners_showing: f32,
     /// Only the host plays the encounter and saves its stats, so joiners' snapshots leave it out.
     #[serde(skip)]
     pub events: Vec<Event>,
@@ -643,7 +644,7 @@ impl Encounter {
             log: Vec::new(),
             strikes: Vec::new(),
             threat: Threat::default(),
-            dice_showing: 0.0,
+            banners_showing: 0.0,
             events: Vec::new(),
         };
         for u in &encounter.units {
@@ -757,6 +758,7 @@ impl Encounter {
             number: n,
             destiny: self.round.destiny.iter().map(|d| d.value).collect(),
         });
+        self.banners_showing += round_banner::SECONDS;
         self.say_as(LineKind::Round, format!("Round {n}"));
         let faces: Vec<String> = self
             .round
@@ -1312,7 +1314,7 @@ impl Encounter {
             result,
             before,
         };
-        self.dice_showing += strike_playback::play_seconds(&strike);
+        self.banners_showing += strike_playback::play_seconds(&strike);
         self.strikes.push(strike);
     }
 
@@ -1446,11 +1448,12 @@ impl Encounter {
     }
 
     /// Ticks the enemy's timers: it acts once `ENEMY_DELAY` runs out, and the next turn
-    /// starts once `ENEMY_HOLD` runs out after that. Neither timer runs while dice still show.
+    /// starts once `ENEMY_HOLD` runs out after that. Neither timer runs while a strike's
+    /// dice or the round banner still show.
     pub fn update(&mut self, mut dt: f32, rng: &mut impl Rng) {
-        if self.dice_showing > 0.0 {
-            dt -= self.dice_showing;
-            self.dice_showing = (-dt).max(0.0);
+        if self.banners_showing > 0.0 {
+            dt -= self.banners_showing;
+            self.banners_showing = (-dt).max(0.0);
             if dt <= 0.0 {
                 return;
             }
@@ -1747,12 +1750,13 @@ mod tests {
         encounter.select_die(DieRef::Own(0));
         attack(&mut encounter, 2, &mut roll(3)).unwrap();
         let dice = strike_playback::play_seconds(&encounter.strikes[0]);
+        let banners = round_banner::SECONDS + dice;
         encounter.end_activation(&mut Script(vec![]));
         assert_eq!(encounter.active_unit(), Some(2));
         let waiting = |encounter: &Encounter| {
             matches!(encounter.phase, Phase::EnemyActivation { acted: false, .. })
         };
-        encounter.update(dice, &mut Script(vec![]));
+        encounter.update(banners, &mut Script(vec![]));
         assert!(
             waiting(&encounter),
             "its delay starts once the dice are gone"
@@ -2300,7 +2304,10 @@ mod tests {
                 acted: false,
             }
         );
-        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16), d6(1)]));
+        encounter.update(
+            encounter.banners_showing + ENEMY_DELAY + 0.1,
+            &mut Script(vec![d20(16), d6(1)]),
+        );
         assert_eq!(encounter.unit(2).unwrap().pos, h(6));
         assert_eq!(
             encounter.active_unit(),
@@ -2314,7 +2321,7 @@ mod tests {
             "it waits while its dice show"
         );
         encounter.update(
-            encounter.dice_showing + ENEMY_HOLD + 0.1,
+            encounter.banners_showing + ENEMY_HOLD + 0.1,
             &mut Script(vec![]),
         );
         assert_eq!(
@@ -2337,6 +2344,31 @@ mod tests {
     }
 
     #[test]
+    fn an_enemy_first_in_a_new_round_acts_only_after_the_round_banner_and_its_own_delay() {
+        let mut encounter = start_encounter_with_group_first(vec![
+            Unit::new(1, Kind::Explorer, h(0)),
+            Unit::new(2, Kind::DRONE, h(11)).in_group(1),
+        ]);
+        encounter.update(
+            round_banner::SECONDS + ENEMY_DELAY + 0.1,
+            &mut Script(vec![d20(16)]),
+        );
+        encounter.update(ENEMY_HOLD + 0.1, &mut Script(vec![]));
+        assert_eq!(encounter.active_unit(), Some(1));
+        encounter.end_activation(&mut Script(vec![]));
+        assert_eq!(encounter.round.number, 2);
+        assert_eq!(encounter.active_unit(), Some(2));
+
+        let start = encounter.unit(2).unwrap().pos;
+        encounter.update(round_banner::SECONDS, &mut Script(vec![]));
+        assert_eq!(encounter.unit(2).unwrap().pos, start, "under the banner");
+        encounter.update(ENEMY_DELAY - 0.1, &mut Script(vec![]));
+        assert_eq!(encounter.unit(2).unwrap().pos, start, "in its own delay");
+        encounter.update(0.2, &mut Script(vec![d20(16), d6(1)]));
+        assert_ne!(encounter.unit(2).unwrap().pos, start);
+    }
+
+    #[test]
     fn dead_group_member_is_skipped() {
         let mut encounter = start_encounter_with_group_first(vec![
             Unit::new(1, Kind::Explorer, h(0)),
@@ -2345,9 +2377,12 @@ mod tests {
             Unit::new(4, Kind::DRONE, h(10)).in_group(1),
         ]);
         encounter.wound_enemy(3, 3, 1);
-        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![]));
         encounter.update(
-            encounter.dice_showing + ENEMY_HOLD + 0.1,
+            encounter.banners_showing + ENEMY_DELAY + 0.1,
+            &mut Script(vec![]),
+        );
+        encounter.update(
+            encounter.banners_showing + ENEMY_HOLD + 0.1,
             &mut Script(vec![]),
         );
         assert_eq!(encounter.active_unit(), Some(4));
@@ -2361,11 +2396,11 @@ mod tests {
             Unit::new(3, Kind::DRONE, h(5)).in_group(1),
         ]);
         encounter.update(
-            ENEMY_DELAY + 0.1,
+            encounter.banners_showing + ENEMY_DELAY + 0.1,
             &mut Script(vec![d20(10), d6(5), defence(1)]),
         );
         encounter.update(
-            encounter.dice_showing + ENEMY_HOLD + 0.1,
+            encounter.banners_showing + ENEMY_HOLD + 0.1,
             &mut Script(vec![]),
         );
         assert_eq!(encounter.outcome(), Some(Ending::Defeat));
@@ -2759,7 +2794,10 @@ mod tests {
         ];
         let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
         encounter.begin_activation(5, &mut Script(vec![]));
-        encounter.update(ENEMY_DELAY + 0.1, &mut Script(vec![d20(16)]));
+        encounter.update(
+            encounter.banners_showing + ENEMY_DELAY + 0.1,
+            &mut Script(vec![d20(16)]),
+        );
         assert_eq!(encounter.unit(5).unwrap().pos, h(4));
         assert_eq!(encounter.stacks()[&h(5)].len(), 3);
     }
@@ -3476,8 +3514,14 @@ mod tests {
         let mut encounter = Encounter::with_units(line_board(12), units, &mut Script(vec![]));
         let (explorer, drone) = (encounter.who(1), encounter.who(2));
         let drone_turn = |encounter: &mut Encounter| {
-            encounter.update(ENEMY_DELAY, &mut Script(vec![d20(1), d6(5)]));
-            encounter.update(encounter.dice_showing + ENEMY_HOLD, &mut Script(vec![]));
+            encounter.update(
+                encounter.banners_showing + ENEMY_DELAY + 0.1,
+                &mut Script(vec![d20(1), d6(5)]),
+            );
+            encounter.update(
+                encounter.banners_showing + ENEMY_HOLD + 0.1,
+                &mut Script(vec![]),
+            );
         };
         drone_turn(&mut encounter);
         encounter.end_activation(&mut Script(vec![]));

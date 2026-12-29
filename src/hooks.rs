@@ -16,7 +16,7 @@ use macroquad::prelude::*;
 use std::path::PathBuf;
 
 /// The variables that look at a solo encounter, so setting one skips the menu.
-const SOLO: [&str; 12] = [
+const SOLO: [&str; 13] = [
     "HEX_CRAWLER_ATTACK",
     "HEX_CRAWLER_CARD",
     "HEX_CRAWLER_DIE",
@@ -26,6 +26,7 @@ const SOLO: [&str; 12] = [
     "HEX_CRAWLER_LOG_SCROLL",
     "HEX_CRAWLER_PICKCHECK",
     "HEX_CRAWLER_PROBE",
+    "HEX_CRAWLER_ROUND",
     "HEX_CRAWLER_SHOT",
     "HEX_CRAWLER_STACK",
     "HEX_CRAWLER_STRIKE",
@@ -73,6 +74,8 @@ pub struct TableHooks {
     pub stats_page: Option<StatsPage>,
     /// `HEX_CRAWLER_STRIKE`: a made-up strike, and how many seconds into it the roll banner stops.
     pub strike: Option<(Strike, f64)>,
+    /// `HEX_CRAWLER_ROUND=<n>`: show the banner that announces round n, at full strength.
+    pub round: Option<u32>,
     /// `HEX_CRAWLER_ATTACK`: a real strike on the first play frame, with the clock stopped partway.
     pub attack: Option<AttackHook>,
 }
@@ -94,6 +97,7 @@ impl TableHooks {
                 parse_stats_page,
             ),
             strike: sample_strike(),
+            round: read("HEX_CRAWLER_ROUND", "<n>", number),
             attack: read(
                 "HEX_CRAWLER_ATTACK",
                 "<seconds>[,<face>[:<face>...][,enemy]]",

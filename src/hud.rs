@@ -482,9 +482,21 @@ impl HudLayout {
     /// or title where the window allows, and tall enough for `caption_rows` over the dice.
     pub fn roll_banner(&self, content_w: f32, caption_rows: usize) -> Rect {
         let s = self.roll_banner_scale();
-        let stage = self.stage;
-        let w = (content_w + 64.0 * s).min(stage.w - 24.0 * s);
         let h = 214.0 * s + caption_rows.saturating_sub(1) as f32 * self.roll_caption_step();
+        self.over_board_top(content_w + 64.0 * s, h)
+    }
+
+    /// The card that announces a round, where the roll banner goes and much shorter than it.
+    pub fn round_banner(&self) -> Rect {
+        let s = self.roll_banner_scale();
+        self.over_board_top(400.0 * s, 124.0 * s)
+    }
+
+    /// A `w` by `h` card centred over the top of the board, narrower where the board is.
+    fn over_board_top(&self, w: f32, h: f32) -> Rect {
+        let s = self.roll_banner_scale();
+        let stage = self.stage;
+        let w = w.min(stage.w - 24.0 * s);
         Rect::new(stage.center().x - w / 2.0, stage.y + 14.0 * s, w, h)
     }
 
@@ -2840,6 +2852,22 @@ mod tests {
                     "{w}x{h}: the rows fit on the card"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_round_banner_fits_over_the_board_and_a_click_on_it_reaches_the_board() {
+        let desktops = SIZES.map(|size| HudLayout::new(size.into(), false));
+        let phones = PHONES.map(|size| HudLayout::for_input(size.into(), true, Reading::Nothing));
+        for hud in desktops.into_iter().chain(phones) {
+            let (size, stage, card) = (hud.screen, hud.stage, hud.round_banner());
+            assert!(card.x >= stage.x && card.y >= stage.y, "{size}: {card:?}");
+            assert!(
+                card.right() <= stage.right() && card.bottom() <= stage.bottom(),
+                "{size}: {card:?}"
+            );
+            assert!(card.h < 0.6 * hud.roll_banner(0.0, 1).h, "{size}: {card:?}");
+            assert_eq!(hud.hit(card.center()), None, "{size}");
         }
     }
 

@@ -35,6 +35,7 @@ use crate::menu::{
 use crate::phone_hud::{STATS_COUNTS, STATS_FACES};
 use crate::rng::mixed;
 use crate::roster::{Character, MAX_ACTION_DICE, PARTY_SIZE, ROSTER, Rgb};
+use crate::round_banner;
 use crate::session::{Lobby, Play};
 use crate::sky::Sky;
 use crate::stats::{Ending, Finished, KindTally, Tally};
@@ -996,9 +997,9 @@ fn short_label(kind: Kind, id: UnitId) -> String {
     format!("{}{id}", stats(kind).label)
 }
 
-/// What the HUD needs besides the encounter: the log's scroll and feed, the clock in seconds, and
-/// the roll banner's frame when a strike is playing, and over a finished encounter, what this
-/// window shows and what the mouse is over.
+/// What the HUD needs besides the encounter: the log's scroll and feed, the clock in seconds,
+/// the roll banner's frame when a strike is playing, the round banner's when a round has just
+/// started, and over a finished encounter, what this window shows and what the mouse is over.
 pub struct HudState<'a> {
     pub log: &'a mut LogScroll,
     /// How far down the enemy card open on a phone is scrolled, in pixels. Drawing keeps it on
@@ -1007,6 +1008,7 @@ pub struct HudState<'a> {
     pub feed: &'a LogFeed,
     pub now: f64,
     pub roll: Option<&'a Frame<'a>>,
+    pub round: Option<round_banner::Frame>,
     pub end: EndView,
     pub end_hover: Option<EndInput>,
     /// The card-first pick, for the chosen card and the pay banner.
@@ -1059,6 +1061,9 @@ pub fn draw_hud(
     }
     if let Some(frame) = state.roll {
         draw_roll_banner(frame, hud, fonts);
+    }
+    if let (Some(frame), None) = (state.round, encounter.outcome()) {
+        draw_round_banner(frame, hud, fonts);
     }
     if let Phase::Over(finished) = &encounter.phase {
         match state.end {
@@ -2112,6 +2117,26 @@ fn throw_caption(throw: Throw) -> String {
     }
 }
 
+/// The card behind a banner that fades in and out over the board. It slides down into `rest` as it
+/// fades in. Returns where it is now, for what is written on it.
+fn draw_fading_card(rest: Rect, s: f32, opacity: f32) -> Rect {
+    let card = moved(rest, 0.0, -(1.0 - opacity) * 12.0 * s);
+    fill_round(
+        moved(card, 0.0, 4.0 * s),
+        10.0 * s,
+        Color::new(0.0, 0.0, 0.0, 0.45 * opacity),
+    );
+    fill_round(card, 10.0 * s, faded(FELT_DARK, opacity));
+    stroke_round(card, 10.0 * s, 2.0 * s, faded(GOLD, opacity));
+    stroke_round(
+        grown(card, -7.0 * s),
+        6.0 * s,
+        1.0 * s,
+        faded(GOLD, 0.4 * opacity),
+    );
+    card
+}
+
 /// The strike playing now, over the top of the board: who attacks whom, then each throw's
 /// dice tumbling and landing in turn, with the result stamped under each.
 fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
@@ -2161,25 +2186,8 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
     let title_room = stage.w - if hud.is_phone() { 72.0 } else { 96.0 } * s;
     let title_size = fitted(&fonts.display, &title, title_room, 24.0 * s);
     let title_w = text_width_in(&fonts.display, &title, title_size);
-    let card = moved(
-        hud.roll_banner(row_w.max(title_w), caption_rows),
-        0.0,
-        -(1.0 - a) * 12.0 * s,
-    );
+    let card = draw_fading_card(hud.roll_banner(row_w.max(title_w), caption_rows), s, a);
     let cx = card.center().x;
-    fill_round(
-        moved(card, 0.0, 4.0 * s),
-        10.0 * s,
-        Color::new(0.0, 0.0, 0.0, 0.45 * a),
-    );
-    fill_round(card, 10.0 * s, faded(FELT_DARK, a));
-    stroke_round(card, 10.0 * s, 2.0 * s, faded(GOLD, a));
-    stroke_round(
-        grown(card, -7.0 * s),
-        6.0 * s,
-        1.0 * s,
-        faded(GOLD, 0.4 * a),
-    );
     text_centered(
         &fonts.display,
         &title,
@@ -2302,6 +2310,45 @@ fn draw_roll_banner(frame: &Frame, hud: &HudLayout, fonts: &Fonts) {
             }
         }
     }
+}
+
+/// The round that is starting, over the top of the board: the round just completed, if there was
+/// one, the new round's number, and what changes with it.
+fn draw_round_banner(frame: round_banner::Frame, hud: &HudLayout, fonts: &Fonts) {
+    /// How tall a capital letter is, as a part of its font size.
+    const CAPITAL_H: f32 = 0.7;
+    let s = hud.roll_banner_scale();
+    let a = frame.opacity;
+    let card = draw_fading_card(hud.round_banner(), s, a);
+    let cx = card.center().x;
+    let room = card.w - 48.0 * s;
+    let gap = 13.0 * s;
+    let small = hud.text(14.0 * s);
+
+    let title = format!("Round {}", frame.round);
+    let title_size = fitted(&fonts.display, &title, room, 42.0 * s);
+    let changes = "Turn order shuffled, Destiny dice rolled";
+    let changes_size = fitted(&fonts.body, changes, room, small);
+    let complete = (frame.round > 1).then(|| format!("Round {} complete", frame.round - 1));
+
+    let title_to_end_h = CAPITAL_H * (title_size + changes_size) + 2.0 * gap;
+    let complete_h = CAPITAL_H * small + gap;
+    let content_h = title_to_end_h + if complete.is_some() { complete_h } else { 0.0 };
+    let mut y = card.center().y - content_h / 2.0;
+    if let Some(complete) = complete {
+        let font = &fonts.body_semibold;
+        let size = fitted(font, &complete, room, small);
+        let baseline = y + CAPITAL_H * small;
+        text_centered(font, &complete, cx, baseline, size, faded(GOLD, a));
+        y += complete_h;
+    }
+    y += CAPITAL_H * title_size;
+    let ink = faded(PARCHMENT, a);
+    text_centered(&fonts.display, &title, cx, y, title_size, ink);
+    y += gap;
+    draw_rule(vec2(cx, y), 90.0 * s, s, faded(GOLD, 0.5 * a));
+    y += gap + CAPITAL_H * changes_size;
+    text_centered(&fonts.body, changes, cx, y, changes_size, faded(MUTED, a));
 }
 
 /// The face of the die best of two did not keep: dull but solid, so its number stays readable.
@@ -3156,7 +3203,7 @@ fn draw_banner(play: &Play, hud: &HudLayout, fonts: &Fonts, hover: Option<EndInp
         58.0 * s,
         color,
     );
-    draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s);
+    draw_rule(vec2(centre.x, card.y + 104.0 * s), 120.0 * s, s, GOLD);
     let next = next_encounter_line(play);
     text_centered(
         &fonts.body_semibold,
@@ -3811,9 +3858,9 @@ fn draw_notice(text: &str, at: Vec2, fonts: &Fonts, s: f32) {
     );
 }
 
-/// A gold rule with a diamond at each end, centred on `at`.
-fn draw_rule(at: Vec2, half: f32, s: f32) {
-    draw_line(at.x - half, at.y, at.x + half, at.y, 1.5 * s, GOLD);
+/// A rule with a diamond at each end, centred on `at`.
+fn draw_rule(at: Vec2, half: f32, s: f32, color: Color) {
+    draw_line(at.x - half, at.y, at.x + half, at.y, 1.5 * s, color);
     for dx in [-half - 6.0 * s, half + 6.0 * s] {
         let p = vec2(at.x + dx, at.y);
         let d = 4.0 * s;
@@ -3824,7 +3871,7 @@ fn draw_rule(at: Vec2, half: f32, s: f32) {
                 p + vec2(d, 0.0),
                 p + vec2(0.0, d),
             ],
-            GOLD,
+            color,
         );
     }
 }
@@ -3833,7 +3880,7 @@ pub fn draw_menu(menu: &Menu, layout: &MenuLayout, hover: Option<MenuHit>, fonts
     let s = layout.scale;
     let t = layout.title;
     text_centered(&fonts.display, "HEX CRAWLER", t.x, t.y, 76.0 * s, PARCHMENT);
-    draw_rule(vec2(t.x, t.y + 22.0 * s), 170.0 * s, s);
+    draw_rule(vec2(t.x, t.y + 22.0 * s), 170.0 * s, s, GOLD);
     let sub = layout.subtitle;
     let line = "Into the Blackstone Fortress";
     text_centered(
@@ -4386,7 +4433,7 @@ pub fn draw_waiting(line: &str, screen: Vec2, fonts: &Fonts) {
     let s = (screen.x / 1280.0).min(screen.y / 800.0).clamp(0.6, 1.6);
     let at = screen / 2.0;
     text_centered(&fonts.display, line, at.x, at.y, 30.0 * s, PARCHMENT);
-    draw_rule(vec2(at.x, at.y + 20.0 * s), 120.0 * s, s);
+    draw_rule(vec2(at.x, at.y + 20.0 * s), 120.0 * s, s, GOLD);
     text_centered(
         &fonts.body,
         "Esc goes back",
